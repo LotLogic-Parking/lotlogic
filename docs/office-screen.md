@@ -2,7 +2,7 @@
 
 **Read this before changing what a property manager sees in `/app`.** It says
 who the office screen is for, which code decides it, and why it looks the way
-it does. Last changed 2026-11-17 (Today at a glance). The same write-up, with comments,
+it does. Last changed 2026-11-25 (the Dumpster section). The same write-up, with comments,
 is at <https://claude.ai/artifact/TcavLLM82kDvUqWJfpe7qm>.
 
 ## Who sees it
@@ -59,8 +59,9 @@ At an apartment, the property's header shows its name, "Towing by" and its tow c
   (`ApartmentPermits` with `initialSegment="approved"`, URL left alone). Its
   **More** button opens Requests
   (hold / tow / photo), Registrations (the approval queue,
-  `src/pages/ApartmentPermits.jsx`) and Settings (parking rules and the two QR
-  codes).
+  `src/pages/ApartmentPermits.jsx`), **Dumpster** where the property has a
+  dumpster camera (see "Dumpster" below) and Settings (parking rules and the
+  two QR codes).
 - The office opens on Today. Where it last was is remembered for the browser
   tab only (`sessionStorage`), so a refresh keeps its place and a new visit
   lands on Today.
@@ -226,6 +227,42 @@ by Gabe: a pause is at most 72 hours, and when it ends enforcement resumes right
 | 4 | Inactive nav labels and icons use `--text-muted` in both themes (was `--text-ghost`, 2.2:1 on the dark nav). Every nav icon sits in a 20 px box. | Contrast, and the shield and target icons sat 2 px lower. |
 | 5 | Five nav tabs at 480 px or narrower (any role): 10 px sentence-case labels, was 9 px capitals. With "View as Partner" in the header at 480 px or narrower (any owner with partners, Stevenson's included), the account name and "Live" are hidden. | 9 px capitals were unreadable; the header ran off the screen. Accepted for every role rather than scoped to the new screens. |
 | 6 | A plate check that matches a long-term pass reads "Registered · Unit 102 · …", without "Resident". "Request a tow" beside Not registered is a 44 px target. | "Registered" and "Resident" said the same thing. |
+
+## Dumpster (2026-11-25)
+
+Spec `docs/superpowers/specs/2026-11-25-dumpster-clips-design.md`. Norman Lofts asked
+for time-stamped video of people at the dumpster; camera 3 records a clip when a
+person walks in front of it, and the clips show here.
+
+- **Who sees it.** The chip "Dumpster" exists only where `/auth/me` says
+  `features.dumpster_clips: true`. The backend sets that for a property with an
+  active dumpster camera, and only for the property's office **admin** role and
+  platform admins: a manager or viewer member, and the tow company, never get it,
+  and the clip routes answer them 404. `sectionChipsFor` adds it under **More** for
+  the office, as a plain chip on the classic page, at a truck plaza and for platform
+  admins, and never for a tow-company session even if the flag were set. Deep link:
+  `/app?property=<id>&section=dumpster`. It stands alone on the page (`SOLO_SECTION_IDS`).
+- **What it shows** (`src/pages/lot/DumpsterTab.jsx`, pure half
+  `src/lib/dumpsterGroups.js`, routes `src/lib/dumpsterApi.js`): the clips newest
+  first under Charlotte-day headers ("Today", "Yesterday", else "Mon Nov 23"; a clip
+  at 11:59 PM goes under that evening's date, never the UTC date). Each row: the time
+  ("2:14 PM"), the length ("0:35"), the camera's name and **Play**. "Load older"
+  appears while the server says there are more (`next_before`). Empty: "No dumpster
+  activity yet. Clips appear here a few minutes after someone is in front of the
+  dumpster camera." A list that fails to load says so, with Retry.
+- **Playing.** Play asks the backend for a 15-minute link and plays it in the row
+  (`<video controls playsInline preload="metadata">`); one clip is open at a time and
+  the button reads Close while it is. A link that expired while the page sat open
+  makes the video error: the tab asks for a fresh link once, and if that fails too
+  the row says "Couldn't load this clip. Try again." (Play starts over). Clips carry
+  no sound (the forwarder strips audio).
+- No email, alert or download button; no tow or boot comes from a clip.
+- `frontend/vercel.json`: the dashboard's report-only CSP allows `media-src` from
+  `https://*.r2.cloudflarestorage.com` (the play links' host), so each Play does not
+  file a CSP report.
+- Tests: `frontend/scripts/dumpsterGroups.test.mjs`, `dumpsterApi.test.mjs` and
+  `tests/e2e/dumpster.spec.ts` (the routes are stubbed in `tests/fixtures/dashboardWorld.ts`,
+  `withDumpster(world, key)`; play links point at a made-up host serving a 1 s WebM).
 
 ## Open questions
 
