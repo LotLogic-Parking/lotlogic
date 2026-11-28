@@ -40,6 +40,8 @@ const TruckParkingLog = lazyPage(() => import('./TruckParkingLog.jsx'));
 const LiveTab = lazyPage(() => import('./lot/LiveTab.jsx'));
 const TrafficTab = lazyPage(() => import('./lot/TrafficTab.jsx'));
 const PassesTab = lazyPage(() => import('./lot/PassesTab.jsx'));
+// The dumpster camera's clips (spec 2026-11-25-dumpster-clips).
+const DumpsterTab = lazyPage(() => import('./lot/DumpsterTab.jsx'));
 
 // Swipeable fullscreen carousel for the matched-vehicle snapshots on
 // No Registration Evidence Package cards. On phones the inline 2-up grid
@@ -243,8 +245,15 @@ function SightingStrip({ sightings, cameras, nowTick }) {
 // Lot status (task F7) is an apartment chip: first for a partner session, right
 // after Visitor passes for an owner or office session. Live and Traffic
 // (build plan F1) follow it; a partner gets Live only.
+//
+// "Dumpster" (spec 2026-11-25-dumpster-clips) is last, only where
+// `features.dumpster_clips` is true: the backend sets it for the property's
+// office admin and platform admins with an active dumpster camera. Under
+// "More" for the office, a plain chip everywhere else, and never for a tow
+// company, whatever the flag says.
 export function sectionChipsFor(propertyType, features, { isPartner = false, isAdmin = false, classic = false } = {}) {
   const isTruckPlaza = propertyType === 'truck_plaza';
+  const dumpster = features?.dumpster_clips === true && !isPartner ? [{ id: 'dumpster', label: 'Dumpster' }] : [];
   if (isTruckPlaza) {
     return [
       { id: 'all', label: 'All' },
@@ -256,6 +265,7 @@ export function sectionChipsFor(propertyType, features, { isPartner = false, isA
       // is the single source of truth now.
       { id: 'log', label: 'Parking Log' },
       { id: 'history', label: 'History' },
+      ...dumpster,
     ];
   }
   const locked = lockedChips(features);
@@ -269,12 +279,12 @@ export function sectionChipsFor(propertyType, features, { isPartner = false, isA
   // The classic office page (features.js isClassicOffice — Stevenson's): the
   // chips as they were before 2026-11-11. Requests first and default.
   if (classic && !isAdmin) {
-    return withActivityChips(withLotStatusChip([
+    return [...withActivityChips(withLotStatusChip([
       { id: 'requests', label: 'Requests' },
       { id: 'all', label: 'All' },
       lockedById.get('log') || { id: 'log', label: 'Visitor passes' },
       ...locked.filter(c => c.id !== 'log'),
-    ], { isPartner }), { isPartner, classic: true });
+    ], { isPartner }), { isPartner, classic: true }), ...dumpster];
   }
   // The office (Gabe, 2026-11-11: "reduce and simplify"; 2026-11-16: Today
   // at a glance): the page opens on Today and the header's Today | Vehicles
@@ -291,17 +301,18 @@ export function sectionChipsFor(propertyType, features, { isPartner = false, isA
       { id: 'requests', label: 'Requests', more: true },
       { ...(lockedById.get('log') || { id: 'log', label: 'Registrations' }), more: true },
       ...locked.filter(c => c.id !== 'log').map(c => ({ ...c, more: true })),
+      ...dumpster.map(c => ({ ...c, more: true })),
     ];
   }
   // A platform admin keeps "All" for the owner surfaces (QR tiles, cameras,
   // review queues) and Traffic, the full visit log.
-  return withActivityChips(withLotStatusChip([
+  return [...withActivityChips(withLotStatusChip([
     { id: 'passes', label: 'Passes' },
     { id: 'all', label: 'All' },
     { ...(lockedById.get('log') || { id: 'log', label: 'Parking passes' }), hidden: true },
     ...locked.filter(c => c.id !== 'log'),
     { id: 'requests', label: 'Requests' },
-  ], { isPartner }), { isPartner });
+  ], { isPartner }), { isPartner }), ...dumpster];
 }
 
 // Namespaced per property type: an apartment and a truck plaza have different
@@ -1121,6 +1132,17 @@ export function ALPRPropertyDetailPage({
         <ErrorBoundary label="traffic">
           <React.Suspense fallback={<SkeletonCards />}>
             <TrafficTab propertyId={propertyId} propertyName={property?.name || ''} />
+          </React.Suspense>
+        </ErrorBoundary>
+      )}
+
+      {/* Dumpster (spec 2026-11-25-dumpster-clips): the dumpster camera's
+          clips, by Charlotte day, played inline. Any property type; alone on
+          the page (SOLO_SECTION_IDS); only where the chip exists. */}
+      {view === 'dumpster' && features?.dumpster_clips === true && user?._role !== 'partner' && (
+        <ErrorBoundary label="dumpster">
+          <React.Suspense fallback={<SkeletonCards />}>
+            <DumpsterTab propertyId={propertyId} />
           </React.Suspense>
         </ErrorBoundary>
       )}

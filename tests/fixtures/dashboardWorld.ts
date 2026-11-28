@@ -33,6 +33,8 @@ export const ADMIN_OPS_URL = `${SUPABASE_ORIGIN}/functions/v1/admin-ops`;
 export const BOOT_PORTAL_URL = `${SUPABASE_ORIGIN}/functions/v1/boot-portal`;
 /** Sample photos (entry frames, boot photos) are drawn by the mock at this made-up host. */
 export const PHOTO_ORIGIN = 'https://photos.lotlogic.test';
+/** Dumpster clip play links (the backend's presigned R2 GETs) point at this made-up host; the mock serves a 1 s WebM there. */
+export const CLIP_ORIGIN = 'https://clips.lotlogic.test';
 
 // ── Time ─────────────────────────────────────────────────────
 /** The one instant every sample time hangs off: Mon 2026-11-16 14:30 in America/New_York. */
@@ -232,6 +234,11 @@ export interface World {
   pauses: Row[];
   /** Camera flags whose tow notice or boot text already went out and are still open, by property id (`open_before_pause_count`). */
   flagsSent: Record<string, number>;
+  /**
+   * Dumpster clips by property id (`{id, started_at, duration_s, bytes, camera_name}`), as
+   * `GET /properties/{id}/dumpster-clips` lists them. Empty unless a spec calls `withDumpster`.
+   */
+  dumpsterClips: Record<string, Row[]>;
   /** Answer something differently in one spec: checked before the built-in routes, first match wins. */
   overrides: Override[];
   /** Every request to the backend, Supabase or an edge function, in order. */
@@ -497,7 +504,9 @@ export function authMeProperty(p: PropertySeed, role: 'admin' | 'manager' | 'vie
     id: p.id, name: p.name, address: p.address, address_line1: p.address_line1, city: p.city, state: p.state, postal_code: p.postal_code,
     property_type: p.property_type, verification_status: 'verified', archived_at: null, role, member_status: 'active',
     partner_id: partner.id, tow_company_id: partner.id, partner_name: partner.company_name, partner_phone: partner.phone,
-    features: { passes: true, qr: !!p.qr_code_id, cameras: p.cameras }, hold_rules: null, go_live_date: p.go_live_date,
+    // `dumpster_clips` (lotlogic-backend services/auth_me.py): true only with an active dumpster camera AND
+    // the admin / platform_admin role on the property; always false for a partner. `withDumpster` turns it on.
+    features: { passes: true, qr: !!p.qr_code_id, cameras: p.cameras, dumpster_clips: false }, hold_rules: null, go_live_date: p.go_live_date,
   };
 }
 
@@ -679,9 +688,54 @@ export function createWorld(who: Who, opts: { now?: Date } = {}): World {
     ],
     rpc: { count_on_cooldown: () => 2, latest_vehicle_frame: () => null },
     ops: buildOpsInput(now, residents, guests, requests, presence), boots,
-    pauses: [], flagsSent: {}, overrides: [], calls: [], unhandled: [], consoleErrors: [], inflight: 0, lastRequestAt: 0,
+    pauses: [], flagsSent: {}, dumpsterClips: {}, overrides: [], calls: [], unhandled: [], consoleErrors: [], inflight: 0, lastRequestAt: 0,
   };
 }
+
+// ── Dumpster clips (lotlogic-backend routers/dumpster_clips.py, plan 2026-11-25 Task 4) ──
+/** The six sample clips: three today, two yesterday, one last Friday (all relative to `now`). */
+export function dumpsterClipRows(now: Date): Row[] {
+  const c = clock(now);
+  return [
+    { n: 1, ago: 25 * MIN, duration_s: 35 },
+    { n: 2, ago: 2 * HOUR + 16 * MIN, duration_s: 41.6 },
+    { n: 3, ago: 5 * HOUR, duration_s: 35 },
+    { n: 4, ago: DAY + 3 * HOUR, duration_s: 62 },
+    { n: 5, ago: DAY + 7 * HOUR, duration_s: 35 },
+    { n: 6, ago: 3 * DAY + 2 * HOUR, duration_s: 38 },
+  ].map(({ n, ago, duration_s }) => ({ id: uid(12, n), started_at: c.ago(ago), duration_s, bytes: 6_400_000 + n * 1000, camera_name: 'Dumpster camera' }));
+}
+
+/**
+ * Give one of this world's properties a dumpster camera: `/auth/me` says `features.dumpster_clips: true`
+ * for it (only where the account's role there is admin or platform_admin, as the backend masks it) and
+ * the clip routes list `clips` (default `dumpsterClipRows`).
+ */
+export function withDumpster(world: World, key: PropertyKey, clips?: Row[]): World {
+  const p = world.properties.find((x) => x.key === key);
+  if (!p) throw new Error(`withDumpster: ${key} is not one of ${world.who}'s properties`);
+  for (const me of world.authMe.properties ?? []) {
+    if (me.id === p.id) me.features = { ...me.features, dumpster_clips: ['admin', 'platform_admin'].includes(me.role) && world.authMe.type === 'owner' };
+  }
+  world.dumpsterClips[p.id] = clips ?? dumpsterClipRows(world.now);
+  return world;
+}
+
+/** The play link the mock hands out for a clip: its CLIP_ORIGIN file, stamped with how many links it has handed out. */
+export function clipUrl(clipId: string, n: number): string {
+  return `${CLIP_ORIGIN}/dumpster-clips/${clipId}.webm?X-Amz-Expires=900&n=${n}`;
+}
+
+/** `GET /properties/{id}/dumpster-clips*`: admin / platform_admin on the property, never a partner; anyone else 404. */
+function dumpsterScope(world: World, id: string): PropertySeed | undefined {
+  if (world.authMe.type !== 'owner') return undefined;
+  const me = (world.authMe.properties ?? []).find((x: Row) => x.id === id);
+  if (!me || !['admin', 'platform_admin'].includes(me.role)) return undefined;
+  return inScope(world, id);
+}
+
+/** A 1-second 64×36 grey VP8 WebM (ffmpeg lavfi `color`, no audio): enough for `<video>` to load its metadata. */
+const CLIP_WEBM = Buffer.from('GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAJcEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHYTbuMU6uEElTDZ1OsggElTbuMU6uEHFO7a1OsggJG7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmsirXsYMPQkBNgI1MYXZmNjIuMTIuMTAxV0GNTGF2ZjYyLjEyLjEwMUSJiECPQAAAAAAAFlSua8iuAQAAAAAAAD/XgQFzxYjF6bvHtuazKZyBACK1nIN1bmSIgQCGhVZfVlA4g4EBI+ODhAvrwgDgkLCBQLqBJJqBAlWwhFW5gQESVMNn/HNzoGPAgGfImkWjh0VOQ09ERVJEh41MYXZmNjIuMTIuMTAxc3PWY8CLY8WIxem7x7bmsylnyKFFo4dFTkNPREVSRIeUTGF2YzYyLjI4LjEwMSBsaWJ2cHhnyKFFo4hEVVJBVElPTkSHkzAwOjAwOjAxLjAwMDAwMDAwMAAfQ7Z1QJrngQCjtYEAAIAQAwCdASpAACQAAEcIhYWIhYSIAgICdaoCBuY1Z5mPN9IA/vyNh/amCSMpf9fAFPEgo5aBAMgA0QEAARAQABgAGFgv9AAIjAAAo5aBAZAA0QEAARAQABgAGFgv9AAIjAAAo5aBAlgA0QEAARAQABgAGFgv9AAIjAAAo5aBAyAA0QEAARAQABgAGFgv9AAIjAAAHFO7a5G7j7OBALeK94EB8YIBpvCBAw==', 'base64');
 
 // ── Enforcement pauses (lotlogic-backend services/enforcement_pause.py, contract C) ──
 const ET_LOCAL = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
@@ -1050,6 +1104,26 @@ const API_ROUTES: ApiRoute[] = [
   ['GET', /^\/plaza\/summary$/, 'plaza.summary', ({ world, q }) => {
     const p = inScope(world, q.get('property_id'));
     return p ? ok({ property_id: p.id, on_lot: 14, expiring_soon: 1, on_cooldown: 2, revenue_today_cents: 0 }) : detail(404, 'not_found');
+  }],
+
+  // ── dumpster clips (routers/dumpster_clips.py): newest first, `before` pages back, 404 outside admin scope ──
+  ['GET', /^\/properties\/([^/]+)\/dumpster-clips$/, 'dumpster.list', ({ world, m, q }) => {
+    const p = dumpsterScope(world, m[1]);
+    if (!p) return detail(404, 'not_found');
+    const limit = Math.min(100, Math.max(1, Number(q.get('limit')) || 50));
+    const before = q.get('before');
+    const all = [...(world.dumpsterClips[p.id] ?? [])]
+      .filter((r) => !before || Date.parse(r.started_at) < Date.parse(before))
+      .sort((a, b) => Date.parse(b.started_at) - Date.parse(a.started_at));
+    const clips = all.slice(0, limit);
+    return ok({ clips, next_before: clips.length === limit ? clips[clips.length - 1].started_at : null });
+  }],
+  ['GET', /^\/properties\/([^/]+)\/dumpster-clips\/([^/]+)\/url$/, 'dumpster.url', ({ world, m }) => {
+    const p = dumpsterScope(world, m[1]);
+    const clip = p && (world.dumpsterClips[p.id] ?? []).find((r) => r.id === m[2]);
+    if (!clip) return detail(404, 'not_found');
+    const n = world.calls.filter((x) => x.handledBy === 'dumpster.url').length + 1;
+    return { status: 200, json: { url: clipUrl(clip.id, n), expires_at: new Date(world.now.getTime() + 900_000).toISOString() }, headers: { 'cache-control': 'private, no-store' } };
   }],
 
   // ── truck plaza: the parking log's history (routers/visitor_passes.py `parking_log`, JSON path) ──
@@ -1468,6 +1542,12 @@ export async function mockBackend(page: Page, world: World, opts: { fonts?: Font
         const [, kind, file] = url.pathname.split('/');
         reply = { status: 200, contentType: 'image/svg+xml', body: photoSvg(kind, (file ?? '').replace(/\.svg$/, '')) };
         handledBy = 'photo';
+      } else if (url.origin === CLIP_ORIGIN) {
+        // A clip's file. Anything but a known clip id is a 404 (as an expired presigned link is a 403).
+        const id = url.pathname.match(/^\/dumpster-clips\/([^/]+)\.webm$/)?.[1];
+        const known = !!id && Object.values(world.dumpsterClips).some((rows) => rows.some((r) => r.id === id));
+        reply = known ? { status: 200, contentType: 'video/webm', body: CLIP_WEBM } : { status: 404, contentType: 'text/plain', body: 'NoSuchKey' };
+        handledBy = 'clip';
       } else if (url.origin === API_ORIGIN) {
         for (const [m, pattern, name, handler] of API_ROUTES) {
           const match = m === method ? url.pathname.match(pattern) : null;

@@ -3368,6 +3368,20 @@
     .ls-events { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; background: var(--bg-card); }
     .ls-event { display: flex; flex-direction: column; gap: 3px; padding: 10px 14px; }
     .ls-event + .ls-event { border-top: 1px solid var(--border-subtle, var(--border)); }
+    /* Dumpster (spec 2026-11-25-dumpster-clips): one card per clip, grouped by
+       Charlotte day; Play opens the video inside the card, one at a time. */
+    .dc-day { display: flex; flex-direction: column; gap: 8px; }
+    .dc-clip {
+      display: flex; flex-direction: column; gap: 10px; padding: 10px 12px;
+      background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px;
+    }
+    .dc-clip.is-open { border-color: var(--accent); }
+    .dc-clip-line { display: flex; align-items: center; gap: 12px; }
+    .dc-clip-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+    .dc-clip-time { font-size: 16px; font-weight: 800; color: var(--text-primary); font-variant-numeric: tabular-nums; }
+    .dc-video { display: block; width: 100%; max-height: 70vh; background: #000; border-radius: 8px; }
+    .dc-failed { margin: 0; font-size: 14px; font-weight: 700; color: var(--text-primary); }
+    .dc-older { display: flex; flex-direction: column; align-items: center; gap: 6px; }
     .ls-event-top { display: flex; flex-wrap: wrap; gap: 6px; }
     .ls-event-detail { font-size: 14px; font-weight: 700; color: var(--text-primary); overflow-wrap: anywhere; }
     .ls-event-when { font-size: 12px; color: var(--text-secondary); }
