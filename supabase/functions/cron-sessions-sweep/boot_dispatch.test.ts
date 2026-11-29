@@ -404,3 +404,12 @@ Deno.test("lateness: newest first, so 10 cars too late to send cannot fill the t
   assertEquals(sessions.filter(s => s.state === "expired").map(s => s.id), ["fresh1"]);
   assertMatch(sent[0], /Plate FRESH1/);
 });
+
+Deno.test("lateness: an unreadable maxLateMinutes (a junk BOOT_MAX_LATE_MINUTES) falls back to 30, never to no ceiling", async () => {
+  const sessions = [graceAt("late1", "p1", "2026-11-11T19:28:00Z", "2026-11-01")]; // 45 min past due
+  const tables = { plate_sessions: sessions, alpr_violations: [] as Row[], plate_events: [] as Row[], alpr_cameras: [EXIT_CAM("p1")] };
+  const out = await bootDispatch({ db: fakeDb(tables), phones: ["+19712957521"], twilio: null, now: NOW, maxLateMinutes: Number("abc"),
+    send: () => Promise.resolve({ ok: true, status: 201 }) });
+  assertEquals(out, { ...ZERO, skipped_too_late: 1 });
+  assertEquals(sessions[0].state, "grace");
+});

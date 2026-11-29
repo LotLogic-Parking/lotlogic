@@ -297,7 +297,9 @@ export async function bootDispatch(deps: BootDeps): Promise<{ dispatched: number
   const { db } = deps;
   const now = deps.now ?? new Date();
   const minutes = deps.dispatchMinutes ?? GRACE_DISPATCH_MINUTES_DEFAULT;
-  const maxLateMs = (deps.maxLateMinutes ?? BOOT_MAX_LATE_MINUTES_DEFAULT) * 60_000;
+  // A junk env value (NaN) would never compare as late; fall back to the default instead.
+  const maxLateMinutes = Number.isFinite(deps.maxLateMinutes) ? deps.maxLateMinutes! : BOOT_MAX_LATE_MINUTES_DEFAULT;
+  const maxLateMs = maxLateMinutes * 60_000;
   const cutoff = new Date(now.getTime() - minutes * 60_000).toISOString();
   let q = db
     .from("plate_sessions")
