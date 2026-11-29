@@ -13,8 +13,10 @@ Deno.test("beforeGoLive: the last second of the day before is before; 00:00 East
   assertEquals(beforeGoLive("2026-12-01", "2026-12-01T04:59:59.999Z"), true);
   assertEquals(beforeGoLive("2026-12-01", "2026-12-01T05:00:00.000Z"), false);
   assertEquals(beforeGoLive("2026-12-01", "2026-12-02T15:00:00Z"), false);
-  // Postgres timestamptz text, not only Z form.
+  // Postgres timestamptz text, not only Z form (false on the go-live side, so a parse failure, which returns true, shows).
   assertEquals(beforeGoLive("2026-12-01", "2026-11-30 23:59:00+00"), true);
+  assertEquals(beforeGoLive("2026-12-01", "2026-12-01 05:00:00+00"), false);
+  assertEquals(beforeGoLive("2026-12-01", "2026-12-01 05:00:00.123456+00"), false);
   assertEquals(beforeGoLive("2026-07-01", "2026-07-01T03:59:59Z"), true);
   assertEquals(beforeGoLive("2026-07-01", "2026-07-01T04:00:00Z"), false);
 });

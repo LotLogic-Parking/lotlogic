@@ -17,6 +17,7 @@ on:
     paths:
       - 'supabase/functions/cron-sessions-sweep/**'
       - 'supabase/functions/_shared/pause.ts'
+      - 'supabase/functions/_shared/go_live.ts'
   workflow_dispatch:
 
 jobs:

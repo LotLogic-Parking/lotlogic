@@ -44,8 +44,7 @@ import { handleSystemPaused, heartbeat, redactError } from "./heartbeat.ts";
 import { APARTMENT_GRACE_STALE_HOURS_DEFAULT, graceDecision, holdGraceForPause } from "./grace_policy.ts";
 import { BOOT_CHANNEL, BOOT_MAX_LATE_MINUTES_DEFAULT, GRACE_DISPATCH_MINUTES_DEFAULT, BOOT_STALE_HOURS_DEFAULT, bootDispatch, bootRegistrations, bootStandDowns, exitCameraProperties, parsePhoneList, type BootDeps } from "./boot_dispatch.ts";
 import { EXIT_SWEEP_LOOKBACK_MINUTES_DEFAULT, EXIT_SWEEP_MIN_SCORE_DEFAULT, sweepStrayApartmentExits } from "./exit_sweep.ts";
-import { beforeGoLiveFields, closeCoveredViolation, coverCloseHealth, dismissBeforeGoLive, goLiveDateOf, heldOverstayCover, overstayCandidates, pendingDecision, pendingDispatchCandidates, repointSession } from "./pause_hold.ts";
-import { beforeGoLive } from "../_shared/go_live.ts";
+import { beforeGoLiveFields, closeCoveredViolation, coverCloseHealth, dismissBeforeGoLive, goLiveDateOf, overstayAction, overstayCandidates, passOverstayKind, pendingDecision, pendingDispatchCandidates, repointSession } from "./pause_hold.ts";
 import { pauseHealth, readPauses, type PauseRead } from "../_shared/pause.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
@@ -321,21 +320,17 @@ async function overstayExpiry(pauses: PauseRead): Promise<number> {
     if (!pass?.valid_until) continue;
     if (new Date(pass.valid_until).getTime() >= graceCutoffMs) continue;
 
-    // A pass that ran out before go-live: recorded, closed, never sent. Keyed
-    // on the pass's end, not on today, so a pause that held it past go-live
-    // midnight cannot turn it into a tow email.
-    const goLiveDate = goLiveDateOf(s);
-    if (goLiveDate !== null && beforeGoLive(goLiveDate, pass.valid_until)) {
-      await createViolationAndDispatch(s.property_id, s.plate_text, s.entry_plate_event_id, s.id, "registered", "overstay", { beforeGoLive: goLiveDate });
-      console.log(`overstay_before_go_live session=${s.id} go_live_date=${goLiveDate} valid_until=${pass.valid_until}`);
+    // Pause cover first, then go-live, then fire (pause_hold.ts overstayAction).
+    const action = await overstayAction(db, pauses, s, pass.valid_until, new Date());
+    if (action.kind === "cover") {
+      if (await repointSession(db, s.id, "registered", action.cover, new Date())) {
+        console.log(`overstay_skip session=${s.id} reason=covered_after_pause_by_${action.cover.kind} id=${action.cover.id}`);
+      }
       continue;
     }
-
-    const cover = await heldOverstayCover(db, pauses, s, pass.valid_until, new Date());
-    if (cover) {
-      if (await repointSession(db, s.id, "registered", cover, new Date())) {
-        console.log(`overstay_skip session=${s.id} reason=covered_after_pause_by_${cover.kind} id=${cover.id}`);
-      }
+    if (action.kind === "before_go_live") {
+      await createViolationAndDispatch(s.property_id, s.plate_text, s.entry_plate_event_id, s.id, "registered", "overstay", { beforeGoLive: action.goLiveDate });
+      console.log(`overstay_before_go_live session=${s.id} go_live_date=${action.goLiveDate} valid_until=${pass.valid_until}`);
       continue;
     }
 
@@ -568,7 +563,7 @@ async function sweepUnexitedPassesForOverstay(): Promise<number> {
   // Join via property_type filter — only truck_plaza properties participate.
   const { data: passes, error } = await db
     .from("visitor_passes")
-    .select("id, property_id, plate_text, valid_until, registration_source, entry_seen_at, properties!inner(property_type)")
+    .select("id, property_id, plate_text, valid_until, registration_source, entry_seen_at, properties!inner(property_type,go_live_date)")
     .is("exited_at", null)
     .is("overstay_violation_id", null)
     .in("status", ["active", "expired"])
@@ -591,13 +586,25 @@ async function sweepUnexitedPassesForOverstay(): Promise<number> {
       console.log(`overstay_sweep: app pass ${p.id} expired with no recorded arrival (no-show) — skipping violation/dispatch`);
       continue;
     }
-    const stale = String((p as { valid_until: string }).valid_until) < staleCutoffIso;
+    const goLiveDate = goLiveDateOf(p as { properties?: { go_live_date?: string | null } | { go_live_date?: string | null }[] | null });
+    const kind = passOverstayKind(goLiveDate, String((p as { valid_until: string }).valid_until), staleCutoffIso);
+    const stale = kind !== "pending";
     // Insert the violation. plate_event_id is null — there's no read; this
     // is a time-based fire. The eventual exit read in truck_plaza_exit will
     // backfill the actual exit camera + event ids onto the pass row.
     // Recent → dispatchable 'pending'. Stale → 'dismissed'/'no_tow', logged
     // only, never dispatched (vehicle presumed gone).
-    const row = stale
+    const row = kind === "before_go_live"
+      ? {
+          property_id: p.property_id,
+          plate_text: p.plate_text,
+          status: "dismissed",
+          action_taken: "no_tow",
+          action_channel: "auto_before_go_live",
+          violation_type: "overstay",
+          notes: `Pass ran out before the property's go-live date (${goLiveDate}) without a camera-detected exit. Recorded only; not sent to the tow company. cron-sessions-sweep.`,
+        }
+      : stale
       ? {
           property_id: p.property_id,
           plate_text: p.plate_text,
@@ -639,7 +646,9 @@ async function sweepUnexitedPassesForOverstay(): Promise<number> {
       await db.from("alpr_violations").delete().eq("id", vIns.data.id);
       continue;
     }
-    if (stale) {
+    if (kind === "before_go_live") {
+      console.log(`overstay_sweep: pass=${p.id} plate=${p.plate_text} ran out before go-live (${goLiveDate}) — recorded, NOT dispatched`);
+    } else if (stale) {
       // Recorded as dismissed/no_tow; not dispatched. overstay_violation_id is
       // now stamped on the pass so this stale row is never reconsidered.
       console.warn(`overstay_sweep: pass=${p.id} plate=${p.plate_text} expired >${OVERSTAY_MAX_AGE_HOURS}h ago — logged missed overstay, NOT dispatched`);

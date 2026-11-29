@@ -69,6 +69,38 @@ export async function heldOverstayCover(db: SupabaseClient, pauses: PauseRead, s
 }
 
 /**
+ * What overstayExpiry does with a registered session whose pass ran out:
+ *   • "cover": a pause held it and the car renewed (or is a resident plate)
+ *     before the pause ended: re-point the session, no overstay. First, so a
+ *     renewed car keeps its visit and a later overstay on the new pass is
+ *     still caught.
+ *   • "before_go_live": the pass ran out before the property's go-live:
+ *     write the overstay already closed, never sent. Keyed on the pass's end,
+ *     not on today, so a pause that held it past go-live midnight cannot turn
+ *     it into a tow email.
+ *   • "fire": as before.
+ */
+export type OverstayAction = { kind: "cover"; cover: Cover } | { kind: "before_go_live"; goLiveDate: string } | { kind: "fire" };
+
+export async function overstayAction(db: SupabaseClient, pauses: PauseRead, s: OverstaySession, passValidUntil: string, now: Date): Promise<OverstayAction> {
+  const cover = await heldOverstayCover(db, pauses, s, passValidUntil, now);
+  if (cover) return { kind: "cover", cover };
+  const goLiveDate = goLiveDateOf(s);
+  if (goLiveDate !== null && beforeGoLive(goLiveDate, passValidUntil)) return { kind: "before_go_live", goLiveDate };
+  return { kind: "fire" };
+}
+
+/**
+ * Truck-plaza pass overstay (sweepUnexitedPassesForOverstay): how to record a
+ * pass that ran out with no exit read. Before go-live (keyed on the pass's
+ * end, as overstayExpiry is) beats stale: both are recorded closed, never sent.
+ */
+export function passOverstayKind(goLiveDate: string | null, validUntil: string, staleCutoffIso: string): "before_go_live" | "stale" | "pending" {
+  if (goLiveDate !== null && beforeGoLive(goLiveDate, validUntil)) return "before_go_live";
+  return String(validUntil) < staleCutoffIso ? "stale" : "pending";
+}
+
+/**
  * Point a session at its cover: a pass keeps it (or puts it back) in
  * `registered`; a resident plate makes it `resident`. Conditional on the
  * state it was read in, so a concurrent step that moved it wins.
@@ -133,14 +165,14 @@ export type PendingDecision =
  * by an exit, the violation stamped left_before_tow_at by an apartment exit,
  * and a live parking pass or resident plate that now covers the car.
  *
- * First of all: a violation created before its property's go-live date never
- * goes to the tow company (dismissBeforeGoLive closes it, no email). It is
- * closed rather than left pending so it cannot go out after go-live, and so
- * it does not keep a place in the 50-row queue.
+ * Last, in place of "send": a violation created before its property's
+ * go-live date never goes to the tow company (dismissBeforeGoLive closes it,
+ * no email). It is closed rather than left pending so it cannot go out after
+ * go-live, and so it does not keep a place in the 50-row queue. It comes
+ * after the left / covered checks, which send nothing either: a covered car's
+ * session must still be re-pointed at its new pass.
  */
 export async function pendingDecision(db: SupabaseClient, v: PendingViolation, pauses: PauseRead, now: Date): Promise<PendingDecision> {
-  const goLiveDate = goLiveDateOf(v);
-  if (goLiveDate !== null && beforeGoLive(goLiveDate, v.created_at)) return { kind: "before_go_live", goLiveDate };
   const held = !!heldThroughPause(pauses, v.property_id, v.created_at);
   let sess: { exit_hinted_at: string | null; exited_at: string | null; normalized_plate: string | null; plate_text: string | null; state: string | null } | null = null;
   if (v.session_id) {
@@ -171,6 +203,8 @@ export async function pendingDecision(db: SupabaseClient, v: PendingViolation, p
     const cover = await findCoveringPass(db, v.property_id, sess.normalized_plate || normPlate(sess.plate_text), now);
     if (cover) return { kind: "covered", cover, sessionId: v.session_id };
   }
+  const goLiveDate = goLiveDateOf(v);
+  if (goLiveDate !== null && beforeGoLive(goLiveDate, v.created_at)) return { kind: "before_go_live", goLiveDate };
   return { kind: "send" };
 }
 

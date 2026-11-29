@@ -62,7 +62,7 @@ export type CooldownHit = {
  * treated as drive-throughs and don't trigger cooldown.
  *
  * Go-live: a property with a go_live_date has no cooldown before 00:00
- * Eastern that day, and a visit that ended before then never counts. A
+ * Eastern that day, and only a visit that began at or after then counts. A
  * cooldown hit becomes a tow email, and nothing from before go-live may
  * (_shared/go_live.ts). An unreadable date means no cooldown at all.
  */
@@ -82,11 +82,15 @@ export async function findCooldownPriorSession(
   if (cooldownHours === null || cooldownHours <= 0) return null;
 
   let cutoffMs = now.getTime() - cooldownHours * 3600 * 1000;
+  // Go-live: only visits that began at or after 00:00 Eastern on go-live day
+  // count (so they also ended after it). A visit that began before, even one
+  // a pause or a late exit read carried past midnight, never does.
+  let goLiveMs: number | null = null;
   const goLiveDate = propRows?.[0]?.go_live_date ?? null;
   if (goLiveDate !== null && goLiveDate !== "") {
     const goLiveStart = startOfDayET(goLiveDate);
     if (!goLiveStart) return null;
-    const goLiveMs = new Date(goLiveStart).getTime();
+    goLiveMs = new Date(goLiveStart).getTime();
     if (now.getTime() < goLiveMs) return null;
     cutoffMs = Math.max(cutoffMs, goLiveMs);
   }
@@ -124,6 +128,7 @@ export async function findCooldownPriorSession(
   for (const r of (data ?? []) as Row[]) {
     if (!r.exited_at) continue;
     if (!(r.visitor_pass_id || r.resident_plate_id)) continue;
+    if (goLiveMs !== null && !(new Date(r.entered_at).getTime() >= goLiveMs)) continue; // began before go-live (or unreadable)
     const dwellMs = new Date(r.exited_at).getTime() - new Date(r.entered_at).getTime();
     if (dwellMs < 2 * 60 * 1000) continue; // drive-through, skip
     return {
