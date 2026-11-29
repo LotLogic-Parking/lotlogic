@@ -56,6 +56,8 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { sameVehicle } from "../camera-snapshot/plate_identity.ts";
 import { excludePaused, heldThroughPause, type PauseRead } from "../_shared/pause.ts";
+import { GO_LIVE_TZ, startOfDayET, todayET } from "../_shared/go_live.ts";
+export { GO_LIVE_TZ, startOfDayET, todayET };
 
 export const GRACE_DISPATCH_MINUTES_DEFAULT = 10;
 export const SIGN_WINDOW_MINUTES = 15;
@@ -63,7 +65,6 @@ export const BOOT_CHANNEL = "boot_sms";
 export const BOOT_STALE_HOURS_DEFAULT = 6;
 export const BOOT_MAX_PER_TICK = 10;
 export const BOOT_MAX_LATE_MINUTES_DEFAULT = 30;
-export const GO_LIVE_TZ = "America/New_York";
 
 export type BootDeps = {
   db: SupabaseClient;
@@ -167,32 +168,6 @@ export function standDownMessage(c: Omit<BootContext, "minutesHere" | "enteredAt
     ? `registered a parking pass at ${clockET(c.at)}`
     : `was seen leaving at ${clockET(c.at)}`;
   return [`[STAND DOWN] ${c.propertyName}`, `Plate ${c.plate} ${why}. Do not boot.`, `Ref ${id}`].join("\n");
-}
-
-/** "YYYY-MM-DD" of `now` in Eastern time. */
-export function todayET(now: Date): string {
-  const parts = new Intl.DateTimeFormat("en-US", { timeZone: GO_LIVE_TZ, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(now);
-  const get = (t: string) => parts.find(p => p.type === t)?.value ?? "";
-  return `${get("year")}-${get("month")}-${get("day")}`;
-}
-
-/**
- * 00:00 Eastern on `date` ("YYYY-MM-DD") as a UTC ISO string, DST-correct:
- * "2026-12-01" -> "2026-12-01T05:00:00.000Z", "2026-07-01" -> "2026-07-01T04:00:00.000Z".
- * Junk -> null (callers treat that as not live).
- */
-export function startOfDayET(date: string | null | undefined): string | null {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(date ?? "").slice(0, 10));
-  if (!m) return null;
-  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
-  // Eastern midnight is 04:00 or 05:00 UTC; US clocks change at 2 AM, so midnight always exists once.
-  for (const offsetHours of [4, 5]) {
-    const t = new Date(Date.UTC(y, mo - 1, d, offsetHours));
-    if (todayET(t) !== `${m[1]}-${m[2]}-${m[3]}`) continue;
-    const hour = new Intl.DateTimeFormat("en-US", { timeZone: GO_LIVE_TZ, hour: "2-digit", hourCycle: "h23" }).format(t);
-    if (Number(hour) === 0) return t.toISOString();
-  }
-  return null;
 }
 
 /**

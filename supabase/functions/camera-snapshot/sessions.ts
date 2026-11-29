@@ -1,6 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { normalizePlate } from "../pr-ingest/normalize.ts";
 import { hammingDistance } from "./image-hash.ts";
+import { startOfDayET } from "../_shared/go_live.ts";
 
 // dHash Hamming-distance threshold for "same scene" matching. ≤ 8 of 64
 // bits = essentially identical scene with minor motion (slow-moving truck,
@@ -59,6 +60,11 @@ export type CooldownHit = {
  * "Parked" = a session that wasn't a transient drive-through. The check
  * uses exited_at - entered_at > 2 minutes as the floor; shorter dwells are
  * treated as drive-throughs and don't trigger cooldown.
+ *
+ * Go-live: a property with a go_live_date has no cooldown before 00:00
+ * Eastern that day, and a visit that ended before then never counts. A
+ * cooldown hit becomes a tow email, and nothing from before go-live may
+ * (_shared/go_live.ts). An unreadable date means no cooldown at all.
  */
 export async function findCooldownPriorSession(
   db: SupabaseClient,
@@ -68,14 +74,23 @@ export async function findCooldownPriorSession(
 ): Promise<CooldownHit | null> {
   const { data: propRows, error: propErr } = await db
     .from("properties")
-    .select("cooldown_hours")
+    .select("cooldown_hours, go_live_date")
     .eq("id", propertyId)
     .limit(1);
   if (propErr) throw propErr;
   const cooldownHours = propRows?.[0]?.cooldown_hours ?? null;
   if (cooldownHours === null || cooldownHours <= 0) return null;
 
-  const cutoff = new Date(now.getTime() - cooldownHours * 3600 * 1000).toISOString();
+  let cutoffMs = now.getTime() - cooldownHours * 3600 * 1000;
+  const goLiveDate = propRows?.[0]?.go_live_date ?? null;
+  if (goLiveDate !== null && goLiveDate !== "") {
+    const goLiveStart = startOfDayET(goLiveDate);
+    if (!goLiveStart) return null;
+    const goLiveMs = new Date(goLiveStart).getTime();
+    if (now.getTime() < goLiveMs) return null;
+    cutoffMs = Math.max(cutoffMs, goLiveMs);
+  }
+  const cutoff = new Date(cutoffMs).toISOString();
   // Cooldown only applies to vehicles that were REGISTERED on their prior
   // visit (had an active pass or resident match). Unregistered grace
   // sessions get thrown away at 15 min with no violation — they aren't

@@ -30,6 +30,12 @@
 // Stand-downs, registrations, closes and the exit sweep run unchanged: they
 // tell drivers NOT to act. The order is unchanged.
 // If the pause read fails, see the comment at readPauses below.
+//
+// Go-live: nothing from before a property's go_live_date reaches its tow
+// company. dispatchPendingViolations closes such a violation with no email
+// (action_channel auto_before_go_live), and overstayExpiry writes an overstay
+// whose pass ran out before go-live already closed. A property with no
+// go_live_date is not gated here (_shared/go_live.ts says why).
 
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "@supabase/supabase-js";
@@ -38,7 +44,8 @@ import { handleSystemPaused, heartbeat, redactError } from "./heartbeat.ts";
 import { APARTMENT_GRACE_STALE_HOURS_DEFAULT, graceDecision, holdGraceForPause } from "./grace_policy.ts";
 import { BOOT_CHANNEL, BOOT_MAX_LATE_MINUTES_DEFAULT, GRACE_DISPATCH_MINUTES_DEFAULT, BOOT_STALE_HOURS_DEFAULT, bootDispatch, bootRegistrations, bootStandDowns, exitCameraProperties, parsePhoneList, type BootDeps } from "./boot_dispatch.ts";
 import { EXIT_SWEEP_LOOKBACK_MINUTES_DEFAULT, EXIT_SWEEP_MIN_SCORE_DEFAULT, sweepStrayApartmentExits } from "./exit_sweep.ts";
-import { closeCoveredViolation, coverCloseHealth, heldOverstayCover, overstayCandidates, pendingDecision, pendingDispatchCandidates, repointSession } from "./pause_hold.ts";
+import { beforeGoLiveFields, closeCoveredViolation, coverCloseHealth, dismissBeforeGoLive, goLiveDateOf, heldOverstayCover, overstayCandidates, pendingDecision, pendingDispatchCandidates, repointSession } from "./pause_hold.ts";
+import { beforeGoLive } from "../_shared/go_live.ts";
 import { pauseHealth, readPauses, type PauseRead } from "../_shared/pause.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
@@ -158,6 +165,8 @@ Deno.serve(async (_req: Request) => {
       dispatch_rate_limited: dispatch.rate_limited,
       auto_no_tow_left_before_tow: dispatch.left_before_tow,
       covered_close_failed: dispatch.covered_close_failed,
+      before_go_live_closed: dispatch.before_go_live,
+      before_go_live_close_failed: dispatch.before_go_live_failed,
       stand_downs_sent: standDowns.sent,
       stand_downs_failed: standDowns.failed,
       closed_registered: closedRegistered,
@@ -311,6 +320,16 @@ async function overstayExpiry(pauses: PauseRead): Promise<number> {
     if (pErr) throw pErr;
     if (!pass?.valid_until) continue;
     if (new Date(pass.valid_until).getTime() >= graceCutoffMs) continue;
+
+    // A pass that ran out before go-live: recorded, closed, never sent. Keyed
+    // on the pass's end, not on today, so a pause that held it past go-live
+    // midnight cannot turn it into a tow email.
+    const goLiveDate = goLiveDateOf(s);
+    if (goLiveDate !== null && beforeGoLive(goLiveDate, pass.valid_until)) {
+      await createViolationAndDispatch(s.property_id, s.plate_text, s.entry_plate_event_id, s.id, "registered", "overstay", { beforeGoLive: goLiveDate });
+      console.log(`overstay_before_go_live session=${s.id} go_live_date=${goLiveDate} valid_until=${pass.valid_until}`);
+      continue;
+    }
 
     const cover = await heldOverstayCover(db, pauses, s, pass.valid_until, new Date());
     if (cover) {
@@ -713,7 +732,7 @@ function isRateLimit(status: number, errMsg: string): boolean {
   return /rate.?limit/i.test(errMsg) || /retry.?after/i.test(errMsg);
 }
 
-async function dispatchPendingViolations(budget: { remaining: number }): Promise<{ dispatched: number; left_before_tow: number; rate_limited: number; covered_close_failed: number; pauses: PauseRead }> {
+async function dispatchPendingViolations(budget: { remaining: number }): Promise<{ dispatched: number; left_before_tow: number; rate_limited: number; covered_close_failed: number; before_go_live: number; before_go_live_failed: number; pauses: PauseRead }> {
   const cutoff = new Date(Date.now() - DISPATCH_HOLD_MINUTES * 60 * 1000).toISOString();
   // Queue signal is dispatched_at IS NULL — NOT sms_sent_at IS NULL (audit C1).
   // failDispatch used to stamp a sentinel sms_sent_at on cap-hit, so a
@@ -732,12 +751,14 @@ async function dispatchPendingViolations(budget: { remaining: number }): Promise
   const { rows: pending, pauses } = await pendingDispatchCandidates(db, {
     now: new Date(), cutoffIso: cutoff, maxAttempts: MAX_DISPATCH_ATTEMPTS, limit: 50, recentHours: APARTMENT_GRACE_STALE_HOURS,
   });
-  if (pending.length === 0) return { dispatched: 0, left_before_tow: 0, rate_limited: 0, covered_close_failed: 0, pauses };
+  if (pending.length === 0) return { dispatched: 0, left_before_tow: 0, rate_limited: 0, covered_close_failed: 0, before_go_live: 0, before_go_live_failed: 0, pauses };
 
   let dispatched = 0;
   let leftBeforeTow = 0;
   let rateLimited = 0;
   let coveredCloseFailed = 0;
+  let beforeGoLiveClosed = 0;
+  let beforeGoLiveFailed = 0;
   const internalToken = Deno.env.get("INTERNAL_TOKEN") ?? "";
 
   for (const v of pending) {
@@ -755,6 +776,13 @@ async function dispatchPendingViolations(budget: { remaining: number }): Promise
     // the car (pause_hold.ts pendingDecision).
     const decision = await pendingDecision(db, v, pauses, new Date());
     if (decision.kind === "skip") continue;
+    if (decision.kind === "before_go_live") {
+      // Local DB write only, no send: does not consume the send budget.
+      const r = await dismissBeforeGoLive(db, v, decision.goLiveDate, new Date());
+      if (r === "closed") beforeGoLiveClosed++;
+      else if (r === "failed") beforeGoLiveFailed++;
+      continue;
+    }
     if (decision.kind === "covered") {
       // Local DB writes only, no send: does not consume the send budget.
       // Never falls through to the send: a failed close is retried next tick.
@@ -840,7 +868,7 @@ async function dispatchPendingViolations(budget: { remaining: number }): Promise
     if (budget.remaining > 0 && DISPATCH_FANOUT_DELAY_MS > 0) await sleep(DISPATCH_FANOUT_DELAY_MS);
   }
 
-  return { dispatched, left_before_tow: leftBeforeTow, rate_limited: rateLimited, covered_close_failed: coveredCloseFailed, pauses };
+  return { dispatched, left_before_tow: leftBeforeTow, rate_limited: rateLimited, covered_close_failed: coveredCloseFailed, before_go_live: beforeGoLiveClosed, before_go_live_failed: beforeGoLiveFailed, pauses };
 }
 
 // Increment dispatch_attempts; on cap-hit, stamp a sentinel sms_sent_at
@@ -956,6 +984,7 @@ async function createViolationAndDispatch(
   sessionId: string,
   expectedState: "grace" | "registered",
   violationType: string,
+  opts: { beforeGoLive?: string } = {},
 ): Promise<void> {
   // Guard against a concurrent cron tick having already transitioned this
   // session. Try to claim the transition first via a conditional UPDATE;
@@ -991,6 +1020,12 @@ async function createViolationAndDispatch(
       // no genuine unregistered caller here today.
       violation_type: violationType,
       session_id: sessionId,
+      // From before the property's go-live: written already closed, so the
+      // dispatch queue never sees it; closeExpired then closes the session.
+      ...(opts.beforeGoLive ? {
+        ...beforeGoLiveFields(new Date()),
+        notes: `Parking pass ran out before the property's go-live date (${opts.beforeGoLive}). Recorded only; not sent to the tow company. cron-sessions-sweep.`,
+      } : {}),
     })
     .select("id")
     .single();
