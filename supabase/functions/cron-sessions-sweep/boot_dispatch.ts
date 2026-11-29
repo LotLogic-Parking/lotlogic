@@ -47,6 +47,11 @@
 //     the sweep runs every minute, so that late means the feature was off, the
 //     property was not live or the sweep was down, and the car has likely left
 //     unseen (the exit camera reads only ~20% of exits). It stays in grace.
+//     A pause counts only if the car fell due inside it; a car already
+//     overdue when a later pause began is not made fresh by that pause's end.
+//   • Nothing that cannot go out this tick takes a row of the 10-row limit:
+//     not live, no exit camera and too late are all filtered in SQL, and cars
+//     a pause held (entered long ago, due now) are read first.
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { sameVehicle } from "../camera-snapshot/plate_identity.ts";
@@ -257,6 +262,8 @@ async function sendToAll(deps: BootDeps, body: string, mediaUrls: string[]): Pro
 
 const one = <T,>(v: T | T[] | null | undefined): T | null => (Array.isArray(v) ? v[0] ?? null : v ?? null);
 
+const isExitCamera = (c: { orientation: string | null; exit_order: number | null }) => c.orientation === "exit" || c.exit_order === 2;
+
 /** Properties that may dispatch: an active camera that sees cars leave. Cached per tick. */
 export async function exitCameraProperties(db: SupabaseClient, propertyIds: string[]): Promise<Set<string>> {
   if (propertyIds.length === 0) return new Set();
@@ -268,7 +275,18 @@ export async function exitCameraProperties(db: SupabaseClient, propertyIds: stri
   if (error) throw error;
   const ok = new Set<string>();
   for (const c of (data ?? []) as Array<{ property_id: string; orientation: string | null; exit_order: number | null }>) {
-    if (c.orientation === "exit" || c.exit_order === 2) ok.add(c.property_id);
+    if (isExitCamera(c)) ok.add(c.property_id);
+  }
+  return ok;
+}
+
+/** Every property with an active exit-facing camera (the camera table is small). */
+async function allExitCameraProperties(db: SupabaseClient): Promise<Set<string>> {
+  const { data, error } = await db.from("alpr_cameras").select("property_id,orientation,exit_order").eq("active", true);
+  if (error) throw error;
+  const ok = new Set<string>();
+  for (const c of (data ?? []) as Array<{ property_id: string; orientation: string | null; exit_order: number | null }>) {
+    if (isExitCamera(c)) ok.add(c.property_id);
   }
   return ok;
 }
@@ -280,16 +298,39 @@ type GraceRow = {
 };
 type GraceProperty = { property_type: string; name: string | null; address: string | null; go_live_date: string | null };
 
+/** Same tolerant parse as _shared/pause.ts ("2026-11-11 19:00:00+00" too). */
+const isoMs = (iso: string | null | undefined) => (iso ? Date.parse(String(iso).replace(" ", "T").replace(/([+-]\d\d)$/, "$1:00")) : NaN);
+
+/**
+ * The end of the pause that held this dispatch, or null. Held means the
+ * dispatch fell due inside the paused span (from <= due < end), not merely
+ * before its end: a car already overdue when a later pause began was never
+ * held by it, and its end must not make the car look fresh again.
+ */
+export function heldByPause(pauses: PauseRead | undefined, propertyId: string, dueAt: string): string | null {
+  if (!pauses?.ok) return null;
+  const end = heldThroughPause(pauses, propertyId, dueAt);
+  const from = isoMs(pauses.recentlyEndedFrom?.get(propertyId));
+  return end && Number.isFinite(from) && from <= isoMs(dueAt) ? end : null;
+}
+
+/** Rows read for the skip tallies each tick (a diagnostic, so capped). */
+const BOOT_TALLY_ROWS = 50;
+
 /**
  * Grace sessions at apartments past the dispatch window: claim them to
  * expired, record the violation as a boot dispatch, text the drivers.
- * A property under an enforcement pause is left out in the query itself,
- * before the limit, and its sessions stay untouched in grace; the first run
- * after the pause ends picks them up. An unknown pause state holds them all.
- * A property not yet live (no go_live_date, or one after today Eastern) is
- * left out the same way; a car that entered before 00:00 Eastern on go-live
- * day, or whose dispatch is more than maxLateMinutes past due, is left
- * untouched in grace and counted.
+ *
+ * Every row that can never go out this tick is left out in SQL, before the
+ * limit, so it cannot fill the tick and starve one that can: a paused
+ * property, a property not yet live (no go_live_date, or one after today
+ * Eastern), a property with no exit camera, and a car more than
+ * maxLateMinutes past due. Cars a pause held (due inside a span that ended
+ * within maxLateMinutes) are read first, per property, since they entered
+ * long ago but are due now. All of those stay untouched in grace; the first
+ * run after a pause ends picks its cars up. An unknown pause state holds
+ * every apartment. The skipped_* counts come from one capped read of the
+ * waiting cars at live apartments.
  */
 export async function bootDispatch(deps: BootDeps): Promise<{ dispatched: number; failed: number; skipped_no_exit_camera: number; skipped_not_live: number; skipped_too_late: number }> {
   const out = { dispatched: 0, failed: 0, skipped_no_exit_camera: 0, skipped_not_live: 0, skipped_too_late: 0 };
@@ -297,41 +338,87 @@ export async function bootDispatch(deps: BootDeps): Promise<{ dispatched: number
   const { db } = deps;
   const now = deps.now ?? new Date();
   const minutes = deps.dispatchMinutes ?? GRACE_DISPATCH_MINUTES_DEFAULT;
+  const minutesMs = minutes * 60_000;
   // A junk env value (NaN) would never compare as late; fall back to the default instead.
   const maxLateMinutes = Number.isFinite(deps.maxLateMinutes) ? deps.maxLateMinutes! : BOOT_MAX_LATE_MINUTES_DEFAULT;
   const maxLateMs = maxLateMinutes * 60_000;
-  const cutoff = new Date(now.getTime() - minutes * 60_000).toISOString();
-  let q = db
-    .from("plate_sessions")
-    .select("id,property_id,normalized_plate,plate_text,entered_at,entry_plate_event_id,properties!inner(property_type,name,address,go_live_date)")
-    .eq("state", "grace")
-    .is("exited_at", null)
-    .is("exit_hinted_at", null)
-    .is("violation_id", null)
-    .lt("entered_at", cutoff)
-    .eq("properties.property_type", "apartment");
-  if (deps.pauses) q = excludePaused(q, deps.pauses, "properties.property_type");
-  const { data, error } = await q
+  const cutoff = new Date(now.getTime() - minutesMs).toISOString();
+  // A car that entered before this is more than maxLateMinutes past its dispatch minute.
+  const freshFloor = new Date(now.getTime() - minutesMs - maxLateMs).toISOString();
+  const base = () => {
+    let q = db
+      .from("plate_sessions")
+      .select("id,property_id,normalized_plate,plate_text,entered_at,entry_plate_event_id,properties!inner(property_type,name,address,go_live_date)")
+      .eq("state", "grace")
+      .is("exited_at", null)
+      .is("exit_hinted_at", null)
+      .is("violation_id", null)
+      .lt("entered_at", cutoff)
+      .eq("properties.property_type", "apartment");
+    if (deps.pauses) q = excludePaused(q, deps.pauses, "properties.property_type");
     // Go-live, property half: in SQL, before the limit.
-    .not("properties.go_live_date", "is", null)
-    .lte("properties.go_live_date", todayET(now))
-    // Newest first: rows too late to send sort last and cannot starve fresh ones.
-    .order("entered_at", { ascending: false })
-    .limit(BOOT_MAX_PER_TICK);
-  if (error) throw error;
-  const rows = ((data ?? []) as GraceRow[]).filter(s => one(s.properties)?.property_type === "apartment");
-  const canDispatch = await exitCameraProperties(db, [...new Set(rows.map(s => s.property_id))]);
-  for (const s of rows) {
-    const prop = one(s.properties)!;
-    if (!pastDispatchWindow(s.entered_at, now, minutes)) continue;
-    if (!liveForSession(prop.go_live_date, s.entered_at, now)) { out.skipped_not_live++; continue; }
-    if (!canDispatch.has(s.property_id)) { out.skipped_no_exit_camera++; continue; }
+    return q.not("properties.go_live_date", "is", null).lte("properties.go_live_date", todayET(now));
+  };
+  const rowsOf = (r: { data: unknown; error: unknown }): GraceRow[] => {
+    if (r.error) throw r.error;
+    return ((r.data ?? []) as GraceRow[]).filter(s => one(s.properties)?.property_type === "apartment");
+  };
+
+  const canDispatch = await allExitCameraProperties(db);
+  // Whether one car goes out now, and if not, which tally it counts in.
+  const verdict = (s: GraceRow): { skip: "not_live" | "no_exit_camera" | "too_late" | "wait" } | { pauseEndedAt: string | null } => {
+    if (!pastDispatchWindow(s.entered_at, now, minutes)) return { skip: "wait" };
+    if (!liveForSession(one(s.properties)?.go_live_date, s.entered_at, now)) return { skip: "not_live" };
+    if (!canDispatch.has(s.property_id)) return { skip: "no_exit_camera" };
     // Due at the dispatch minute, or at the end of the pause that held it.
-    const dueAt = new Date(new Date(s.entered_at).getTime() + minutes * 60_000).toISOString();
-    const pauseEndedAt = deps.pauses ? heldThroughPause(deps.pauses, s.property_id, dueAt) : null;
-    // Unreadable = too late (fail closed). Same tolerant parse as _shared/pause.ts.
-    const dueMs = Date.parse(String(pauseEndedAt ?? dueAt).replace(" ", "T").replace(/([+-]\d\d)$/, "$1:00"));
-    if (!Number.isFinite(dueMs) || now.getTime() - dueMs > maxLateMs) { out.skipped_too_late++; continue; }
+    const dueAt = new Date(isoMs(s.entered_at) + minutesMs).toISOString();
+    const pauseEndedAt = heldByPause(deps.pauses, s.property_id, dueAt);
+    const dueMs = isoMs(pauseEndedAt ?? dueAt);
+    // Unreadable = too late (fail closed).
+    if (!Number.isFinite(dueMs) || now.getTime() - dueMs > maxLateMs) return { skip: "too_late" };
+    return { pauseEndedAt };
+  };
+
+  // The tallies: one capped read of the cars waiting at live apartments.
+  for (const s of rowsOf(await base().order("entered_at", { ascending: false }).limit(BOOT_TALLY_ROWS))) {
+    const v = verdict(s);
+    if ("skip" in v && v.skip !== "wait") out[`skipped_${v.skip}`]++;
+  }
+
+  const bootable = [...canDispatch];
+  const rows: GraceRow[] = [];
+  if (bootable.length > 0) {
+    // Held by a pause that ended within maxLateMinutes: due inside its span.
+    if (deps.pauses?.ok) {
+      for (const [pid, end] of deps.pauses.recentlyEnded) {
+        const endMs = isoMs(end), fromMs = isoMs(deps.pauses.recentlyEndedFrom?.get(pid));
+        if (!canDispatch.has(pid) || deps.pauses.active.has(pid)) continue;
+        if (!Number.isFinite(endMs) || !Number.isFinite(fromMs) || now.getTime() - endMs > maxLateMs) continue;
+        rows.push(...rowsOf(await base().eq("property_id", pid)
+          .gte("entered_at", new Date(fromMs - minutesMs).toISOString())
+          .lt("entered_at", new Date(endMs - minutesMs).toISOString())
+          .order("entered_at", { ascending: false })
+          .limit(BOOT_MAX_PER_TICK)));
+      }
+    }
+    // Then cars due within maxLateMinutes, newest first.
+    const room = BOOT_MAX_PER_TICK - rows.length;
+    if (room > 0) {
+      rows.push(...rowsOf(await base().in("property_id", bootable)
+        .gte("entered_at", freshFloor)
+        .order("entered_at", { ascending: false })
+        .limit(room)));
+    }
+  }
+
+  const seen = new Set<string>();
+  for (const s of rows) {
+    if (seen.has(s.id) || seen.size >= BOOT_MAX_PER_TICK) continue;
+    seen.add(s.id);
+    const prop = one(s.properties)!;
+    const v = verdict(s);
+    if ("skip" in v) continue; // tallied above
+    const { pauseEndedAt } = v;
     // Claim first; another tick, the camera, or a registration may have moved it.
     const claim = await db.from("plate_sessions")
       .update({ state: "expired", updated_at: now.toISOString() })
