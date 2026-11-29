@@ -103,13 +103,16 @@ export async function findCooldownPriorSession(
   // front plate and exited showing back plate (or vice versa), and the same
   // vehicle should be on cooldown regardless of which plate the camera reads
   // on re-entry.
-  const { data, error } = await db
+  let q = db
     .from("plate_sessions")
     .select("id,entered_at,exited_at,normalized_plate,normalized_back_plate,visitor_pass_id,resident_plate_id")
     .eq("property_id", propertyId)
     .or(`normalized_plate.eq.${normalizedPlate},normalized_back_plate.eq.${normalizedPlate}`)
     .not("exited_at", "is", null)
-    .gt("exited_at", cutoff)
+    .gt("exited_at", cutoff);
+  // In SQL too, so visits begun before go-live cannot fill the 10-row limit.
+  if (goLiveMs !== null) q = q.gte("entered_at", new Date(goLiveMs).toISOString());
+  const { data, error } = await q
     .order("exited_at", { ascending: false })
     .limit(10);
   if (error) throw error;
