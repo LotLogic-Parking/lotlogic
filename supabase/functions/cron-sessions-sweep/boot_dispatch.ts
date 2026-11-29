@@ -34,6 +34,19 @@
 //     feature is off and nothing here runs, so no session is ever claimed
 //     with nobody to text. The backend's inbound SMS webhook authorizes
 //     DONE-<id> replies against the same list.
+//
+// Guards added after the Norman Lofts analysis (2026-11-28):
+//   • Go-live. A property dispatches only once its go_live_date has come
+//     (Eastern), and only for cars that entered at or after 00:00 Eastern that
+//     day. No go_live_date = not live = no dispatch. The property half is in
+//     the query, before the limit, so a not-yet-live backlog cannot fill the
+//     tick and starve live properties. ~29 grace sessions at Norman before its
+//     go-live would otherwise have sent false boot texts.
+//   • Lateness ceiling. A dispatch more than BOOT_MAX_LATE_MINUTES past due
+//     (the dispatch minute, or the end of the pause that held it) is not sent:
+//     the sweep runs every minute, so that late means the feature was off, the
+//     property was not live or the sweep was down, and the car has likely left
+//     unseen (the exit camera reads only ~20% of exits). It stays in grace.
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { sameVehicle } from "../camera-snapshot/plate_identity.ts";
@@ -44,6 +57,8 @@ export const SIGN_WINDOW_MINUTES = 15;
 export const BOOT_CHANNEL = "boot_sms";
 export const BOOT_STALE_HOURS_DEFAULT = 6;
 export const BOOT_MAX_PER_TICK = 10;
+export const BOOT_MAX_LATE_MINUTES_DEFAULT = 30;
+export const GO_LIVE_TZ = "America/New_York";
 
 export type BootDeps = {
   db: SupabaseClient;
@@ -52,6 +67,8 @@ export type BootDeps = {
   now?: Date;
   dispatchMinutes?: number;
   staleHours?: number;
+  /** A dispatch more than this many minutes past due is not sent (BOOT_MAX_LATE_MINUTES_DEFAULT). */
+  maxLateMinutes?: number;
   send?: (to: string, body: string, mediaUrls: string[]) => Promise<{ ok: boolean; status: number; error?: string }>;
   /** The tick's enforcement-pause read (_shared/pause.ts). Absent = no pause filter. */
   pauses?: PauseRead;
@@ -147,6 +164,47 @@ export function standDownMessage(c: Omit<BootContext, "minutesHere" | "enteredAt
   return [`[STAND DOWN] ${c.propertyName}`, `Plate ${c.plate} ${why}. Do not boot.`, `Ref ${id}`].join("\n");
 }
 
+/** "YYYY-MM-DD" of `now` in Eastern time. */
+export function todayET(now: Date): string {
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone: GO_LIVE_TZ, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(now);
+  const get = (t: string) => parts.find(p => p.type === t)?.value ?? "";
+  return `${get("year")}-${get("month")}-${get("day")}`;
+}
+
+/**
+ * 00:00 Eastern on `date` ("YYYY-MM-DD") as a UTC ISO string, DST-correct:
+ * "2026-12-01" -> "2026-12-01T05:00:00.000Z", "2026-07-01" -> "2026-07-01T04:00:00.000Z".
+ * Junk -> null (callers treat that as not live).
+ */
+export function startOfDayET(date: string | null | undefined): string | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(date ?? "").slice(0, 10));
+  if (!m) return null;
+  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  // Eastern midnight is 04:00 or 05:00 UTC; US clocks change at 2 AM, so midnight always exists once.
+  for (const offsetHours of [4, 5]) {
+    const t = new Date(Date.UTC(y, mo - 1, d, offsetHours));
+    if (todayET(t) !== `${m[1]}-${m[2]}-${m[3]}`) continue;
+    const hour = new Intl.DateTimeFormat("en-US", { timeZone: GO_LIVE_TZ, hour: "2-digit", hourCycle: "h23" }).format(t);
+    if (Number(hour) === 0) return t.toISOString();
+  }
+  return null;
+}
+
+/**
+ * The go-live gate for one session: the property has a go_live_date, it is
+ * today or earlier (Eastern), and the car entered at or after 00:00 Eastern
+ * that day. Anything missing or unreadable fails closed.
+ */
+export function liveForSession(goLiveDate: string | null | undefined, enteredAtIso: string, now: Date): boolean {
+  if (!goLiveDate) return false;
+  const day = String(goLiveDate).slice(0, 10);
+  if (day > todayET(now)) return false;
+  const start = startOfDayET(day);
+  if (!start) return false;
+  const entered = new Date(enteredAtIso).getTime();
+  return Number.isFinite(entered) && entered >= new Date(start).getTime();
+}
+
 /** True when the session has sat in grace for the dispatch window. */
 export function pastDispatchWindow(enteredAtIso: string, now: Date, minutes: number): boolean {
   const t = new Date(enteredAtIso).getTime();
@@ -218,8 +276,9 @@ export async function exitCameraProperties(db: SupabaseClient, propertyIds: stri
 type GraceRow = {
   id: string; property_id: string; normalized_plate: string; plate_text: string; entered_at: string;
   entry_plate_event_id: string;
-  properties: { property_type: string; name: string | null; address: string | null } | { property_type: string; name: string | null; address: string | null }[];
+  properties: GraceProperty | GraceProperty[];
 };
+type GraceProperty = { property_type: string; name: string | null; address: string | null; go_live_date: string | null };
 
 /**
  * Grace sessions at apartments past the dispatch window: claim them to
@@ -227,17 +286,22 @@ type GraceRow = {
  * A property under an enforcement pause is left out in the query itself,
  * before the limit, and its sessions stay untouched in grace; the first run
  * after the pause ends picks them up. An unknown pause state holds them all.
+ * A property not yet live (no go_live_date, or one after today Eastern) is
+ * left out the same way; a car that entered before 00:00 Eastern on go-live
+ * day, or whose dispatch is more than maxLateMinutes past due, is left
+ * untouched in grace and counted.
  */
-export async function bootDispatch(deps: BootDeps): Promise<{ dispatched: number; failed: number; skipped_no_exit_camera: number }> {
-  const out = { dispatched: 0, failed: 0, skipped_no_exit_camera: 0 };
+export async function bootDispatch(deps: BootDeps): Promise<{ dispatched: number; failed: number; skipped_no_exit_camera: number; skipped_not_live: number; skipped_too_late: number }> {
+  const out = { dispatched: 0, failed: 0, skipped_no_exit_camera: 0, skipped_not_live: 0, skipped_too_late: 0 };
   if (deps.phones.length === 0) return out;
   const { db } = deps;
   const now = deps.now ?? new Date();
   const minutes = deps.dispatchMinutes ?? GRACE_DISPATCH_MINUTES_DEFAULT;
+  const maxLateMs = (deps.maxLateMinutes ?? BOOT_MAX_LATE_MINUTES_DEFAULT) * 60_000;
   const cutoff = new Date(now.getTime() - minutes * 60_000).toISOString();
   let q = db
     .from("plate_sessions")
-    .select("id,property_id,normalized_plate,plate_text,entered_at,entry_plate_event_id,properties!inner(property_type,name,address)")
+    .select("id,property_id,normalized_plate,plate_text,entered_at,entry_plate_event_id,properties!inner(property_type,name,address,go_live_date)")
     .eq("state", "grace")
     .is("exited_at", null)
     .is("exit_hinted_at", null)
@@ -245,14 +309,27 @@ export async function bootDispatch(deps: BootDeps): Promise<{ dispatched: number
     .lt("entered_at", cutoff)
     .eq("properties.property_type", "apartment");
   if (deps.pauses) q = excludePaused(q, deps.pauses, "properties.property_type");
-  const { data, error } = await q.limit(BOOT_MAX_PER_TICK);
+  const { data, error } = await q
+    // Go-live, property half: in SQL, before the limit.
+    .not("properties.go_live_date", "is", null)
+    .lte("properties.go_live_date", todayET(now))
+    // Newest first: rows too late to send sort last and cannot starve fresh ones.
+    .order("entered_at", { ascending: false })
+    .limit(BOOT_MAX_PER_TICK);
   if (error) throw error;
   const rows = ((data ?? []) as GraceRow[]).filter(s => one(s.properties)?.property_type === "apartment");
   const canDispatch = await exitCameraProperties(db, [...new Set(rows.map(s => s.property_id))]);
   for (const s of rows) {
     const prop = one(s.properties)!;
     if (!pastDispatchWindow(s.entered_at, now, minutes)) continue;
+    if (!liveForSession(prop.go_live_date, s.entered_at, now)) { out.skipped_not_live++; continue; }
     if (!canDispatch.has(s.property_id)) { out.skipped_no_exit_camera++; continue; }
+    // Due at the dispatch minute, or at the end of the pause that held it.
+    const dueAt = new Date(new Date(s.entered_at).getTime() + minutes * 60_000).toISOString();
+    const pauseEndedAt = deps.pauses ? heldThroughPause(deps.pauses, s.property_id, dueAt) : null;
+    // Unreadable = too late (fail closed). Same tolerant parse as _shared/pause.ts.
+    const dueMs = Date.parse(String(pauseEndedAt ?? dueAt).replace(" ", "T").replace(/([+-]\d\d)$/, "$1:00"));
+    if (!Number.isFinite(dueMs) || now.getTime() - dueMs > maxLateMs) { out.skipped_too_late++; continue; }
     // Claim first; another tick, the camera, or a registration may have moved it.
     const claim = await db.from("plate_sessions")
       .update({ state: "expired", updated_at: now.toISOString() })
@@ -283,9 +360,6 @@ export async function bootDispatch(deps: BootDeps): Promise<{ dispatched: number
 
     const { data: ev } = await db.from("plate_events").select("image_url").eq("id", s.entry_plate_event_id).maybeSingle();
     const photo = (ev as { image_url?: string | null } | null)?.image_url ?? null;
-    // Held by a pause: its dispatch minute fell before the pause ended.
-    const dueAt = new Date(new Date(s.entered_at).getTime() + minutes * 60_000).toISOString();
-    const pauseEndedAt = deps.pauses ? heldThroughPause(deps.pauses, s.property_id, dueAt) : null;
     const body = bootMessage({
       propertyName: prop.name || "Property", address: prop.address ?? null, plate: s.plate_text,
       enteredAt: s.entered_at, minutesHere, violationId, pauseEndedAt,

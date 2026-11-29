@@ -36,7 +36,7 @@ import { createClient } from "@supabase/supabase-js";
 import { findStaleGroups, flushGroup } from "../camera-snapshot/weak_plate_reads.ts";
 import { handleSystemPaused, heartbeat, redactError } from "./heartbeat.ts";
 import { APARTMENT_GRACE_STALE_HOURS_DEFAULT, graceDecision, holdGraceForPause } from "./grace_policy.ts";
-import { BOOT_CHANNEL, GRACE_DISPATCH_MINUTES_DEFAULT, BOOT_STALE_HOURS_DEFAULT, bootDispatch, bootRegistrations, bootStandDowns, exitCameraProperties, parsePhoneList, type BootDeps } from "./boot_dispatch.ts";
+import { BOOT_CHANNEL, BOOT_MAX_LATE_MINUTES_DEFAULT, GRACE_DISPATCH_MINUTES_DEFAULT, BOOT_STALE_HOURS_DEFAULT, bootDispatch, bootRegistrations, bootStandDowns, exitCameraProperties, parsePhoneList, type BootDeps } from "./boot_dispatch.ts";
 import { EXIT_SWEEP_LOOKBACK_MINUTES_DEFAULT, EXIT_SWEEP_MIN_SCORE_DEFAULT, sweepStrayApartmentExits } from "./exit_sweep.ts";
 import { closeCoveredViolation, coverCloseHealth, heldOverstayCover, overstayCandidates, pendingDecision, pendingDispatchCandidates, repointSession } from "./pause_hold.ts";
 import { pauseHealth, readPauses, type PauseRead } from "../_shared/pause.ts";
@@ -62,6 +62,8 @@ const APARTMENT_GRACE_STALE_HOURS = Number(Deno.env.get("APARTMENT_GRACE_STALE_H
 const BOOT_DRIVER_PHONES = parsePhoneList(Deno.env.get("BOOT_DRIVER_PHONES"));
 const GRACE_DISPATCH_MINUTES = Number(Deno.env.get("GRACE_DISPATCH_MINUTES") ?? String(GRACE_DISPATCH_MINUTES_DEFAULT));
 const BOOT_STALE_HOURS = Number(Deno.env.get("BOOT_STALE_HOURS") ?? String(BOOT_STALE_HOURS_DEFAULT));
+// A boot dispatch more than this many minutes past due is never sent (boot_dispatch.ts).
+const BOOT_MAX_LATE_MINUTES = Number(Deno.env.get("BOOT_MAX_LATE_MINUTES") ?? String(BOOT_MAX_LATE_MINUTES_DEFAULT));
 // Apartments: exit-camera reads that closed no visit get a second look
 // against every open visit at the property (exit_sweep.ts).
 const EXIT_SWEEP_LOOKBACK_MINUTES = Number(Deno.env.get("EXIT_SWEEP_LOOKBACK_MINUTES") ?? String(EXIT_SWEEP_LOOKBACK_MINUTES_DEFAULT));
@@ -71,7 +73,7 @@ const bootDeps = (): BootDeps => {
   const authToken = Deno.env.get("TWILIO_AUTH_TOKEN") ?? "";
   const from = Deno.env.get("TWILIO_FROM_NUMBER") ?? "";
   return {
-    db, phones: BOOT_DRIVER_PHONES, dispatchMinutes: GRACE_DISPATCH_MINUTES, staleHours: BOOT_STALE_HOURS,
+    db, phones: BOOT_DRIVER_PHONES, dispatchMinutes: GRACE_DISPATCH_MINUTES, staleHours: BOOT_STALE_HOURS, maxLateMinutes: BOOT_MAX_LATE_MINUTES,
     twilio: accountSid && authToken && from ? { accountSid, authToken, from } : null,
   };
 };
@@ -142,6 +144,8 @@ Deno.serve(async (_req: Request) => {
       boot_dispatched: boot.dispatched,
       boot_dispatch_failed: boot.failed,
       boot_skipped_no_exit_camera: boot.skipped_no_exit_camera,
+      boot_skipped_not_live: boot.skipped_not_live,
+      boot_skipped_too_late: boot.skipped_too_late,
       boot_registered: bootRegistered,
       boot_stood_down: bootStandDown.stood_down,
       boot_stale: bootStandDown.stale,
