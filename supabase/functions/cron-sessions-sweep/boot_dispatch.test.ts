@@ -482,3 +482,19 @@ Deno.test("pause hold: a held car not sent within maxLateMinutes of the pause en
   assertEquals(out, { ...ZERO, skipped_too_late: 1 });
   assertEquals([sessions[0].state, sent.length], ["grace", 0]);
 });
+
+Deno.test("pause hold: cars from before go-live, held through a pause over go-live midnight, do not fill the tick and starve a fresh car elsewhere", async () => {
+  // p1 goes live Nov 12 (05:00Z). Paused 03:00Z -> 06:00Z. Ten cars came in before midnight ET, one after.
+  // p2 (live) has a car due 05:55Z. Before the 2026-11-28 review fix the ten pre-go-live rows took every slot.
+  const sessions = [
+    ...Array.from({ length: 10 }, (_, i) => graceAt(`pre${i}`, "p1", `2026-11-12T0${3 + Math.floor(i / 5)}:${10 + (i % 5) * 9}:00Z`, "2026-11-12")),
+    graceAt("live1", "p1", "2026-11-12T05:10:00Z", "2026-11-12"),
+    graceAt("fresh1", "p2", "2026-11-12T05:45:00Z", "2026-11-01"),
+  ];
+  const at = new Date("2026-11-12T06:01:00Z");
+  const pauses = pausedAt(at, [{ property_id: "p1", starts_at: "2026-11-12T03:00:00Z", ends_at: "2026-11-12T06:00:00Z" }]);
+  const { out } = await run(sessions, at, { pauses });
+  assertEquals(out, { ...ZERO, dispatched: 2, skipped_not_live: 10 });
+  assertEquals(sessions.filter(s => s.state === "expired").map(s => s.id).sort(), ["fresh1", "live1"]);
+  assertEquals(sessions.filter(s => s.id.startsWith("pre")).every(s => s.state === "grace" && s.violation_id === null), true);
+});

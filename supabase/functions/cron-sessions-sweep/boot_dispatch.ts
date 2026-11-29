@@ -386,7 +386,16 @@ export async function bootDispatch(deps: BootDeps): Promise<{ dispatched: number
   }
 
   const bootable = [...canDispatch];
+  // Only cars that can go out now take one of the tick's slots (review 2026-11-28:
+  // pre-go-live cars held through a pause must not fill the tick and starve others).
   const rows: GraceRow[] = [];
+  const take = (found: GraceRow[]) => {
+    for (const s of found) {
+      if (rows.length >= BOOT_MAX_PER_TICK) return;
+      if (rows.some(r => r.id === s.id) || "skip" in verdict(s)) continue;
+      rows.push(s);
+    }
+  };
   if (bootable.length > 0) {
     // Held by a pause that ended within maxLateMinutes: due inside its span.
     if (deps.pauses?.ok) {
@@ -394,7 +403,8 @@ export async function bootDispatch(deps: BootDeps): Promise<{ dispatched: number
         const endMs = isoMs(end), fromMs = isoMs(deps.pauses.recentlyEndedFrom?.get(pid));
         if (!canDispatch.has(pid) || deps.pauses.active.has(pid)) continue;
         if (!Number.isFinite(endMs) || !Number.isFinite(fromMs) || now.getTime() - endMs > maxLateMs) continue;
-        rows.push(...rowsOf(await base().eq("property_id", pid)
+        // Newest first, so cars from before go-live (the oldest) sort last.
+        take(rowsOf(await base().eq("property_id", pid)
           .gte("entered_at", new Date(fromMs - minutesMs).toISOString())
           .lt("entered_at", new Date(endMs - minutesMs).toISOString())
           .order("entered_at", { ascending: false })
@@ -404,20 +414,17 @@ export async function bootDispatch(deps: BootDeps): Promise<{ dispatched: number
     // Then cars due within maxLateMinutes, newest first.
     const room = BOOT_MAX_PER_TICK - rows.length;
     if (room > 0) {
-      rows.push(...rowsOf(await base().in("property_id", bootable)
+      take(rowsOf(await base().in("property_id", bootable)
         .gte("entered_at", freshFloor)
         .order("entered_at", { ascending: false })
-        .limit(room)));
+        .limit(BOOT_MAX_PER_TICK)));
     }
   }
 
-  const seen = new Set<string>();
   for (const s of rows) {
-    if (seen.has(s.id) || seen.size >= BOOT_MAX_PER_TICK) continue;
-    seen.add(s.id);
     const prop = one(s.properties)!;
     const v = verdict(s);
-    if ("skip" in v) continue; // tallied above
+    if ("skip" in v) continue; // take() let only sendable cars in; tallied above
     const { pauseEndedAt } = v;
     // Claim first; another tick, the camera, or a registration may have moved it.
     const claim = await db.from("plate_sessions")
