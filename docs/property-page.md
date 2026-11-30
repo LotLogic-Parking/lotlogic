@@ -69,7 +69,9 @@ Top to bottom:
    | blue | unclear read · seen 2:20 PM (platform admins) | the page's recent plate events | Plate reads to check |
    | gray | on hold until 6:00 PM · H-2051; photo requested | open requests | Requests, that request |
 
-   A car with a boot request is listed once, as the boot request. A source that failed to load adds
+   A car with a boot request is listed once, as the boot request. A car on an active hold (no end
+   time, or one still ahead) is listed once, as its gray hold row, never as a red "no parking pass"
+   row: a hold covers the car, as it does on Lot status and in the plate check. A source that failed to load adds
    nothing (never a guessed row). No backend route was added.
 3. **Three tabs**: *On the property now*, *Parking passes*, *History*, and **More**.
    - *On the property now*: **Cards** (photo cards with the status on the photo, the plate, when it
@@ -77,7 +79,10 @@ Top to bottom:
      every photo opens the full-screen viewer) and **List** (the old Passes screen for an admin, the
      old Live screen for a tow company: the rows, the details panel, Request tow, Open pass). A tow
      company also has **Lot status** here (Towable / Do not tow / Ending soon, the CSV). A property
-     with no camera says it does not list the cars yet and points at Parking passes.
+     with no camera says "Cars on the property show here once LotLogic finishes setup." (List adds
+     the registered vehicles below for an admin). The List's columns read "Long-term parking passes
+     here" and "Other cars here", with a "Long-term parking pass" tag (they said Residents /
+     Visitors / Resident before, everywhere, against the naming rule).
    - *Parking passes*: the approval queue (Needs review / Approved / Denied / History, search,
      documents, Approve, Deny, Extend, Void, Request tow). For a platform admin, under it, the
      **Plate list** (every long-term plate on file with Approve, Remove and + Add).
@@ -108,8 +113,12 @@ the viewer says "Seen …", Needs attention says "seen 2:20 PM", the review list
 "Held for review" (was "Camera suspended"), the tow-notice list drops the camera's name, the plate
 list's hover text says when, and a car's visit lines say when and how long (`visitHistory.js`, which
 also serves the office's Vehicles panel). Camera setup stays in Settings, for platform admins only.
-The words "camera" still appear in two old empty states reached from a tab (Passes' "Once LotLogic
-installs a camera here…", Traffic's "From the camera"); neither names or counts a camera.
+The tabs' old screens take a `cameraFree` prop on this page: Now › List (Passes and the tow
+company's Live) says "Cars on the property show here once LotLogic finishes setup." where it said
+"Once LotLogic installs a camera here…" / "No camera is registered… under Cameras", and History ›
+Visits says "From cars seen entering" / "From parking passes filed", "The chart fills in as cars
+arrive" and "The next car to drive in appears here". The office's Vehicles panel and Stevenson's
+classic page keep their old lines.
 
 ### Where every old section went
 
@@ -145,7 +154,9 @@ Settings.
 - `tests/e2e/property-page.spec.ts` (sample data, `tests/fixtures/dashboardWorld.ts`): an admin opens
   a property and sees Needs attention and the three tabs; every old section is reachable; a Needs
   attention row opens its thing; Check a plate and + Parking pass; a deep link; 390 px with the
-  bottom bar and no sideways scroll; no camera text. Screenshots in `tests/test-results/dash-screens/`
+  bottom bar and no sideways scroll; no camera text and only "parking pass" on Now › Cards, Now ›
+  List, Parking passes, History › Activity and › Visits, and every More place, at Mayfield (cameras)
+  and The Volaire (none). Screenshots in `tests/test-results/dash-screens/`
   (`property-simple-admin-*`).
 - `tests/e2e/passes-screens.spec.ts` opens the admin's rows at `?section=passes` (Now › List) and
   `tests/e2e/dashboard-qr.spec.ts` the QR codes at `?section=all` (Settings).

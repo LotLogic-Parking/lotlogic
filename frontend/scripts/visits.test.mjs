@@ -1,7 +1,7 @@
 // Tests for frontend/src/lib/visits.js - one row per car per pass.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { VISITS_EMPTY, busiestHour, groupVisitRows, passesMetrics, visitLine, visitMetrics, visitRow, visitRows, visitsSummary } from '../src/lib/visits.js';
+import { VISITS_EMPTY, VISITS_EMPTY_PLAIN, busiestHour, groupVisitRows, passesMetrics, visitLine, visitMetrics, visitRow, visitRows, visitsSummary } from '../src/lib/visits.js';
 
 const NOW = new Date('2026-11-11T20:30:00Z').getTime(); // 3:30 PM ET
 
@@ -145,4 +145,9 @@ test('groupVisitRows: one row per car per ET day, newest activity first, every v
   assert.equal(left[0].stay, '');
   assert.equal(left[0].out.label, 'Exit not seen');
   assert.deepEqual(groupVisitRows(null), []);
+});
+
+test('VISITS_EMPTY_PLAIN (the simplified property page) never says camera', () => {
+  assert.doesNotMatch(VISITS_EMPTY_PLAIN, /\bcameras?\b/i);
+  assert.match(VISITS_EMPTY_PLAIN, /^No visits yet\./);
 });

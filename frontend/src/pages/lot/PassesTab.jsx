@@ -54,7 +54,7 @@ function Column({ id, title, count, empty, rows, rowProps, status }) {
   );
 }
 
-export function PassesTab({ propertyId, propertyName = '', onRequestTow, onOpenPass, onOpenRegistrations, needsReview = 0, noCameraList = null }) {
+export function PassesTab({ propertyId, propertyName = '', onRequestTow, onOpenPass, onOpenRegistrations, needsReview = 0, noCameraList = null, cameraFree = false }) {
   const [data, setData] = useState(null);
   const [permits, setPermits] = useState(null);
   const [visits, setVisits] = useState([]);
@@ -160,7 +160,7 @@ export function PassesTab({ propertyId, propertyName = '', onRequestTow, onOpenP
     // registered vehicles (the page passes the list) sit under one muted line.
     body = (
       <>
-        <p className="ls-note">{PASSES_COPY.no_camera}</p>
+        <p className="ls-note">{cameraFree ? PASSES_COPY.not_set_up : PASSES_COPY.no_camera}</p>
         {noCameraList && <div className="ot-nocam">{noCameraList}</div>}
       </>
     );

@@ -145,7 +145,7 @@ export function PersonRow({ row, list, open, onToggle, panelId, now, chipOverrid
   );
 }
 
-export function LiveTab({ propertyId, propertyName = '', onRequestTow, onOpenPass }) {
+export function LiveTab({ propertyId, propertyName = '', onRequestTow, onOpenPass, cameraFree = false }) {
   const [data, setData] = useState(null);
   const [permits, setPermits] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -264,8 +264,8 @@ export function LiveTab({ propertyId, propertyName = '', onRequestTow, onOpenPas
   } else if (!hasCameras) {
     body = (
       <div className="pq-empty" data-testid="live-no-camera">
-        <p className="pq-empty-title">{EMPTY_COPY.no_camera}</p>
-        <p className="pq-empty-body">{EMPTY_COPY.no_camera_body}</p>
+        <p className="pq-empty-title">{cameraFree ? EMPTY_COPY.not_set_up : EMPTY_COPY.no_camera}</p>
+        <p className="pq-empty-body">{cameraFree ? EMPTY_COPY.not_set_up_body : EMPTY_COPY.no_camera_body}</p>
       </div>
     );
   } else {

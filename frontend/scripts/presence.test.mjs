@@ -246,3 +246,11 @@ test('detailSections: no pass on file, no permits row, a partner payload - fewer
   assert.deepEqual(presence.items.map(i => i.label), ['Entered', 'Left', 'Stayed']);
   assert.equal(presence.items[2].value, '42 m');
 });
+
+test('EMPTY_COPY.not_set_up: the camera-free empty state, with no place a tow company cannot open', () => {
+  assert.equal(EMPTY_COPY.not_set_up, 'Cars on the property show here once LotLogic finishes setup.');
+  for (const k of ['not_set_up', 'not_set_up_body', 'on_property', 'recent_exits']) {
+    assert.doesNotMatch(EMPTY_COPY[k], /\bcameras?\b/i, k);
+    assert.doesNotMatch(EMPTY_COPY[k], /\b(residents?|visitors?|guests?|drivers?)\b/i, k);
+  }
+});

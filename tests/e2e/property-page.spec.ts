@@ -206,6 +206,49 @@ test.describe('Property page, simplified @desktop-only', () => {
       expectClean(world);
     });
 
+    // Every place one tap from the tabs, not only the default view: the list, the visits, each More place.
+    // "parking pass" only (CLAUDE.md), and no camera (decision 2026-11-30). Settings is left out: camera
+    // setup lives there for platform admins on purpose.
+    for (const p of [MAYFIELD, VOLAIRE]) {
+      test(`${p.name}: Now › List, History › Visits and every More place say "parking pass" and never camera`, async ({ page }) => {
+        const world = await openAsAdmin(page, p);
+        const words = async (where: string) => {
+          await settle(page, world);
+          const text = await page.locator('#main-content').innerText();
+          expect(text, where).not.toMatch(/\b(residents?|visitors?|guests?|permanent|temporary|drivers?)\b/i);
+          expect(text, where).not.toMatch(/\bcameras?\b/i);
+          for (const name of cameraNames(world)) expect(text, where).not.toContain(name);
+        };
+        await words('Now › Cards');
+
+        await panel(page).getByRole('group', { name: 'Show the cars as' }).getByRole('button', { name: 'List' }).click();
+        await expect(page.getByTestId('passes-tab')).toBeVisible({ timeout: 30_000 });
+        if (p === VOLAIRE) await expect(page.getByTestId('passes-tab')).toContainText('Cars on the property show here once LotLogic finishes setup.');
+        else await expect(page.getByTestId('passes-tab')).toContainText('Long-term parking passes here');
+        await words('Now › List');
+
+        await tab(page, 'Parking passes').click();
+        await expect(panel(page).getByRole('button', { name: /^Needs review/ })).toBeVisible({ timeout: 30_000 });
+        await words('Parking passes');
+
+        await tab(page, 'History').click();
+        await expect(page.getByTestId('pp-history')).toBeVisible();
+        await words('History › Activity');
+        await panel(page).getByRole('group', { name: 'Show' }).getByRole('button', { name: 'Visits and busy hours' }).click();
+        await expect(page.getByTestId('traffic-source')).toBeVisible({ timeout: 30_000 });
+        await words('History › Visits');
+
+        const more = page.getByRole('button', { name: 'More', exact: true });
+        for (const [name, id] of [['Requests', 'requests'], ['Plate reads to check', 'review'], ['Tow notices not sent', 'stuck']] as const) {
+          await more.click();
+          await page.getByTestId('pp-more-menu').getByRole('button', { name: new RegExp(`^${name}`) }).click();
+          await expect(page.getByTestId(`pp-panel-${id}`)).toBeVisible();
+          await words(`More › ${name}`);
+        }
+        expectClean(world);
+      });
+    }
+
     test('a deep link to an old section lands in its new place', async ({ page }) => {
       const world = await openAsAdmin(page, VOLAIRE, '&section=requests');
       await expect(page.getByTestId('pp-panel-requests')).toBeVisible();

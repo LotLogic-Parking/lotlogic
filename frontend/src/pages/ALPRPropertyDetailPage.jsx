@@ -1444,7 +1444,7 @@ export function ALPRPropertyDetailPage({
           {pp.sub === 'list' && (isPartner ? (
             <ErrorBoundary label="live view">
               <React.Suspense fallback={<SkeletonCards />}>
-                <LiveTab propertyId={propertyId} propertyName={property.name || ''} onOpenPass={openPass} onRequestTow={canRequestTow ? requestTow : undefined} />
+                <LiveTab propertyId={propertyId} propertyName={property.name || ''} onOpenPass={openPass} onRequestTow={canRequestTow ? requestTow : undefined} cameraFree />
               </React.Suspense>
             </ErrorBoundary>
           ) : (
@@ -1459,6 +1459,7 @@ export function ALPRPropertyDetailPage({
                   noCameraList={isOwner ? (
                     <ApartmentPermits property={property} title="Registered vehicles" initialSegment="approved" onRequestTow={canRequestTow ? requestTow : undefined} />
                   ) : null}
+                  cameraFree
                 />
               </React.Suspense>
             </ErrorBoundary>
@@ -1493,7 +1494,7 @@ export function ALPRPropertyDetailPage({
           {pp.sub === 'visits' ? (
             <ErrorBoundary label="traffic">
               <React.Suspense fallback={<SkeletonCards />}>
-                <TrafficTab propertyId={propertyId} propertyName={property.name || ''} />
+                <TrafficTab propertyId={propertyId} propertyName={property.name || ''} cameraFree />
               </React.Suspense>
             </ErrorBoundary>
           ) : <HistoryList rows={historyRows} />}
