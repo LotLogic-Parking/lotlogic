@@ -35,7 +35,7 @@ import { OfficeVehicles } from './office/OfficeVehicles.jsx';
 import { RegisterPassModal } from '../ui/RegisterPassModal.jsx';
 import {
   PLACE_TITLES, TAB_IDS, allowedView, buildAttention, buildHistory, headerLine, historyViewsFor, moreItemsFor, nowViewsFor,
-  pageModeFor, reviewEvents, reviewLabel, viewForSection,
+  pageModeFor, pagePolls, reviewEvents, reviewLabel, viewForSection,
 } from '../lib/propertyPage.js';
 import {
   AttentionList, HistoryList, NowCards, PlaceHead, PropertyBottomNav, PropertyHeader, PropertyTabs, SubSwitch,
@@ -982,7 +982,10 @@ export function ALPRPropertyDetailPage({
   // ── The simplified page's reads (lib/propertyPage.js, property/SimpleProperty.jsx) ──
   // Hooks run on every render; they read only once the page is the simplified one.
   const ppCameras = features?.cameras ?? property?.features?.cameras;
-  const feeds = useSimpleFeeds({ propertyId: simple ? propertyId : null, isOwner, isPartner, platformAdmin, cameras: ppCameras });
+  const feeds = useSimpleFeeds({
+    propertyId: simple ? propertyId : null, isOwner, isPartner, platformAdmin, cameras: ppCameras,
+    polls: pagePolls(pp, { passesQueue: features?.passes !== false }),
+  });
   const enfStatusPp = useEnforcementStatus(simple ? feeds.pauses : null, property?.go_live_date, nowTick);
   const appTabsList = Array.isArray(appTabs) ? appTabs : [];
   const reviewList = useMemo(() => reviewEvents(events), [events]);
@@ -1023,6 +1026,7 @@ export function ALPRPropertyDetailPage({
             role={property?.role || (user?._role === 'partner' ? 'partner' : 'viewer')}
             onNeedVerify={onNeedVerify}
             request={simple ? (openRequestId ?? request) : request}
+            onActive={simple ? feeds.takeRequests : undefined}
             upload={upload}
             prefill={requestPrefill}
             addToast={addToast}
@@ -1370,6 +1374,8 @@ export function ALPRPropertyDetailPage({
                applies to its composer. */
             onRequestTow={canRequestTow ? requestTow : undefined}
             title={managerOnly ? 'Registrations' : simple ? 'Parking passes' : undefined}
+            onRows={simple ? feeds.takePermitRows : undefined}
+            pollMs={simple ? 60000 : 0}
           />
         </ErrorBoundary>
 
@@ -1444,7 +1450,7 @@ export function ALPRPropertyDetailPage({
           {pp.sub === 'list' && (isPartner ? (
             <ErrorBoundary label="live view">
               <React.Suspense fallback={<SkeletonCards />}>
-                <LiveTab propertyId={propertyId} propertyName={property.name || ''} onOpenPass={openPass} onRequestTow={canRequestTow ? requestTow : undefined} cameraFree />
+                <LiveTab propertyId={propertyId} propertyName={property.name || ''} onOpenPass={openPass} onRequestTow={canRequestTow ? requestTow : undefined} cameraFree permits={feeds.permitsRaw} onPresence={feeds.takePresence} />
               </React.Suspense>
             </ErrorBoundary>
           ) : (
@@ -1460,6 +1466,8 @@ export function ALPRPropertyDetailPage({
                     <ApartmentPermits property={property} title="Registered vehicles" initialSegment="approved" onRequestTow={canRequestTow ? requestTow : undefined} />
                   ) : null}
                   cameraFree
+                  permits={feeds.permitsRaw}
+                  onPresence={feeds.takePresence}
                 />
               </React.Suspense>
             </ErrorBoundary>
@@ -1534,6 +1542,7 @@ export function ALPRPropertyDetailPage({
           onSettings={() => (pp.view === 'settings' ? backToTab() : goPp({ view: 'settings' }))}
           settingsOpen={pp.view === 'settings'}
           presence={feeds.presence}
+          permitsRows={feeds.permits}
           holds={holds}
           canRequest={canRequestTow}
           onTow={(plate) => composeFromToday('tow', plate)}

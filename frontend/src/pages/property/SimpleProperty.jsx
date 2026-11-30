@@ -46,10 +46,12 @@ function usePoll(load, enabled = true) {
  * (Today, Passes, Live, the Properties panel, Enforcement); nothing new on
  * the backend. A failed read leaves its part out, never a guessed zero.
  */
-export function useSimpleFeeds({ propertyId, isOwner, isPartner, platformAdmin, cameras }) {
+export function useSimpleFeeds({ propertyId, isOwner, isPartner, platformAdmin, cameras, polls = null }) {
   const [presence, setPresence] = useState(null);
   const [presenceFailed, setPresenceFailed] = useState(false);
   const [permits, setPermits] = useState(null);
+  // The permits payload as the route answers it (Now › List reads the documents' flags from it).
+  const [permitsRaw, setPermitsRaw] = useState(null);
   const [requests, setRequests] = useState(null);
   const [boots, setBoots] = useState(null);
   const [pauses, setPauses] = useState(null);
@@ -62,7 +64,7 @@ export function useSimpleFeeds({ propertyId, isOwner, isPartner, platformAdmin, 
   }, [propertyId, cameras]);
   const loadPermits = useCallback(async () => {
     if (!propertyId) return;
-    try { const out = await getPermits(propertyId); if (live.current) setPermits(queueRows(out)); } catch { /* keep the last answer */ }
+    try { const out = await getPermits(propertyId); if (live.current) { setPermitsRaw(out); setPermits(queueRows(out)); } } catch { /* keep the last answer */ }
   }, [propertyId]);
   const loadRequests = useCallback(async () => {
     if (!propertyId) return;
@@ -91,13 +93,22 @@ export function useSimpleFeeds({ propertyId, isOwner, isPartner, platformAdmin, 
     } catch { /* keep the last answer */ }
   }, [propertyId, isPartner, isOwner]);
 
-  usePoll(loadPresence, cameras !== false);
-  usePoll(loadPermits);
-  usePoll(loadRequests);
+  // A view that reads one of these itself (lib/propertyPage.js pagePolls)
+  // stops the page's poll while it is open and hands each answer up through
+  // take*, so the header, "Needs attention" and More stay as fresh as it is.
+  usePoll(loadPresence, cameras !== false && polls?.presence !== false);
+  usePoll(loadPermits, polls?.permits !== false);
+  usePoll(loadRequests, polls?.requests !== false);
+  const takePresence = useCallback((out) => { if (live.current && out) { setPresence(out); setPresenceFailed(false); } }, []);
+  const takePermitRows = useCallback((rows) => { if (live.current && Array.isArray(rows)) setPermits(rows); }, []);
+  const takeRequests = useCallback((items) => { if (live.current && Array.isArray(items)) setRequests(items); }, []);
   usePoll(loadBoots, !!platformAdmin);
   usePoll(loadPauses);
 
-  return { presence, presenceFailed, permits, requests, boots, pauses, loadPresence, loadPermits, loadRequests };
+  return {
+    presence, presenceFailed, permits, permitsRaw, requests, boots, pauses, loadPresence, loadPermits, loadRequests,
+    takePresence, takePermitRows, takeRequests,
+  };
 }
 
 /** On / paused until … / starts …, or null until the pauses have been read. */
@@ -111,7 +122,7 @@ export function useEnforcementStatus(pauses, goLiveDate, now) {
 
 // ── The header ───────────────────────────────────────────────
 
-export function PropertyHeader({ property, line, status, onAdd, onSettings, settingsOpen, presence, holds, canRequest, onTow }) {
+export function PropertyHeader({ property, line, status, onAdd, onSettings, settingsOpen, presence, permitsRows, holds, canRequest, onTow }) {
   return (
     <header className="pp-head" data-testid="pp-head">
       <div className="pp-head-row">
@@ -143,6 +154,7 @@ export function PropertyHeader({ property, line, status, onAdd, onSettings, sett
       <PlateCheck
         property={property}
         presence={presence}
+        permitsRows={permitsRows}
         holds={holds}
         canRequest={canRequest}
         onTow={onTow}

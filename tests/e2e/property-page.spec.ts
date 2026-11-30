@@ -15,7 +15,7 @@ import AxeBuilder from '@axe-core/playwright';
 import { buildAndServeFrontend } from '../fixtures/buildAndServeFrontend';
 import {
   DESKTOP, OPEN_REQUESTS, PENDING, PHONE, PROPERTIES, WORLD_USE,
-  enter, problems, setTheme, settle, shoot, type World,
+  createWorld, enter, problems, setTheme, settle, shoot, type World,
 } from '../fixtures/dashboardWorld';
 
 const FRONTEND_DIR = path.resolve(__dirname, '../../frontend');
@@ -248,6 +248,70 @@ test.describe('Property page, simplified @desktop-only', () => {
         expectClean(world);
       });
     }
+
+    // One read per thing: the page already holds the passes and the cars, and a view that polls the same
+    // route itself takes over the page's poll for as long as it is open (lib/propertyPage.js pagePolls).
+    test('Check a plate answers from the passes the page already has: no second read', async ({ page }) => {
+      const world = await openAsAdmin(page, VOLAIRE);
+      await expect(attention(page).locator('[data-kind="registration"]').first()).toBeVisible({ timeout: 30_000 });
+      await settle(page, world);
+      const permitReads = () => world.calls.filter((c) => c.method === 'GET' && c.path === '/apartment/passes/permits').length;
+      const before = permitReads();
+      const search = page.getByRole('search', { name: 'Check a plate' });
+      for (const plate of [PENDING[0].plate, 'ZZZ9999']) {
+        await search.getByRole('textbox').fill(plate);
+        await search.getByRole('button', { name: 'Check' }).click();
+        await expect(page.getByTestId('plate-result')).toContainText(plate === 'ZZZ9999' ? 'Not registered' : 'Waiting for approval');
+      }
+      await settle(page, world);
+      expect(permitReads()).toBe(before);
+      expectClean(world);
+    });
+
+    test('Now › List, Parking passes and Requests read their own lists; the page does not read them a second time', async ({ page }) => {
+      const world = createWorld('admin');
+      await page.clock.install({ time: world.now });
+      await enter(page, server.origin, world, { clock: false, path: `/app?property=${MAYFIELD.id}` });
+      await expect(simple(page)).toBeVisible({ timeout: 30_000 });
+      await expect(panel(page).getByTestId('car-card').first()).toBeVisible({ timeout: 30_000 });
+      await settle(page, world);
+      const reads = (path: string) => world.calls.filter((c) => c.method === 'GET' && c.path === path).length;
+
+      // Now › List: the list reads the cars (and every 30 s after); the passes come from the page.
+      let presence = reads('/apartment/passes/presence');
+      const permits = reads('/apartment/passes/permits');
+      await panel(page).getByRole('group', { name: 'Show the cars as' }).getByRole('button', { name: 'List' }).click();
+      await expect(page.getByTestId('passes-tab')).toBeVisible({ timeout: 30_000 });
+      await settle(page, world);
+      expect(reads('/apartment/passes/presence')).toBe(presence + 1);
+      expect(reads('/apartment/passes/permits')).toBe(permits);
+      presence = reads('/apartment/passes/presence');
+      await page.clock.runFor(61_000);
+      await settle(page, world);
+      expect(reads('/apartment/passes/presence')).toBe(presence + 2);              // the list's two, none of the page's
+      await expect(attention(page).locator('[data-kind="nopass"]').first()).toBeVisible();   // still fed, by the list
+
+      // Parking passes: the queue re-reads the passes each minute in place of the page (once, not twice).
+      await tab(page, 'Parking passes').click();
+      await expect(panel(page).getByRole('button', { name: /^Needs review/ })).toBeVisible({ timeout: 30_000 });
+      await settle(page, world);
+      const passes = reads('/apartment/passes/permits');
+      await page.clock.runFor(61_000);
+      await settle(page, world);
+      expect(reads('/apartment/passes/permits')).toBe(passes + 1);
+
+      // Requests: its own 30 s poll; the page's stops while it is open.
+      const active = () => world.calls.filter((c) => c.method === 'GET' && c.path === '/apartment/requests' && c.url.includes('view=active')).length;
+      await page.getByRole('button', { name: 'More', exact: true }).click();
+      await page.getByTestId('pp-more-menu').getByRole('button', { name: /^Requests/ }).click();
+      await expect(page.getByTestId('pp-panel-requests')).toBeVisible();
+      await settle(page, world);
+      const before = active();
+      await page.clock.runFor(61_000);
+      await settle(page, world);
+      expect(active()).toBe(before + 2);
+      expectClean(world);
+    });
 
     test('a deep link to an old section lands in its new place', async ({ page }) => {
       const world = await openAsAdmin(page, VOLAIRE, '&section=requests');

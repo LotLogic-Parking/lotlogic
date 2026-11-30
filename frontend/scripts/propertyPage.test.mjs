@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   ATTENTION_PREVIEW, CAR_STATUS_TEXT, PP_TABS, allowedView, attentionShown, bottomNavItems, buildAttention, buildHistory,
-  carLineFor, checkVerdict, headerLine, historyViewsFor, moreItemsFor, nowChips, nowViewsFor, pageModeFor, reviewEvents,
+  carLineFor, checkVerdict, headerLine, historyViewsFor, moreItemsFor, nowChips, nowViewsFor, pageModeFor, pagePolls, reviewEvents,
   reviewLabel, viewForSection, whenLabel,
 } from '../src/lib/propertyPage.js';
 
@@ -245,4 +245,21 @@ test('bottomNavItems: Properties · Requests · Boots · Account, only where the
   assert.deepEqual(partner.map(i => i.label), ['Properties', 'Requests', 'Account']);
   assert.deepEqual(partner.map(i => i.current), [false, true, false]);
   assert.deepEqual(bottomNavItems({}).map(i => i.label), ['Requests']);
+});
+
+test('pagePolls: the page stops a read while the open view reads it itself and hands it up', () => {
+  const all = { presence: true, permits: true, requests: true };
+  assert.deepEqual(pagePolls({ view: 'now', sub: 'cards' }), all);
+  assert.deepEqual(pagePolls({ view: 'now', sub: 'lotstatus' }), all);
+  assert.deepEqual(pagePolls({ view: 'history', sub: 'activity' }), all);
+  assert.deepEqual(pagePolls({ view: 'settings' }), all);
+  // Now › List polls the cars on the property every 30 s (PassesTab / LiveTab).
+  assert.deepEqual(pagePolls({ view: 'now', sub: 'list' }), { ...all, presence: false });
+  // Parking passes: the approval queue reads and polls the passes.
+  assert.deepEqual(pagePolls({ view: 'passes' }), { ...all, permits: false });
+  // ... unless the property has no pass flow and the upsell shows instead.
+  assert.deepEqual(pagePolls({ view: 'passes' }, { passesQueue: false }), all);
+  // Requests polls its own list every 30 s.
+  assert.deepEqual(pagePolls({ view: 'requests' }), { ...all, requests: false });
+  assert.deepEqual(pagePolls(null), all);
 });

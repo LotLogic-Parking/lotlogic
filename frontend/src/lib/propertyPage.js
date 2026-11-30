@@ -125,6 +125,24 @@ export function allowedView(target, { isOwner = false, isPartner = false } = {})
   return t;
 }
 
+/**
+ * Which of the page's own minute-by-minute reads run while `pp` is open. A
+ * view that reads the same thing itself, and hands each answer up to the
+ * page, takes over: Now › List polls the cars on the property every 30 s,
+ * the approval queue on Parking passes polls the passes, and Requests polls
+ * its list every 30 s. Everything shown still refreshes within a minute,
+ * from one read instead of two. `passesQueue` is false when the property has
+ * no pass flow (the upsell shows instead of the queue).
+ */
+export function pagePolls(pp, { passesQueue = true } = {}) {
+  const view = pp?.view;
+  return {
+    presence: !(view === 'now' && pp?.sub === 'list'),
+    permits: !(view === 'passes' && passesQueue),
+    requests: view !== 'requests',
+  };
+}
+
 // ── The header ───────────────────────────────────────────────
 
 /** "14801 Statesville Rd · N Style Towing · 45 units": what is known, nothing guessed. */
