@@ -58,7 +58,6 @@ lotlogic/
 │       ├── tow-confirm/           # Camera-based tow-truck sighting correlator
 │       ├── tow-dispatch-email/    # Partner email w/ action buttons (SendGrid, fallback Resend)
 │       ├── tow-dispatch-sms/      # Partner SMS dispatch
-│       ├── check-violations/      # Soft-expire + batch housekeeping
 │       └── notify-expiring-plates/
 ├── puller/            # Async snapshot capture (Railway worker service)
 ├── monitoring/        # AI monitoring agents (Railway worker service)
