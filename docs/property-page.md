@@ -102,17 +102,22 @@ Top to bottom:
 4. **On a phone (≤ 640 px)**: the header is compact (name, the status as a line, a gear and a +), the
    tabs are a segmented row (Now / Passes / History) beside More, the cards are two across, and the
    page has its own bottom bar, **Properties · Requests · Boots · Account**, in place of the app's
-   while it is open (`bottomNavItems`): Properties goes back to the list, Requests opens this
-   property's Requests, Boots opens Enforcement and shows only for the logins that have it (Gabe and
-   Victor), Account opens Account. Requests carries the app's own Requests badge (App.jsx: a tow
-   company's open tows and photos across every property, the confirm cards and join requests), since
-   the app's bar, which shows it, is hidden. The bar sits above the iPhone's home indicator
+   while it is open (`bottomNavItems`): Properties goes back to the list, Requests opens the app's
+   Requests for a login that has that tab (the tow company) and this property's Requests otherwise,
+   Boots opens Enforcement and shows only for the logins that have it (Gabe and Victor), Account
+   opens Account. Requests carries the app's own Requests badge (App.jsx: a tow company's open tows
+   and photos across every property, the confirm cards and join requests), since the app's bar,
+   which shows it, is hidden; that is why it opens the app's Requests, the list the count is of
+   (this property's Requests stays in More). When this property's Requests sees a change in what the
+   badge counts, the app re-counts at once (`requestsBadgeKey`, App.jsx `bumpRequestsBadge`). The bar sits above the iPhone's home indicator
    (`env(safe-area-inset-bottom)`), in Safari and in the app's WebView alike.
 
 Each thing is read once a minute, by one reader (`pagePolls`): the page polls the cars, the passes
 and the open requests, and stops one of those while the open view polls it itself and hands each
 answer up (Now › List the cars every 30 s, the queue on Parking passes the passes every minute,
-Requests its list every 30 s). Check a plate answers from the passes the page holds.
+Requests its list every 30 s). Check a plate answers from the passes the page holds, which the page
+reads again right after it changes one itself (the "+ Parking pass" form closing, the plate list's
+add, remove and approve).
 
 The page remembers its tab for the browser tab only (`sessionStorage`), like the office's: a refresh
 keeps its place, a new visit opens on *On the property now*. A deep link's `?section=` still works.
