@@ -36,6 +36,13 @@
 // (action_channel auto_before_go_live), and overstayExpiry writes an overstay
 // whose pass ran out before go-live already closed. A property with no
 // go_live_date is not gated here (_shared/go_live.ts says why).
+//
+// Unseen apartment overstays (owner decision 2026-11-30, overstay_policy.ts):
+// at an apartment, overstayExpiry writes an overstay whose car no camera has
+// seen for APARTMENT_OVERSTAY_MAX_UNSEEN_HOURS already closed
+// (auto_missed_stale), so nothing reaches the tow company, and closeExpired
+// writes no 24 h hold after it. It writes no overstay for an OCR twin (another
+// visit on the same parking pass already has one).
 
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "@supabase/supabase-js";
@@ -46,6 +53,7 @@ import { BOOT_CHANNEL, BOOT_MAX_AGE_MINUTES_DEFAULT, BOOT_MAX_LATE_MINUTES_DEFAU
 import { EXIT_SWEEP_LOOKBACK_MINUTES_DEFAULT, EXIT_SWEEP_MIN_SCORE_DEFAULT, QUICK_EXIT_CONFIRM_MINUTES_DEFAULT, sweepQuickApartmentExits, sweepStrayApartmentExits } from "./exit_sweep.ts";
 import { beforeGoLiveFields, closeCoveredViolation, closeStaleRenewalSession, coverCloseHealth, dismissBeforeGoLive, goLiveDateOf, overstayAction, overstayCandidates, passOverstayKind, pendingDecision, pendingDispatchCandidates, renewalHoldHealth, repointSession } from "./pause_hold.ts";
 import { pauseHealth, readPauses, type PauseRead } from "../_shared/pause.ts";
+import { apartmentOverstayMaxUnseenHours, closeExpiredSessions, ocrTwinViolation, overstayUnseen, propertyTypeOf, recordOverstayViolation } from "./overstay_policy.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -89,6 +97,10 @@ const EXIT_SWEEP_MIN_SCORE = Number(Deno.env.get("EXIT_SWEEP_MIN_SCORE") ?? Stri
 // 90 s parking buffer closes at that read once it is this many minutes old and
 // the plate has not been read since (exit_sweep.ts sweepQuickApartmentExits).
 const QUICK_EXIT_CONFIRM_MINUTES = Number(Deno.env.get("QUICK_EXIT_CONFIRM_MINUTES") ?? String(QUICK_EXIT_CONFIRM_MINUTES_DEFAULT));
+// Apartments: an overstay whose car no camera has seen for more than this many
+// hours is recorded dismissed (auto_missed_stale) and never emailed to the tow
+// company (owner decision 2026-11-30, overstay_policy.ts). Junk or unset = 6.
+const APARTMENT_OVERSTAY_MAX_UNSEEN_HOURS = apartmentOverstayMaxUnseenHours(Deno.env.get("APARTMENT_OVERSTAY_MAX_UNSEEN_HOURS"));
 const bootDeps = (): BootDeps => {
   const accountSid = Deno.env.get("TWILIO_ACCOUNT_SID") ?? "";
   const authToken = Deno.env.get("TWILIO_AUTH_TOKEN") ?? "";
@@ -189,6 +201,8 @@ Deno.serve(async (_req: Request) => {
       grace_thrown_away: grace.thrown_away,
       overstay_expired: overstayExpired.fired,
       overstay_held: overstayExpired.held,
+      overstay_unseen_dismissed: overstayExpired.unseen_dismissed,
+      overstay_ocr_twin_skipped: overstayExpired.ocr_twin_skipped,
       boot_dispatch_error: bootError !== null,
       pass_overstay_fired: passOverstay,
       weak_reads_flushed: weakReads,
@@ -332,13 +346,17 @@ async function graceExpiry(pauses: PauseRead): Promise<{ thrown_away: number }> 
 // is now a resident plate) re-points the session instead: people renew while
 // enforcement is paused, and the session still points at the old pass
 // (contrarian P1-6). Passes the pause did not hold fire exactly as before.
-async function overstayExpiry(pauses: PauseRead): Promise<{ fired: number; held: number }> {
+async function overstayExpiry(pauses: PauseRead): Promise<{ fired: number; held: number; unseen_dismissed: number; ocr_twin_skipped: number }> {
   const sessions = await overstayCandidates(db, pauses);
-  if (sessions.length === 0) return { fired: 0, held: 0 };
+  if (sessions.length === 0) return { fired: 0, held: 0, unseen_dismissed: 0, ocr_twin_skipped: 0 };
 
   let n = 0;
   // Overstays held because the renewal lookup failed; fed to the heartbeat so a lasting failure is seen.
   let held = 0;
+  // Added 2026-11-30 (overstay_policy.ts): apartment overstays recorded
+  // dismissed because no camera had seen the car for hours, and OCR twins.
+  let unseenDismissed = 0;
+  let ocrTwinSkipped = 0;
   const graceCutoffMs = Date.now() - OVERSTAY_GRACE_MINUTES * 60 * 1000;
   for (const s of sessions) {
     if (!s.visitor_pass_id) continue;
@@ -393,16 +411,46 @@ async function overstayExpiry(pauses: PauseRead): Promise<{ fired: number; held:
       console.warn(`overstay_hold session=${s.id} reason=${action.reason} (retried next tick)`);
       continue;
     }
+    // Added 2026-11-30 (owner decision): OCR twins. Another visit on this same
+    // parking pass already carries this pass's overstay (one car read as
+    // MFY7201 and MFY201 sent two emails 1 s apart): write none for this one.
+    // A failed read holds the overstay this tick (overstay_policy.ts).
+    const twin = await ocrTwinViolation(db, s, pass.valid_until);
+    if (twin === "unknown") {
+      held++;
+      console.warn(`overstay_hold session=${s.id} reason=ocr_twin_lookup_failed (retried next tick)`);
+      continue;
+    }
+    if (twin !== null) {
+      ocrTwinSkipped++;
+      console.log(`overstay_skip session=${s.id} reason=ocr_twin pass=${s.visitor_pass_id} violation=${twin}`);
+      continue;
+    }
     if (action.kind === "before_go_live") {
       await createViolationAndDispatch(s.property_id, s.plate_text, s.entry_plate_event_id, s.id, "registered", "overstay", { beforeGoLive: action.goLiveDate });
       console.log(`overstay_before_go_live session=${s.id} go_live_date=${action.goLiveDate} valid_until=${pass.valid_until}`);
+      continue;
+    }
+    // Added 2026-11-30 (owner decision, "yes stop this to nstyle"): at an
+    // apartment, a car no camera has seen for APARTMENT_OVERSTAY_MAX_UNSEEN_HOURS
+    // has probably left unseen (gate cameras never re-read a parked car; the
+    // exit camera misses most exits). Record the overstay already dismissed
+    // (auto_missed_stale), linked to the visit; no tow email. Truck plazas and
+    // cars seen inside the window fire as before (overstay_policy.ts).
+    const unseen = overstayUnseen({
+      propertyType: propertyTypeOf(s), lastDetectedAt: s.last_detected_at, enteredAt: s.entered_at,
+      now: new Date(), maxUnseenHours: APARTMENT_OVERSTAY_MAX_UNSEEN_HOURS,
+    });
+    if (unseen) {
+      if (await createViolationAndDispatch(s.property_id, s.plate_text, s.entry_plate_event_id, s.id, "registered", "overstay", { staleUnseen: { unseen, maxUnseenHours: APARTMENT_OVERSTAY_MAX_UNSEEN_HOURS } })) unseenDismissed++;
+      console.log(`overstay_unseen session=${s.id} last_seen=${unseen.lastSeen} hours=${unseen.hours.toFixed(1)} recorded dismissed (auto_missed_stale), not sent`);
       continue;
     }
 
     await createViolationAndDispatch(s.property_id, s.plate_text, s.entry_plate_event_id, s.id, "registered", "overstay");
     n++;
   }
-  return { fired: n, held };
+  return { fired: n, held, unseen_dismissed: unseenDismissed, ocr_twin_skipped: ocrTwinSkipped };
 }
 
 // Close registered sessions when an exit camera sighting fires. Silence-
@@ -508,85 +556,11 @@ async function closeStaleResidents(): Promise<number> {
 
 // NEW — close expired (violation-active) sessions when the violation is
 // resolved (tow confirmed OR manually resolved/dismissed). Creates a 24h
-// cooldown hold — abuse patterns apply here too.
+// cooldown hold — abuse patterns apply here too — except after a boot
+// dispatch or an overstay recorded on auto_missed_stale (added 2026-11-30).
+// The body lives in overstay_policy.ts closeExpiredSessions so it is under test.
 async function closeExpired(): Promise<number> {
-  const { data: sessions, error } = await db
-    .from("plate_sessions")
-    .select("id, property_id, normalized_plate, last_detected_at, violation_id")
-    .eq("state", "expired")
-    .is("exited_at", null);
-  if (error) throw error;
-  if (!sessions || sessions.length === 0) return 0;
-
-  let closed = 0;
-  for (const s of sessions) {
-    let towConfirmed = false;
-    // A boot dispatch that ended (booted, stood down, or stale) gets no 24 h
-    // hold: a visitor who left before the driver arrived must be able to
-    // register that evening (review 2026-11-11).
-    let bootDispatched = false;
-    if (s.violation_id) {
-      const { data: v, error: vErr } = await db
-        .from("alpr_violations")
-        .select("status, tow_confirmed_at, action_channel")
-        .eq("id", s.violation_id)
-        .maybeSingle();
-      // maybeSingle (not single): a deleted violation returns null, not a throw,
-      // so the orphan-close branch below actually runs (with single() it threw
-      // and aborted the tick, making that branch dead code).
-      if (vErr) throw vErr;
-      if (!v) {
-        // Violation row referenced by this session has been deleted from
-        // the dashboard. Fall through to close the session as orphan
-        // (treat same as no violation_id).
-      } else {
-        const resolved = v.tow_confirmed_at !== null ||
-          (v.status && ["resolved", "dismissed", "no_tow"].includes(v.status));
-        if (!resolved) continue;
-        towConfirmed = v.tow_confirmed_at !== null;
-        bootDispatched = v.action_channel === BOOT_CHANNEL;
-      }
-    }
-    // If we get here the session is either:
-    //   (a) violation resolved (action_taken set or tow confirmed), or
-    //   (b) violation_id IS NULL (operator deleted the violation from
-    //       the dashboard, ON DELETE SET NULL nulled the back-ref), or
-    //   (c) violation row vanished mid-flight.
-    // All three should close the session — leaving expired+exited_at=null
-    // forever just clutters the state machine.
-
-    // Same null-fallback as closeRegistered. last_detected_at can be null
-    // on older sessions (pre-migration-018 inserts) — if we pass null into
-    // new Date() we get epoch (1970), which creates an already-expired
-    // 24h hold that doesn't actually block anything.
-    const exitedAt = s.last_detected_at ?? new Date().toISOString();
-    const sUpd = await db.from("plate_sessions")
-      .update({
-        state: towConfirmed ? "closed_post_violation" : "closed_clean",
-        exited_at: exitedAt,
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", s.id)
-      .eq("state", "expired");
-    if (sUpd.error) throw sUpd.error;
-
-    if (bootDispatched) { closed++; continue; }
-    const holdUntil = new Date(new Date(exitedAt).getTime() + COOLDOWN_HOURS * 60 * 60 * 1000);
-    const hIns = await db.from("plate_holds").insert({
-      property_id: s.property_id,
-      normalized_plate: s.normalized_plate,
-      source_session_id: s.id,
-      held_at: new Date().toISOString(),
-      hold_until: holdUntil.toISOString(),
-      reason: "post_visit_cooldown",
-    });
-    // Throw, don't warn — a silent insert failure means the session was
-    // closed with NO cooldown enforcement, which is worse than failing loud.
-    if (hIns.error) throw hIns.error;
-
-    closed++;
-  }
-  return closed;
+  return await closeExpiredSessions(db, { cooldownHours: COOLDOWN_HOURS });
 }
 
 // Post-violation hold: time we wait between creating a violation row and
@@ -1067,65 +1041,13 @@ async function createViolationAndDispatch(
   sessionId: string,
   expectedState: "grace" | "registered",
   violationType: string,
-  opts: { beforeGoLive?: string } = {},
-): Promise<void> {
-  // Guard against a concurrent cron tick having already transitioned this
-  // session. Try to claim the transition first via a conditional UPDATE;
-  // only if the claim succeeds do we insert the violation + dispatch email.
-  // This prevents the race where graceExpiry/overstayExpiry both pick up
-  // the same session during a slow SendGrid roundtrip (2-5s) and produce
-  // duplicate violations + duplicate partner emails.
-  const claim = await db
-    .from("plate_sessions")
-    .update({ state: "expired", updated_at: new Date().toISOString() })
-    .eq("id", sessionId)
-    .eq("state", expectedState)
-    .is("exited_at", null)
-    .select("id");
-  if (claim.error) throw claim.error;
-  if (!claim.data || claim.data.length === 0) {
-    console.log(`createViolationAndDispatch: session ${sessionId} no longer in state=${expectedState}, skipping (another cron tick won the race)`);
-    return;
-  }
-
-  const vIns = await db
-    .from("alpr_violations")
-    .insert({
-      property_id: propertyId,
-      plate_event_id: entryPlateEventId,
-      plate_text: plateText,
-      status: "pending",
-      // Thread the real type (audit L1). The sole live caller is overstayExpiry
-      // (a registered pass that expired), so hardcoding 'alpr_unmatched' made
-      // the dispatch email render "Unregistered vehicle / no pass on file" while
-      // the body showed the actual expired pass — self-contradictory. The
-      // grace-expiry path no longer fires violations (it discards), so there is
-      // no genuine unregistered caller here today.
-      violation_type: violationType,
-      session_id: sessionId,
-      // From before the property's go-live: written already closed, so the
-      // dispatch queue never sees it; closeExpired then closes the session.
-      ...(opts.beforeGoLive ? {
-        ...beforeGoLiveFields(new Date()),
-        notes: `Parking pass ran out before the property's go-live date (${opts.beforeGoLive}). Recorded only; not sent to the tow company. cron-sessions-sweep.`,
-      } : {}),
-    })
-    .select("id")
-    .single();
-  if (vIns.error) throw vIns.error;
-  const violationId = vIns.data.id;
-
-  const sUpd = await db
-    .from("plate_sessions")
-    .update({ violation_id: violationId, updated_at: new Date().toISOString() })
-    .eq("id", sessionId);
-  if (sUpd.error) throw sUpd.error;
-
-  // Do NOT dispatch the email here — dispatchPendingViolations runs every
-  // minute and will dispatch this violation after DISPATCH_HOLD_MINUTES,
-  // giving the depth-pair / silence-gap a chance to set exit_hinted_at if
-  // the truck is in the middle of pulling out. If that happens, the
-  // dispatch is auto-cancelled with left_before_tow_at instead.
+  opts: { beforeGoLive?: string; staleUnseen?: { unseen: { lastSeen: string; hours: number }; maxUnseenHours: number } } = {},
+): Promise<boolean> {
+  // Claim the session (conditional on its state), insert the violation, link
+  // it (violation_id). No email here: dispatchPendingViolations sends pending
+  // rows after DISPATCH_HOLD_MINUTES. Body in overstay_policy.ts
+  // recordOverstayViolation, so it is under test. True when this call claimed.
+  return await recordOverstayViolation(db, { propertyId, plateText, entryPlateEventId, sessionId, expectedState, violationType, ...opts });
 }
 
 function json(status: number, body: unknown): Response {
