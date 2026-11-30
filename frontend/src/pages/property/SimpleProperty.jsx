@@ -102,8 +102,9 @@ export function useSimpleFeeds({ propertyId, isOwner, isPartner, platformAdmin, 
   const takePresence = useCallback((out) => { if (live.current && out) { setPresence(out); setPresenceFailed(false); } }, []);
   const takePermitRows = useCallback((rows) => { if (live.current && Array.isArray(rows)) setPermits(rows); }, []);
   const takeRequests = useCallback((items) => { if (live.current && Array.isArray(items)) setRequests(items); }, []);
-  usePoll(loadBoots, !!platformAdmin);
-  usePoll(loadPauses);
+  // LotLogic's screen turns these two off: its Today reads them itself.
+  usePoll(loadBoots, !!platformAdmin && polls?.boots !== false);
+  usePoll(loadPauses, polls?.pauses !== false);
 
   return {
     presence, presenceFailed, permits, permitsRaw, requests, boots, pauses, loadPresence, loadPermits, loadRequests,
@@ -203,15 +204,19 @@ export function AttentionList({ rows, loading, onOpen }) {
 
 // ── The tabs, and "More" ─────────────────────────────────────
 
-export function PropertyTabs({ view, onTab, moreItems, onMore }) {
+/**
+ * "More": a disclosure (a button that shows a list of buttons), not an ARIA
+ * menu: aria-expanded + aria-controls, Tab moves through the list, Escape
+ * closes it and gives the focus back to the button, a click anywhere else
+ * closes it. Escape pressed somewhere else (Check a plate, a form opened over
+ * the page) only closes the list: the focus stays there. The simplified page
+ * puts it beside its tabs; LotLogic's screen beside its Today | Vehicles
+ * switch (`className` adds that header's look). Items: `{id, label, count?}`.
+ */
+export function MoreMenu({ items, onPick, className = '' }) {
   const [open, setOpen] = useState(false);
   const wrap = useRef(null);
   const moreBtn = useRef(null);
-  // "More" is a disclosure (a button that shows a list of buttons), not an
-  // ARIA menu: aria-expanded + aria-controls, Tab moves through the list,
-  // Escape closes it and gives the focus back to the button, a click
-  // anywhere else closes it. Escape pressed somewhere else (Check a plate, a
-  // form opened over the page) only closes the list: the focus stays there.
   useEffect(() => {
     if (!open) return undefined;
     const close = (e) => { if (!wrap.current?.contains(e.target)) setOpen(false); };
@@ -225,6 +230,26 @@ export function PropertyTabs({ view, onTab, moreItems, onMore }) {
     document.addEventListener('keydown', esc);
     return () => { document.removeEventListener('pointerdown', close); document.removeEventListener('keydown', esc); };
   }, [open]);
+  if (!items || items.length === 0) return null;
+  return (
+    <div className="pp-more" ref={wrap}>
+      <button ref={moreBtn} type="button" className={`pq-btn pp-more-btn${className ? ` ${className}` : ''}`} aria-expanded={open} aria-controls={open ? 'pp-more-list' : undefined} onClick={() => setOpen(v => !v)}>More</button>
+      {open && (
+        <ul id="pp-more-list" className="pp-more-menu" data-testid="pp-more-menu">
+          {items.map(i => (
+            <li key={i.id}>
+              <button type="button" className="pp-more-item" onClick={() => { setOpen(false); onPick(i.id); }}>
+                {i.label}{i.count > 0 && <span className="pp-more-n"> · {i.count}</span>}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+export function PropertyTabs({ view, onTab, moreItems, onMore }) {
   const onTabKey = (e) => {
     const i = PP_TABS.findIndex(t => t.id === view);
     const step = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
@@ -257,22 +282,7 @@ export function PropertyTabs({ view, onTab, moreItems, onMore }) {
           </button>
         ))}
       </div>
-      {moreItems.length > 0 && (
-        <div className="pp-more" ref={wrap}>
-          <button ref={moreBtn} type="button" className="pq-btn pp-more-btn" aria-expanded={open} aria-controls={open ? 'pp-more-list' : undefined} onClick={() => setOpen(v => !v)}>More</button>
-          {open && (
-            <ul id="pp-more-list" className="pp-more-menu" data-testid="pp-more-menu">
-              {moreItems.map(i => (
-                <li key={i.id}>
-                  <button type="button" className="pp-more-item" onClick={() => { setOpen(false); onMore(i.id); }}>
-                    {i.label}{i.count > 0 && <span className="pp-more-n"> · {i.count}</span>}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      )}
+      <MoreMenu items={moreItems} onPick={onMore} />
     </div>
   );
 }
