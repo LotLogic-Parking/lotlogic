@@ -823,7 +823,8 @@ export function listTestId(who: Who, world?: Pick<PassesWorld, 'propertyId'>): '
 
 /**
  * The address that opens the property on the section holding the rows.
- * Admin: `/app?property=<id>&section=passes` (the simplified page's Now › List). Office:
+ * Admin: `/app?property=<id>&section=passes`, at Stevenson's (`CLASSIC_PROPERTY_ID`), the one place a
+ * platform admin still has the Passes rows (elsewhere it is LotLogic's Vehicles since 2026-11-30). Office:
  * `/app?property=<id>&section=passes` (it opens on Today, and Passes is its
  * Vehicles switch; one property, so still no "Back to Lots"). Tow company, or
  * the office at a classic property: `/app?property=<id>&section=live`.
@@ -831,8 +832,8 @@ export function listTestId(who: Who, world?: Pick<PassesWorld, 'propertyId'>): '
 export function passesUrl(origin: string, who: Who, world?: Pick<PassesWorld, 'propertyId'>): string {
   const id = world?.propertyId ?? PROPERTY_ID;
   if (listTestId(who, world) === 'live-tab') return `${origin}/app?property=${id}&section=live`;
-  // The admin's property page opens on "On the property now" as photo cards since 2026-11-30
-  // (docs/property-page.md); `section=passes` lands on its List view, the Passes rows.
+  // `section=passes` is the Passes chip on the classic page (the admin at Stevenson's); at any
+  // other apartment it is Vehicles (the office, and LotLogic's screen for the admin).
   return `${origin}/app?property=${id}&section=passes`;
 }
 

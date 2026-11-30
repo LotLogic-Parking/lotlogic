@@ -358,6 +358,18 @@ test.describe('LotLogic\'s screen at an apartment @desktop-only', () => {
       expectClean(world);
     });
 
+    test('View as Partner still gets the tow company\'s simplified page', async ({ page }) => {
+      const world = await enter(page, server.origin, 'admin');
+      await page.getByRole('button', { name: /View as Partner/ }).click();
+      await page.getByRole('menuitem', { name: /N Style/ }).click();
+      const card = page.locator('button', { hasText: 'View property' }).first();
+      await expect(card).toBeVisible({ timeout: 30_000 });
+      await card.click();
+      await expect(page.getByTestId('property-simple')).toBeVisible({ timeout: 30_000 });
+      await expect(screen(page)).toHaveCount(0);
+      await settle(page, world);
+    });
+
     test('Stevenson\'s keeps the classic page for the admin, and the tow company keeps the simplified page', async ({ page, browser }) => {
       const world = await enter(page, server.origin, 'admin', { path: `/app?property=${PROPERTIES.stevensons.id}` });
       await expect(page.getByTestId('pd-section-chips')).toBeVisible({ timeout: 30_000 });
