@@ -24,7 +24,7 @@ test('one line per visit: entered + exited joined by the session id', () => {
   assert.equal(visits.length, 3);
   const closed = visits.find(v => v.title.includes('8:35 AM'));
   assert.equal(closed.title, 'Mon Nov 16 · 8:35 AM – 9:56 AM');
-  assert.equal(closed.sub, '1 h 21 m · Mayfield gate — entry (C)');
+  assert.equal(closed.sub, '1 h 21 m');                       // never the camera (decision 2026-11-30)
   assert.equal(closed.photo_url, 'b.jpg');
 });
 
@@ -32,9 +32,13 @@ test('the newest visit with no exit is still here; an older one says the exit wa
   const out = visitHistory(events, NOW);
   assert.equal(out[0].label, 'Here now');
   assert.equal(out[0].title, 'Mon Nov 16 · 11:17 AM – now');
-  assert.equal(out[0].sub, 'here 7 h 1 m · Mayfield gate — entry (C)');
+  assert.equal(out[0].sub, 'here 7 h 1 m');
   const unseen = out.find(e => e.title.startsWith('Sun Nov 15'));
   assert.equal(unseen.title, 'Sun Nov 15 · 3:00 PM – exit not seen');
+});
+
+test('no camera name ever reaches a visit line', () => {
+  for (const line of visitHistory(events, NOW)) if (line.kind === 'visit') assert.doesNotMatch(`${line.title} ${line.sub}`, /gate|camera/i);
 });
 
 test('no session id ever reaches a line', () => {
@@ -54,7 +58,7 @@ test('other events read once; a human number shows only when the line lacks it',
 
 test('an exit whose entry was cut off stands alone; newest first overall', () => {
   const out = visitHistory([{ at: '2026-11-16T14:56:00Z', kind: 'exited', detail: 'seen leaving · Gate', ref: UUID_B }], NOW);
-  assert.deepEqual(out.map(e => [e.title, e.sub]), [['Mon Nov 16 · left 9:56 AM', 'Gate']]);
+  assert.deepEqual(out.map(e => [e.title, e.sub]), [['Mon Nov 16 · left 9:56 AM', '']]);
   const ts = visitHistory(events, NOW).map(e => Date.parse(e.at));
   assert.deepEqual(ts, [...ts].sort((a, b) => b - a));
 });
