@@ -1,9 +1,10 @@
 # The property page
 
 **Read this before changing what someone sees when they open a property in `/app`.** It says
-which page each kind of login gets, and, for the simplified page LotLogic and the tow companies
-get, where every section of the old page went. The leasing office's own screen (Today and
-Vehicles) is in [`office-screen.md`](./office-screen.md).
+which page each kind of login gets; for the simplified page the tow companies get, where every
+section of the old page went; and for LotLogic's own screen (the office's Today | Vehicles with a
+More menu), where each of those sections went for a platform admin. The leasing office's own
+screen (Today and Vehicles) is in [`office-screen.md`](./office-screen.md).
 
 Gabe, 2026-11-30: "on the mobile app it slides you down all the way, the dashboard is disorganized
 with how it displays everything, we need some mockups to simplify and reduce clutter". He approved
@@ -19,7 +20,7 @@ decided by `pageModeFor` in `src/lib/propertyPage.js`, from the login and the pr
 | Login | Apartment | Stevenson's (classic) | Truck plaza |
 |---|---|---|---|
 | Leasing office (owner, not a platform admin) | **Office**: Today / Vehicles (`managerOnly`, `office-screen.md`) | **Classic** page, as before 2026-11-11 | Truck-plaza page |
-| Platform admin (Gabe, Victor: owner with `is_platform_admin`) | **Simplified page** (this document) | **Classic** page, unchanged | Truck-plaza page |
+| Platform admin (Gabe, Victor: owner with `is_platform_admin`) | **LotLogic's screen**: the office's Today / Vehicles + More (`pageModeFor` `'lotlogic'`, below) | **Classic** page, unchanged | Truck-plaza page |
 | Tow company (partner), and an admin in "View as Partner" | **Simplified page** | **Simplified page** | Truck-plaza page |
 | LotLogic boot agent | never opens a property (Enforcement and Account only) | | |
 | A Truck (tow-company driver login) | never opens a property (Lookup · Requests · Account) | | |
@@ -30,10 +31,101 @@ decided by `pageModeFor` in `src/lib/propertyPage.js`, from the login and the pr
   the simplified page.
 - A truck plaza keeps its page for everyone (Parking Log, the evidence packages, History). The
   mockup is an apartment page; the plaza screens were not part of it.
+- "View as Partner" runs on the tow company's session (`_role` `'partner'`), so an admin viewing as
+  a partner gets the simplified page, exactly as the tow company does.
 - The platform admin reaches a property from Properties (the table's "Open property", or an
   `/app?property=<id>` link); a tow company from Lots ("View property").
 
+## LotLogic's screen (platform admins at an apartment, since 2026-11-30)
+
+Gabe, 2026-11-30: "I want the office redesign for our side as well", chosen option "Office screen is
+our page"; and "dont want cameras on there". A platform admin (not in View as Partner) who opens an
+apartment lands on the same **Today | Vehicles** screen the leasing office sees: the tiles, *Needs an
+answer*, the photo cards, the full-screen photo viewer, Check a plate and Pause enforcement
+(`OfficeToday` / `OfficeVehicles` with `audience="lotlogic"` and `cameraFree`). `data-testid=
+"property-office-admin"`. App.jsx did not change: `officeMode` stays false for an admin, so the admin
+header, the admin nav and the app's own bottom bar stay (no property bottom bar).
+
+**More**, beside the Today | Vehicles switch (`moreItemsFor({ lotlogic: true })`, the same disclosure
+as the simplified page's, `MoreMenu`), in this order:
+
+| More item | What opens (a place with Back, its title takes the focus) |
+|---|---|
+| Settings | The parking rules form (with the read-only property type) and the two QR codes. **No camera setup.** |
+| Plate reads to check | The old Needs Review, one row per plate, Dismiss (count per plate in the menu) |
+| Tow notices not sent | The old Stuck Tows, one row per plate (count per plate in the menu) |
+| Requests | This property's requests, read-only (the composer is the office's) (count in the menu) |
+| Parking passes | The approval queue (titled "Approval queue") and, under it, the Plate list (+ Add, Approve, Remove) |
+| History | Activity, and Visits and busy hours |
+| Send a boot request | The Enforcement tab's sending side for this property alone (`BootRequestsSection properties={[property]}`: it picks the one property, no picker) |
+
+Why the boot request place reuses `BootRequestsSection` as it is, rather than a link to Enforcement:
+it needs no change to the component (a one-property list is picked for you and shown by name), it
+keeps the admin on the property, and a link would need new App.jsx deep-link plumbing, would write
+Enforcement's remembered property by hand, and would not exist for an admin without the Enforcement
+tab. Opening it does remember this property for Enforcement (as picking it there would).
+
+Copy (data-driven, the office's words unchanged): the tile *Waiting for an answer* (office: *Waiting for
+you*), *Needs an answer* (office: *Needs your answer*), *Waiting for approval* on a car's tag, filter
+chip, Vehicles group and the viewer (office: *Waiting for you*), "boot request waiting on the office"
+on a car's line, and on a boot request card "Expires 6:12 PM if the office does not answer · the car
+will not be booted" and "Waiting on the office to answer." (office: "if you do nothing", "An admin or
+manager of the property answers this.").
+
+Who may do what, checked against the backend (lotlogic-backend `origin/main`; a platform admin is
+`subject.is_unrestricted`, `assert_property_access` ignores `min_role` for it, `/auth/me` gives it
+`role = 'platform_admin'` at every property):
+
+| Action | Backend | LotLogic's screen |
+|---|---|---|
+| Registrations: read, Approve, Deny | `apartment_passes.py` (`_assert_property_scope`, `min_role` ignored) | Shown, as for the office |
+| Cars here, Vehicles, a car's visits, documents, the week's summary | presence / timeline / history / `apartment_docs` / summary routes | Shown |
+| Pause enforcement, End now, Cancel | `enforcement_pauses.py` `_scope(write=True)` → `min_role='admin'`, ignored | **Shown** (`canPause` is the property's admin or `audience="lotlogic"`), as on the Properties panel |
+| Hold a car, Request a tow (Today, beside Not registered, the Vehicles panel) | `POST /apartment/requests` would accept it | **Hidden**: they open the Requests composer, which renders for the property's admin and manager only (`RequestsSection`), so the button would open nothing; same as the simplified page |
+| Boot request: Approve boot / Deny | `boot_approvals.py`: `_is_office` is false for a platform admin, `can_decide` false, decide answers 404 | **Never shown**: the card says "Waiting on the office to answer." |
+| Boot request photos | `assert_boot_sender` lets a platform admin through | Shown in the viewer ("Seen …") |
+| Send a boot request | `/boot-approvals*` sender routes, a platform admin is a sender everywhere | More › Send a boot request |
+
+Reads: Today and Vehicles read the cars, the pauses and the boot requests themselves, so the page's
+own feeds do not (`pagePolls(pp, { lotlogic: true })`: the passes only on History, the open requests
+for More's count except on Requests). The tab ('today' | 'vehicles') is remembered for the browser
+tab in its own key, `lotlogic_pp_office_tab`. A deep link's `?section=` still works
+(`viewForSection(…, { lotlogic: true })`): `passes` / `live` open Vehicles, `log` Parking passes,
+`traffic` History › Visits, `all` / `qr` / `settings` / `cameras` open Settings.
+
+### Where every simplified-page section went for a platform admin
+
+| Simplified page (admin) | LotLogic's screen |
+|---|---|
+| Header, enforcement status, Check a plate | The office's header (name, address · Towing by, status on Today); Check a plate is a Today action |
+| Needs attention | Today's *Needs an answer* (boot requests, registrations), the tiles, the open requests line; plate reads and tow notices are counted in More |
+| On the property now › Cards | Today › On the property now |
+| On the property now › List (the Passes rows) | Vehicles (Cards \| List, the details panel). The Passes rows remain only at Stevenson's |
+| Parking passes tab (queue + Plate list) | More › Parking passes |
+| History tab | More › History |
+| More › Requests / Plate reads to check / Tow notices not sent | More, same names |
+| Settings (rules, QR codes, camera setup) | More › Settings, **without camera setup** |
+| + Parking pass | More › Parking passes › Plate list › + Add |
+| (Enforcement tab, any property) | More › Send a boot request, for this property |
+
+### Camera setup: where it can still be reached
+
+Camera setup (register, remove, the API key) is `camerasEl` in `ALPRPropertyDetailPage.jsx`; nothing
+else calls `db.registerALPRCamera` / `removeALPRCamera`. Since 2026-11-30 it is **not reachable at any
+apartment from the dashboard**: LotLogic's screen has no camera section (a `?section=cameras` link
+opens Settings without it), and the simplified page's Settings no longer has the lines (only a tow
+company or View as Partner opens that page now). An admin still reaches it on the classic page only:
+**Stevenson's and every truck plaza**, under Settings or the All chip. Read-only camera health stays
+for admins on Admin › Today ("camera gone quiet") and the admin Properties table. Installing or
+re-keying a camera at an apartment now needs a new decision (or the backend / database).
+
 ## The simplified page
+
+Since 2026-11-30 only the tow companies (and an admin in View as Partner) get this page. Where the
+text below says "for a platform admin", it describes the page as it was for admins before LotLogic's
+screen; those owner-only branches (+ Parking pass for an admin, the boot / tow-notice / plate-read
+rows in Needs attention, review and stuck in its More) are no longer reached and are left for a
+separate cleanup.
 
 Pure half `src/lib/propertyPage.js` (tests `scripts/propertyPage.test.mjs`); the parts
 `src/pages/property/SimpleProperty.jsx`; styles `.pp-*` in `dashboard.html`. It reuses the office
@@ -124,12 +216,14 @@ keeps its place, a new visit opens on *On the property now*. A deep link's `?sec
 
 ### No cameras (decision 2026-11-30)
 
-Gabe: "dont show cameras" (`~/gabe-brain/areas/code/decisions/2026-11-30-dashboard-no-cameras.md`).
+Gabe: "dont show cameras" (`~/gabe-brain/areas/code/decisions/2026-11-30-dashboard-no-cameras.md`),
+and for LotLogic's screen, "dont want cameras on there".
 The simplified page has no camera tile, chip, count or name: the cards say when the car came in,
 the viewer says "Seen …", Needs attention says "seen 2:20 PM", the review list says "Seen …" and
 "Held for review" (was "Camera suspended"), the tow-notice list drops the camera's name, the plate
 list's hover text says when, and a car's visit lines say when and how long (`visitHistory.js`, which
-also serves the office's Vehicles panel). Camera setup stays in Settings, for platform admins only.
+also serves the office's Vehicles panel). Settings has no camera setup (see "Camera setup: where it
+can still be reached" above).
 The tabs' old screens take a `cameraFree` prop on this page: Now › List (Passes and the tow
 company's Live) says "Cars on the property show here once LotLogic finishes setup." where it said
 "Once LotLogic installs a camera here…" / "No camera is registered… under Cameras", and History ›
@@ -152,7 +246,7 @@ classic page keep their old lines.
 | Approved Plates (+ Add, Approve, Remove, sightings) | Parking passes › Plate list (also "+ Parking pass") |
 | Settings form (property type, parking rules) | Settings |
 | QR codes (two tiles, Copy link) | Settings |
-| ALPR Cameras (register, remove) | Settings, platform admins only |
+| ALPR Cameras (register, remove) | Not on this page (see "Camera setup: where it can still be reached") |
 | Locked feature chips (QR codes, Cameras, Parking passes) | Settings (QR, cameras), Parking passes tab (passes) |
 | Needs Review (Dismiss) | More › Plate reads to check, and its rows in Needs attention |
 | Stuck Tows | More › Tow notices not sent, and its rows in Needs attention |
@@ -168,17 +262,23 @@ Settings.
   to new places, the header line, Needs attention (merge, order, dedupe, words), History, the phone
   bar. The naming guard (`scripts/portalNaming.test.mjs`) covers `src/lib/propertyPage.js` and
   `src/pages/property/`.
-- `tests/e2e/property-page.spec.ts` (sample data, `tests/fixtures/dashboardWorld.ts`): an admin opens
-  a property and sees Needs attention and the three tabs; every old section is reachable; a Needs
-  attention row opens its thing; Check a plate and + Parking pass; a deep link; 390 px with the
-  bottom bar and no sideways scroll; no camera text and only "parking pass" on Now › Cards, Now ›
-  List, Parking passes, History › Activity and › Visits, and every More place, at Mayfield (cameras)
-  and The Volaire (none); one read per thing (Check a plate, Now › List, Parking passes, Requests,
-  on a fake clock); plate reads and tow notices counted in plates everywhere; the keyboard (More,
-  the focus, Home / End). As the tow company (N Style Towing, the `partner` login in
-  `dashboardWorld.ts`): the simplified page at Mayfield (cameras) and Fort Mill (none) with no camera,
-  fee or revenue on Now › Cards, Now › List, History and Requests; Settings without QR codes or an
-  upsell; and on a phone the bar's Requests badge. Screenshots in `tests/test-results/dash-screens/`
-  (`property-simple-admin-*`).
-- `tests/e2e/passes-screens.spec.ts` opens the admin's rows at `?section=passes` (Now › List) and
-  `tests/e2e/dashboard-qr.spec.ts` the QR codes at `?section=all` (Settings).
+- `frontend/scripts/propertyPage.test.mjs` also covers `pageModeFor`'s `'lotlogic'` (which login gets
+  which page, View as Partner included), LotLogic's More (seven places, none a camera),
+  `viewForSection` / `allowedView` / `pagePolls` with `lotlogic`; `officeCars`, `bootRequests` and
+  `officeToday` tests cover the LotLogic words and that the office's are unchanged.
+- `tests/e2e/property-office-admin.spec.ts` (LotLogic's screen): at Mayfield (cameras) and The Volaire
+  (none) the admin lands on Today, Vehicles opens (a car's panel, or the registered vehicles), every
+  More item opens its place, and no banned word, camera word or name, or fee shows anywhere; the boot
+  request waits on the office with no Approve boot / Deny and no decide call; Pause shown, Hold / Tow
+  hidden; Approve posts; plate reads and tow notices counted per plate; the keyboard; deep links
+  (`?section=cameras` opens Settings without camera setup); one read a minute; axe in both themes;
+  Stevenson's stays classic; View as Partner and the tow company keep the simplified page; 390 px and
+  an iPhone case. Screenshots `admin-office-*` in `tests/test-results/dash-screens/`.
+- `tests/e2e/property-page.spec.ts` (sample data, `tests/fixtures/dashboardWorld.ts`), as the tow
+  company (N Style Towing, the `partner` login in `dashboardWorld.ts`): the simplified page at
+  Mayfield (cameras) and Fort Mill (none) with no camera, fee or revenue on Now › Cards, Now › List,
+  History and Requests; the keyboard (More, the focus, Home / End); Escape outside More; Settings
+  without QR codes or an upsell; and on a phone the bar's Requests badge.
+- `tests/e2e/passes-screens.spec.ts` opens the admin's Passes rows at Stevenson's (`?section=passes`,
+  the only place an admin still has them) and `tests/e2e/dashboard-qr.spec.ts` the QR codes at
+  `?section=all` (LotLogic's More › Settings).
