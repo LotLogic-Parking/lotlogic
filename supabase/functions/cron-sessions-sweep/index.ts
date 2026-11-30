@@ -526,7 +526,7 @@ const OVERSTAY_MAX_AGE_HOURS = Number(Deno.env.get("OVERSTAY_MAX_AGE_HOURS") ?? 
 // guard: only properties whose property_type='truck_plaza' use this model.
 //
 // status IN ('active','expired') — NOT '=active' (fixed 2026-05-29, bug C2):
-// pass_expiry.py (every 5 min) and check-violations soft-expire passes
+// pass_expiry.py (every 5 min; check-violations used to as well, removed 2026-11) soft-expires passes
 // active→expired with no truck_plaza guard. The old `.eq("status","active")`
 // meant whichever ran first hid the pass from this sweep forever and the
 // overstay tow was silently lost. We key liveness off exited_at/

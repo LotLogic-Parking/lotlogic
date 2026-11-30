@@ -831,6 +831,13 @@ function inScope(world: World, id: string | null): PropertySeed | undefined {
   return world.properties.find((p) => p.id === id);
 }
 
+/** A boot-request sender's scope: a platform admin sees every property, a LotLogic boot agent the boot-portal's properties. */
+function bootSenderScope(world: World, id: string | null): { id: string } | undefined {
+  if (!id) return undefined;
+  if (world.authMe?.is_platform_admin) return propertyById(world, id);
+  return (world.boots?.properties ?? []).find((p: Row) => p.id === id) as { id: string } | undefined;
+}
+
 /** `/admin/clients` (routers/admin.py `build_admin_clients_sql` + `boots_this_week`), newest property first. */
 export function clientRows(world: World): Row[] {
   return [...world.allProperties].map((p) => {
@@ -1028,16 +1035,25 @@ const API_ROUTES: ApiRoute[] = [
   }],
 
   // ── boot requests (routers/boot_approvals.py, spec 2026-11-30) ──
+  ['GET', /^\/boot-approvals\/candidates$/, 'boots.candidates', ({ world, q }) => {
+    if (world.bootRoute !== 'live') return detail(world.bootRoute === 'missing' ? 404 : 500, world.bootRoute === 'missing' ? 'Not Found' : 'server_error');
+    // The sender's list: a platform admin, or a LotLogic boot agent whose scope covers the property.
+    // The office never calls it. No cars seen without a parking pass in the mock world.
+    return bootSenderScope(world, q.get('property_id')) ? ok({ candidates: [] }) : detail(404, 'not_found');
+  }],
   ['GET', /^\/boot-approvals$/, 'boots.list', ({ world, q }) => {
     if (world.bootRoute !== 'live') return detail(world.bootRoute === 'missing' ? 404 : 500, world.bootRoute === 'missing' ? 'Not Found' : 'server_error');
-    const p = inScope(world, q.get('property_id'));
+    const id = q.get('property_id');
+    const office = inScope(world, id);
+    const p = office ?? bootSenderScope(world, id);
     if (!p) return detail(404, 'not_found');
     const status = q.get('status');
-    const role = officeRole(world, p.id);
+    // Only the property office (admin or manager) decides; the boot team only reads.
+    const decider = !!office && ['admin', 'manager'].includes(officeRole(world, p.id));
     const shown = world.bootRequests.filter((r) => r.property_id === p.id)
       .map((r) => ({ ...r, status: r.status === 'pending' && new Date(r.expires_at) <= world.now ? 'expired' : r.status }))
       .filter((r) => !status || r.status === status)
-      .map((r) => ({ ...r, can_decide: r.status === 'pending' && ['admin', 'manager'].includes(role) }));
+      .map((r) => ({ ...r, can_decide: r.status === 'pending' && decider }));
     return ok({ requests: shown });
   }],
   ['POST', /^\/boot-approvals\/([^/]+)\/decide$/, 'boots.decide', ({ world, m, body }) => {
