@@ -533,6 +533,35 @@ test.describe('Property page, simplified, as the tow company @desktop-only', () 
       });
     }
 
+    test('Escape outside More leaves the focus where it is: in Check a plate, in the pass form', async ({ page }) => {
+      const world = await openAsTowCompany(page, MAYFIELD);
+      const more = page.getByRole('button', { name: 'More', exact: true });
+      const list = page.getByTestId('pp-more-menu');
+      const box = page.getByRole('search', { name: 'Check a plate' }).getByRole('textbox');
+      await more.focus();
+      await page.keyboard.press('Enter');
+      await expect(list).toBeVisible();
+      await box.focus();
+      await page.keyboard.press('Escape');
+      await expect(box).toBeFocused();
+      await expect(more).not.toBeFocused();
+
+      // The pass form opened from the keyboard while the list is open: Escape in its plate field stays there.
+      if (!(await list.isVisible())) { await more.focus(); await page.keyboard.press('Enter'); }
+      await expect(list).toBeVisible();
+      await page.getByTestId('pp-head').getByRole('button', { name: /Parking pass/ }).focus();
+      await page.keyboard.press('Enter');
+      const field = page.getByPlaceholder('ABC1234');
+      await expect(field).toBeFocused();
+      await page.keyboard.type('XY');
+      await page.keyboard.press('Escape');
+      await expect(field).toBeFocused();
+      await expect(field).toHaveValue('XY');
+      await expect(more).not.toBeFocused();
+      await settle(page, world);
+      expectClean(world);
+    });
+
     test('Settings: no QR codes and no upsell, no camera setup, no fees', async ({ page, browser }) => {
       // Fort Mill without the QR feature, so the QR upsell is drawn for whoever may see it.
       const noQr = (w: World) => {

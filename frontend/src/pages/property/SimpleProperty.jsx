@@ -210,11 +210,17 @@ export function PropertyTabs({ view, onTab, moreItems, onMore }) {
   // "More" is a disclosure (a button that shows a list of buttons), not an
   // ARIA menu: aria-expanded + aria-controls, Tab moves through the list,
   // Escape closes it and gives the focus back to the button, a click
-  // anywhere else closes it.
+  // anywhere else closes it. Escape pressed somewhere else (Check a plate, a
+  // form opened over the page) only closes the list: the focus stays there.
   useEffect(() => {
     if (!open) return undefined;
     const close = (e) => { if (!wrap.current?.contains(e.target)) setOpen(false); };
-    const esc = (e) => { if (e.key === 'Escape') { setOpen(false); moreBtn.current?.focus(); } };
+    const esc = (e) => {
+      if (e.key !== 'Escape') return;
+      const inside = !!wrap.current?.contains(document.activeElement);
+      setOpen(false);
+      if (inside) moreBtn.current?.focus();
+    };
     document.addEventListener('pointerdown', close);
     document.addEventListener('keydown', esc);
     return () => { document.removeEventListener('pointerdown', close); document.removeEventListener('keydown', esc); };
