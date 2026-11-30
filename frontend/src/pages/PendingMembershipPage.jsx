@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { requestsApi } from '../lib/requestsApi.js';
 import { pendingProperties } from '../lib/membership.js';
+import { towPartnerName } from '../lib/towPartner.js';
 
 // ── PendingMembershipPage (spec §3.7 (b)) ────────────────────
 //
@@ -45,7 +46,7 @@ export function PendingMembershipPage({ me, user, onLogout, onAddProperty }) {
     <div className="page-enter" style={{ textAlign: 'center', padding: '40px 16px' }}>
       <div style={{ fontSize: 20, fontWeight: 800, color: 'var(--text-primary)' }}>Request sent.</div>
       <div style={{ fontSize: 14, color: 'var(--text-secondary)', marginTop: 10, lineHeight: 1.6 }}>
-        We've asked {property?.name || 'the property'} and N Style to add you.
+        We've asked {property?.name || 'the property'} and {towPartnerName(property)} to add you.
       </div>
       <div style={{ fontSize: 14, color: 'var(--text-secondary)', marginTop: 4, lineHeight: 1.6 }}>
         We'll email {email || 'you'} when they do — usually the same day.
@@ -58,12 +59,9 @@ export function PendingMembershipPage({ me, user, onLogout, onAddProperty }) {
           onClick={resend}
           disabled={resendDisabled}
           style={{
-            background: resendDisabled ? 'rgba(59,130,246,.15)' : 'var(--accent)',
-            // Dark theme's --accent is a light gold (#FBBF24) — white text on
-            // it fails contrast (axe: 1.64:1). `#1A1206` is the dark-ink
-            // pairing AccountPage's PartnerFeeEditor Save button already
-            // uses against the same token.
-            color: resendDisabled ? 'var(--text-faint)' : '#1A1206',
+            background: resendDisabled ? 'var(--accent-tint)' : 'var(--accent)',
+            // `--on-accent` is white on the blue fill: 5.2:1 in both themes.
+            color: resendDisabled ? 'var(--text-faint)' : 'var(--on-accent)',
             border: 'none', borderRadius: 8, padding: '10px 16px', fontSize: 13, fontWeight: 700,
             cursor: resendDisabled ? 'default' : 'pointer', fontFamily: 'inherit',
           }}
@@ -77,7 +75,7 @@ export function PendingMembershipPage({ me, user, onLogout, onAddProperty }) {
       {onAddProperty && (
         <div style={{ marginTop: 24, fontSize: 13, color: 'var(--text-muted)' }}>
           Not the right property?{' '}
-          <button onClick={onAddProperty} style={{ background: 'transparent', border: 'none', color: 'var(--accent)', fontWeight: 700, cursor: 'pointer', fontSize: 13, padding: 0, fontFamily: 'inherit' }}>
+          <button onClick={onAddProperty} style={{ background: 'transparent', border: 'none', color: 'var(--accent-text)', fontWeight: 700, cursor: 'pointer', fontSize: 13, padding: 0, fontFamily: 'inherit' }}>
             Add a different property
           </button>
         </div>

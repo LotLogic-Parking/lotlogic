@@ -1,21 +1,26 @@
 import React from 'react';
 import { useUid } from '../../ui/focusTrap.js';
 import { fmtET } from '../../lib/holdTime.js';
+import { fmtPassRemaining } from '../../lib/time.js';
 import {
   decisionLine,
   evidenceCards,
   holderName,
   isLongTerm,
+  plateText,
   segmentOf,
   statusTag,
   tagDateLabel,
   telHref,
+  timeLeftMs,
   unitLabel,
   unitText,
   vehicleLine,
 } from '../../lib/permitsQueue.js';
 import { EvidenceCard } from './Evidence.jsx';
 import { MoreMenu, PlateChip, Tag, TypeTag } from './parts.jsx';
+import { UnitHistory } from './UnitHistory.jsx';
+import { PlateTimeline } from '../lot/PlateTimeline.jsx';
 
 // ── One request, documents beside the values they prove ──────
 // The right pane on a laptop; on a phone it replaces the list (pushed with
@@ -24,6 +29,9 @@ import { MoreMenu, PlateChip, Tag, TypeTag } from './parts.jsx';
 
 export function RequestDetail({
   row,
+  // The property the queue is open on: "History at this unit" and "Visits"
+  // read it (build plan F2). Without it neither section renders.
+  propertyId = null,
   isPhone,
   headingRef,
   propertyName,
@@ -35,15 +43,20 @@ export function RequestDetail({
   saving,
   moreItems,
   nextKey,
+  // The page's tick: History (a live short-term pass past its end) depends on it.
+  now = Date.now(),
   onBack,
   onApprove,
   onDeny,
   onNext,
   onZoom,
+  // Given only when this pass can be towed (see ApartmentPermits); the page
+  // opens the Requests composer pre-filled, and the tap there is the signature.
+  onRequestTow,
 }) {
   const headingId = useUid('pq-detail');
-  const segment = segmentOf(row);
-  const status = statusTag(row);
+  const segment = segmentOf(row, now);
+  const status = statusTag(row, now);
   const longTerm = isLongTerm(row);
   const name = holderName(row);
   const unit = unitText(row);
@@ -53,6 +66,8 @@ export function RequestDetail({
   const tel = telHref(phone);
   const submitted = fmtET(row.created_at);
   const pending = segment === 'pending';
+  const left = timeLeftMs(row, now);
+  const plate = plateText(row);
 
   return (
     <section className={`pq-detail${isPhone ? ' is-phone' : ''}`} aria-labelledby={headingId}>
@@ -103,6 +118,14 @@ export function RequestDetail({
             <dd>{fmtET(row.valid_until)}</dd>
           </div>
         )}
+        {left !== null && (
+          <div>
+            <dt>Time left</dt>
+            <dd>
+              <Tag tone={left > 0 && left < 3600000 ? 'red' : left > 0 ? 'green' : 'neutral'}>{fmtPassRemaining(left)}</Tag>
+            </dd>
+          </div>
+        )}
         {row.is_temp_tag && (
           <div>
             <dt>Temp tag</dt>
@@ -135,6 +158,13 @@ export function RequestDetail({
         </div>
       )}
 
+      {propertyId && unit && (
+        <UnitHistory key={`${propertyId}:${unit}`} propertyId={propertyId} unit={unit} excludeId={row.id ?? null} />
+      )}
+      {propertyId && plate && (
+        <PlateTimeline key={`${propertyId}:${plate}`} propertyId={propertyId} plate={plate} title="Visits" blue />
+      )}
+
       <div className="pq-actions">
         {pending ? (
           overLimit ? (
@@ -154,6 +184,9 @@ export function RequestDetail({
           <>
             <p className="pq-actions-note">{saving ? 'Saving…' : decisionLine(row)}</p>
             <MoreMenu label="More actions for this parking pass" items={moreItems} />
+            {onRequestTow && (
+              <button type="button" className="pq-btn pq-btn--quiet" onClick={() => onRequestTow(row)}>Request tow</button>
+            )}
             {nextKey && (
               <button type="button" className="pq-btn pq-btn--quiet" onClick={() => onNext(nextKey)}>Next request</button>
             )}

@@ -14,6 +14,7 @@
 // `/partner/team*` and the two public `/requests/action` entries.
 
 import { API, apiFetch, errorFromResponse, getSessionToken } from './api.js';
+import { xhrUpload } from '../shared/docCard.js';
 
 const JSON_HEADERS = { 'content-type': 'application/json' };
 
@@ -206,6 +207,99 @@ export const getLotStatus = (propertyId) =>
 export const getPlateTimeline = (propertyId, plate) =>
   get(`/apartment/passes/timeline${query({ property_id: propertyId, plate })}`);
 
+// ── /apartment/passes/history, /presence, /metrics ──
+//
+// The manager's activity reads (manager-dashboard-build-plan B1–B4). Each is
+// scoped to one property; a tow-partner session gets the same shapes without
+// `name` / `unit`, and the tabs render without them.
+
+/** GET /apartment/passes/history?property_id=&plate=|unit=|name= → `{entries}` (cap 100). At least one of the three. */
+export const getPassHistory = (propertyId, { plate, unit, name } = {}) =>
+  get(`/apartment/passes/history${query({ property_id: propertyId, plate, unit, name })}`);
+
+/** GET /apartment/passes/permits?property_id= → `{residents, guests}` — the approval queue's payload */
+export const getPermits = (propertyId) =>
+  get(`/apartment/passes/permits${query({ property_id: propertyId })}`);
+
+/** GET /apartment/passes/presence?property_id= → `{has_cameras, counts, on_property, recent_exits}` */
+export const getPresence = (propertyId) =>
+  get(`/apartment/passes/presence${query({ property_id: propertyId })}`);
+
+
+/**
+ * GET /apartment/properties/{id}/summary → `{tows_this_week, boots_this_week,
+ * pending_registration_count, go_live_date}` — the office's Today tiles.
+ * "This week" is Monday 00:00 in Charlotte to now; a tow or boot counts once.
+ */
+export const getPropertySummary = (propertyId) => get(`/apartment/properties/${seg(propertyId)}/summary`);
+
+// ── Enforcement pauses (spec 2026-11-16 Part 3, backend contract C) ──
+// Each answers `{pause}` (or `{pauses}`); refusals carry `err.code` (e.g.
+// `too_long`, `overlaps` with `err.body.earliest_start_local`).
+
+/** GET /apartment/properties/{id}/pauses → `{pauses}`: this property's active and scheduled pauses. */
+export const listPauses = (propertyId) => get(`/apartment/properties/${seg(propertyId)}/pauses`);
+
+/** GET /apartment/pauses → `{pauses}`: every active or scheduled pause the caller can see. */
+export const listAllPauses = () => get('/apartment/pauses');
+
+/** POST /apartment/properties/{id}/pauses `{starts_at|null, ends_at, reason|null}` → 201 (or a repeat's 200) `{pause}` */
+export const createPause = (propertyId, body) => post(`/apartment/properties/${seg(propertyId)}/pauses`, body);
+
+/** POST /apartment/properties/{id}/pauses/{pause}/end → `{pause}` (End now; an active pause only) */
+export const endPause = (propertyId, pauseId) => post(`/apartment/properties/${seg(propertyId)}/pauses/${seg(pauseId)}/end`, {});
+
+/** POST /apartment/properties/{id}/pauses/{pause}/cancel → `{pause}` (a scheduled pause only) */
+export const cancelPause = (propertyId, pauseId) => post(`/apartment/properties/${seg(propertyId)}/pauses/${seg(pauseId)}/cancel`, {});
+
+// ── Boot requests (lotlogic-backend spec 2026-11-30 boot requests) ──
+// Our boot team asks the office about one car; the office answers on Today.
+// The routes may not be deployed yet: a caller treats any error as "nothing to
+// show" (Today hides the section), never as a broken page.
+
+/** GET /boot-approvals?property_id=&status= → `{requests}` newest first (office: its own property). */
+export const listBootRequests = (propertyId, status) =>
+  get(`/boot-approvals${query({ property_id: propertyId, status })}`);
+
+/** POST /boot-approvals/{id}/decide `{decision: 'approve'|'deny', note?}` → `{request}` (office admin / manager). */
+export const decideBootRequest = (id, body) => post(`/boot-approvals/${seg(id)}/decide`, body);
+
+// The sending side: LotLogic's admins and boot agents (the Enforcement tab).
+
+/** GET /boot-approvals/candidates?property_id=&hours= → `{candidates}`: cars seen without an active parking pass, newest first. */
+export const listBootCandidates = (propertyId, hours) =>
+  get(`/boot-approvals/candidates${query({ property_id: propertyId, hours })}`);
+
+/** POST /boot-approvals `{property_id, plate, session_id?, reason, notes?, photo_keys}` → `201 {request}`. */
+export const createBootRequest = (body) => post('/boot-approvals', body);
+
+/**
+ * POST /boot-approvals/uploads — multipart `file`, `property_id` → `{photo_key}`.
+ * Through XMLHttpRequest, not `apiFetch`, for the upload's progress
+ * (`onProgress(loaded, total)`); the session's Bearer header goes with it, a
+ * 401 signs out exactly as `apiFetch` does, and any other failure throws the
+ * same `errorFromResponse` error (a dropped connection throws with `.network`).
+ */
+export async function uploadBootRequestPhoto(file, propertyId, { onProgress } = {}) {
+  const form = new FormData();
+  form.append('file', file, (file && file.name) || 'photo.jpg');
+  form.append('property_id', propertyId);
+  const token = getSessionToken();
+  const { status, body } = await xhrUpload(`${API}/boot-approvals/uploads`, form, {
+    onProgress, timeoutMs: 120000, headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (status === 401) {
+    try { localStorage.removeItem('lotlogic_session'); } catch { /* storage may be blocked */ }
+    window.dispatchEvent(new CustomEvent('lotlogic:auth-expired'));
+  }
+  if (status < 200 || status >= 300) throw errorFromResponse(status, body);
+  return body;
+}
+
+/** GET /apartment/passes/metrics?property_id=&days= → `{source, registrations, traffic}` (days 1..90). */
+export const getPassMetrics = (propertyId, days) =>
+  get(`/apartment/passes/metrics${query({ property_id: propertyId, days })}`);
+
 // ── /partner/slack/* ─────────────────────────────────────────
 
 /** GET /partner/slack/status → `{connected, team_name, feed_channel_set, revoked}` */
@@ -278,7 +372,8 @@ export const requestsApi = {
   inviteMember, updateMember, removeMember, approveMember, declineMember,
   joinProperty, resendJoinRequest, createApartmentProperty, updateApartmentProperty,
   archiveApartmentProperty, listPartnerProperties, verifyPartnerProperty,
-  rejectPartnerProperty, getLotStatus, getPlateTimeline, getSlackStatus, slackInstallLink, listSlackIdentities, updateSlackIdentity,
+  rejectPartnerProperty, getLotStatus, getPlateTimeline, getPassHistory, getPermits, getPresence, getPropertySummary, getPassMetrics,
+  listPauses, listAllPauses, createPause, endPause, cancelPause, getSlackStatus, slackInstallLink, listSlackIdentities, updateSlackIdentity,
   deleteSlackIdentity, setSlackFeedChannel, getRequestAction, postRequestAction,
   listTeam, inviteTeammate, patchTeammate, removeTeammate, resendTeammate, assignProperties,
 };

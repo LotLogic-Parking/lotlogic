@@ -8,7 +8,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { navTabsFor, isPortalOnly, partnerRequestsReady, KNOWN_TAB_IDS, isKnownTab, homeTabFor } from '../src/lib/features.js';
+import { navTabsFor, isPortalOnly, partnerRequestsReady, KNOWN_TAB_IDS, isKnownTab, homeTabFor, isClassicOffice, CLASSIC_OFFICE_PROPERTY_IDS } from '../src/lib/features.js';
 
 const ids = tabs => tabs.map(t => t.id);
 const labelOf = (tabs, id) => tabs.find(t => t.id === id)?.label;
@@ -159,4 +159,46 @@ test('an owner nav ignores a member role', () => {
 test('homeTabFor: a Truck lands on Requests, everyone else on Lots', () => {
   assert.equal(homeTabFor('driver'), 'requests');
   for (const r of ['admin', 'dispatcher', null, undefined]) assert.equal(homeTabFor(r), 'lots', String(r));
+});
+
+test('isClassicOffice: Stevensons keeps the classic page; everything else gets the office screen (Gabe, 2026-11-11)', () => {
+  const stevensons = 'af974dbe-5836-4a10-9dc8-d5f12e5cb9cc';
+  assert.ok(CLASSIC_OFFICE_PROPERTY_IDS.has(stevensons));
+  assert.equal(isClassicOffice({ id: stevensons, name: 'Stevensons Apartments' }), true);
+  assert.equal(isClassicOffice(stevensons.toUpperCase()), true);
+  assert.equal(isClassicOffice({ id: '09d94552-49d6-49a9-ab54-338975b927af', name: 'Mayfield Memorial Apartments' }), false);
+  assert.equal(isClassicOffice(null), false);
+  assert.equal(isClassicOffice({}), false);
+});
+
+// ── Platform admins: one portfolio table (spec 2026-11-16 Part 2, plan Task 7) ──
+const CAMERA_PROPS = [{ features: { cameras: true } }, { features: { cameras: false } }];
+
+test('a platform admin gets Properties · Money · Admin · Account (App adds Enforcement before Account)', () => {
+  const tabs = navTabsFor('owner', CAMERA_PROPS, { platformAdmin: true });
+  assert.deepEqual(tabs, [
+    { id: 'lots', label: 'Properties' },
+    { id: 'money', label: 'Money' },
+    { id: 'admin', label: 'Admin' },
+    { id: 'account', label: 'Account' },
+  ]);
+  // The same whatever the properties are.
+  assert.deepEqual(ids(navTabsFor('owner', [], { platformAdmin: true })), ['lots', 'money', 'admin', 'account']);
+  assert.deepEqual(ids(navTabsFor('owner', [{ features: { cameras: false } }], { platformAdmin: true })), ['lots', 'money', 'admin', 'account']);
+});
+
+test('money is a known tab; analytics and towactivity stay known (reached from Properties)', () => {
+  for (const id of ['money', 'analytics', 'towactivity', 'earnings', 'invoices']) assert.equal(isKnownTab(id), true, id);
+});
+
+test('a non-admin owner with cameras keeps the four tabs; an office keeps Properties · Account', () => {
+  assert.deepEqual(ids(navTabsFor('owner', CAMERA_PROPS)), ['lots', 'analytics', 'towactivity', 'account']);
+  assert.deepEqual(ids(navTabsFor('owner', CAMERA_PROPS, { platformAdmin: false })), ['lots', 'analytics', 'towactivity', 'account']);
+  assert.deepEqual(ids(navTabsFor('owner', CAMERA_PROPS, { managerOnly: true })), ['lots', 'account']);
+});
+
+test('platformAdmin means nothing to a partner or a Truck', () => {
+  const apt = [{ property_type: 'apartment' }];
+  assert.deepEqual(ids(navTabsFor('partner', apt, { partnerRequestsReady: true, platformAdmin: true })), ['lots', 'requests', 'lookup', 'activity', 'account']);
+  assert.deepEqual(ids(navTabsFor('partner', apt, { memberRole: 'driver', partnerRequestsReady: true, platformAdmin: true })), ['lookup', 'requests', 'account']);
 });

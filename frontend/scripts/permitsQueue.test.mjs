@@ -9,8 +9,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  SEGMENTS,
   queueRows,
   segmentOf,
+  canRequestTow,
+  historyChip,
+  leftServiceMs,
   normalizeUnit,
   normalizePlate,
   matchesSearch,
@@ -137,9 +141,9 @@ test('every row keeps its status and gets a kind and a key; rejected rows are no
     'resident:r1', 'resident:r2', 'resident:r3', 'resident:r4',
     'guest:g1', 'guest:g2', 'guest:g3', 'guest:g4',
   ]);
-  assert.deepEqual(rows.map(segmentOf), [
-    'pending', 'approved', 'denied', null,
-    'pending', 'approved', 'denied', null,
+  assert.deepEqual(rows.map(r => segmentOf(r, NOW)), [
+    'pending', 'approved', 'denied', 'history',
+    'pending', 'approved', 'denied', 'history',
   ]);
   assert.equal(rows[0].plate_text, 'TEST001', 'the server columns ride along untouched');
 });
@@ -149,10 +153,24 @@ test('a payload missing one list is an empty list, not a crash', () => {
   assert.deepEqual(queueRows(null), []);
 });
 
-test('short-term statuses that are not decisions fall out of every segment', () => {
-  for (const status of ['revoked', 'cancelled', 'towed', 'void']) {
-    assert.equal(segmentOf(rowsOf([], [shortTerm('g', { status })])[0]), null, status);
+test('statuses that are not decisions are History, never one of the three review segments', () => {
+  for (const status of ['revoked', 'cancelled', 'towed', 'void', 'voided', 'expired']) {
+    assert.equal(segmentOf(rowsOf([], [shortTerm('g', { status })])[0], NOW), 'history', status);
   }
+  assert.equal(segmentOf(rowsOf([longTerm('r', { status: 'void' })])[0], NOW), 'history');
+  assert.equal(segmentOf(rowsOf([longTerm('r', { status: 'bogus' })])[0], NOW), null, 'an unknown status is still nowhere');
+  assert.deepEqual(SEGMENTS.map(s => s.id), ['pending', 'approved', 'denied', 'history']);
+});
+
+test('a live short-term pass is Approved until its end, then History — by the clock it is given', () => {
+  const [live] = rowsOf([], [shortTerm('g', { status: 'active', reviewed_at: ago(3), valid_until: new Date(NOW + HOUR).toISOString() })]);
+  assert.equal(segmentOf(live, NOW), 'approved');
+  assert.equal(segmentOf(live, NOW + HOUR), 'history', 'at valid_until it has ended');
+  assert.equal(segmentOf(live, NOW + 2 * HOUR), 'history');
+  const [noEnd] = rowsOf([], [shortTerm('g', { status: 'active', valid_until: null })]);
+  assert.equal(segmentOf(noEnd, NOW), 'approved', 'no end on file: still approved');
+  const [longApproved] = rowsOf([longTerm('r', { status: 'approved' })]);
+  assert.equal(segmentOf(longApproved, NOW + 9999 * HOUR), 'approved', 'a long-term pass has no end');
 });
 
 // ── Normalisation and search ─────────────────────────────────
@@ -301,9 +319,9 @@ test('the queue lists, groups and counts only the requests whose car matches the
   assert.deepEqual(listed('red'), [], 'a denied request is not in Needs review');
   assert.deepEqual(keys(decidedRows(rows, 'approved', 'white')), ['resident:d']);
   assert.deepEqual(keys(decidedRows(rows, 'denied', 'honda accord')), ['resident:e']);
-  assert.deepEqual(segmentCounts(rows, 'white'), { pending: 1, approved: 1, denied: 0 });
-  assert.deepEqual(segmentCounts(rows, 'honda'), { pending: 1, approved: 0, denied: 1 });
-  assert.deepEqual(segmentCounts(rows), { pending: 3, approved: 1, denied: 1 });
+  assert.deepEqual(segmentCounts(rows, 'white'), { pending: 1, approved: 1, denied: 0, history: 0 });
+  assert.deepEqual(segmentCounts(rows, 'honda'), { pending: 1, approved: 0, denied: 1, history: 0 });
+  assert.deepEqual(segmentCounts(rows), { pending: 3, approved: 1, denied: 1, history: 0 });
 });
 
 // ── The vehicle cap ──────────────────────────────────────────
@@ -469,8 +487,8 @@ test('approved lists long-term approved and live short-term passes, latest decis
 
 test('segment counts follow the search', () => {
   const rows = groupFixture();
-  assert.deepEqual(segmentCounts(rows), { pending: 4, approved: 2, denied: 0 });
-  assert.deepEqual(segmentCounts(rows, '214'), { pending: 2, approved: 1, denied: 0 });
+  assert.deepEqual(segmentCounts(rows), { pending: 4, approved: 2, denied: 0, history: 0 });
+  assert.deepEqual(segmentCounts(rows, '214'), { pending: 2, approved: 1, denied: 0, history: 0 });
 });
 
 // ── The 72-hour review window ────────────────────────────────
@@ -891,4 +909,217 @@ test('F8: a property without the lease requirement shows "not required", not a m
   assert.deepEqual(missingDocs(none, {}), ['lease']);
   assert.equal(initialDenyReason(none, { requireLease: false }), null);
   assert.equal(initialDenyReason(none, {}), 'document_missing');
+});
+
+// ── History ──────────────────────────────────────────────────
+
+function historyFixture() {
+  return rowsOf(
+    [
+      longTerm('ok', { status: 'approved', reviewed_at: ago(48) }),
+      longTerm('wait', { status: 'pending' }),
+      longTerm('no', { status: 'rejected', reviewed_at: ago(2) }),
+      longTerm('v', { status: 'void', reviewed_at: ago(5) }),
+    ],
+    [
+      shortTerm('live', { status: 'active', reviewed_at: ago(3), valid_until: new Date(NOW + 2 * HOUR).toISOString() }),
+      shortTerm('over', { status: 'active', reviewed_at: ago(30), valid_until: ago(1) }),
+      shortTerm('x', { status: 'expired', reviewed_at: ago(40), valid_until: ago(10) }),
+      shortTerm('c', { status: 'cancelled', reviewed_at: ago(2), valid_until: ago(1) }),
+      shortTerm('t', { status: 'towed', reviewed_at: null, valid_until: ago(20) }),
+      shortTerm('g', { status: 'rejected', reviewed_at: ago(1) }),
+    ],
+  );
+}
+
+test('segment counts include History, and the three review segments keep their counts', () => {
+  const rows = historyFixture();
+  assert.deepEqual(segmentCounts(rows, '', NOW), { pending: 1, approved: 2, denied: 2, history: 5 });
+  // Two hours later the live pass has ended: Approved loses one, History gains it.
+  assert.deepEqual(segmentCounts(rows, '', NOW + 2 * HOUR), { pending: 1, approved: 1, denied: 2, history: 6 });
+  assert.deepEqual(segmentCounts(rows, 'TEST900', NOW), { pending: 0, approved: 1, denied: 1, history: 4 }, 'the search applies');
+});
+
+test('History lists newest-departed first: the end of an expired pass, the review stamp of a voided one', () => {
+  const rows = historyFixture();
+  assert.deepEqual(keys(decidedRows(rows, 'history', '', NOW)), ['guest:over', 'guest:c', 'resident:v', 'guest:x', 'guest:t']);
+  assert.deepEqual(keys(decidedRows(rows, 'history', '', NOW + 2 * HOUR)), ['guest:live', 'guest:over', 'guest:c', 'resident:v', 'guest:x', 'guest:t']);
+  assert.deepEqual(keys(decidedRows(rows, 'approved', '', NOW)), ['guest:live', 'resident:ok'], 'Approved is unchanged');
+  assert.deepEqual(keys(decidedRows(rows, 'denied', '', NOW)), ['guest:g', 'resident:no'], 'a denied request is never History');
+  assert.deepEqual(keys(decidedRows(rows, 'history', '214', NOW)).length, 5, 'the search applies');
+});
+
+test('the moment a pass left service: valid_until for an ended short-term pass, else the review stamp', () => {
+  const rows = historyFixture();
+  const by = Object.fromEntries(rows.map(r => [r.key, r]));
+  assert.equal(leftServiceMs(by['guest:x']), Date.parse(ago(10)));
+  assert.equal(leftServiceMs(by['guest:over']), Date.parse(ago(1)));
+  assert.equal(leftServiceMs(by['resident:v']), Date.parse(ago(5)));
+  assert.equal(leftServiceMs(by['guest:t']), Date.parse(ago(20)), 'no review stamp: the end of the pass');
+  assert.equal(leftServiceMs({ kind: 'guest', status: 'towed', created_at: ago(7) }), Date.parse(ago(7)), 'last resort: when it was filed');
+});
+
+test('the History chip says why and when, in Eastern time', () => {
+  const [expired] = rowsOf([], [shortTerm('x', { status: 'expired', valid_until: '2026-11-06T20:10:00Z' })]);
+  const [ended] = rowsOf([], [shortTerm('e', { status: 'active', valid_until: '2026-11-06T20:10:00Z' })]);
+  const [voided] = rowsOf([longTerm('v', { status: 'void', reviewed_at: '2026-11-05T23:30:00Z' })]);
+  const [towed] = rowsOf([], [shortTerm('t', { status: 'towed', reviewed_at: '2026-11-04T15:00:00Z' })]);
+  const later = Date.parse('2026-11-07T00:00:00Z');
+  assert.deepEqual(historyChip(expired, later), { tone: 'neutral', text: 'Expired Nov 6, 3:10 PM' });
+  assert.deepEqual(historyChip(ended, later), { tone: 'neutral', text: 'Expired Nov 6, 3:10 PM' });
+  assert.deepEqual(historyChip(voided, later), { tone: 'neutral', text: 'Voided Nov 5' });
+  assert.deepEqual(historyChip(towed, later), { tone: 'neutral', text: 'Towed Nov 4' });
+  assert.equal(historyChip(ended, Date.parse('2026-11-06T20:00:00Z')), null, 'still live: no History chip');
+  const [denied] = rowsOf([longTerm('d', { status: 'rejected', reviewed_at: '2026-11-05T23:30:00Z' })]);
+  assert.equal(historyChip(denied, later), null, 'Denied is not History');
+  assert.equal(statusTag(ended, later).text, 'Ended', 'the status tag follows the clock');
+  assert.equal(statusTag(ended, Date.parse('2026-11-06T20:00:00Z')).text, 'Approved');
+});
+
+test('Request tow is offered on a short-term pass that is Approved or History, a long-term one only in History', () => {
+  const rows = historyFixture();
+  const by = Object.fromEntries(rows.map(r => [r.key, r]));
+  assert.equal(canRequestTow(by['guest:live'], NOW), true, 'approved short-term');
+  assert.equal(canRequestTow(by['guest:over'], NOW), true, 'ended short-term');
+  assert.equal(canRequestTow(by['guest:x'], NOW), true, 'expired short-term');
+  assert.equal(canRequestTow(by['resident:v'], NOW), true, 'voided long-term');
+  assert.equal(canRequestTow(by['resident:ok'], NOW), false, 'approved long-term: no');
+  assert.equal(canRequestTow(by['resident:wait'], NOW), false, 'pending: no');
+  assert.equal(canRequestTow(by['resident:no'], NOW), false, 'denied: no');
+  assert.equal(canRequestTow(by['guest:g'], NOW), false, 'denied short-term: no');
+  assert.equal(canRequestTow(rowsOf([], [shortTerm('p')])[0], NOW), false, 'pending short-term: no');
+});
+
+// ── Time left and the Approved order (build plan F2) ─────────
+import {
+  UNIT_HISTORY_EMPTY,
+  historyEntryLine,
+  historyKindLabel,
+  historyStatusTag,
+  historyWhenLine,
+  timeLeftMs,
+  unitHistoryRows,
+} from '../src/lib/permitsQueue.js';
+
+const inHours = (h) => new Date(NOW + h * HOUR).toISOString();
+
+test('timeLeftMs: a live short-term pass only, measured from the clock', () => {
+  const [lt, live, noEnd, ended, waiting] = rowsOf(
+    [longTerm('lt', { status: 'approved' })],
+    [
+      shortTerm('live', { status: 'active', valid_until: inHours(2) }),
+      shortTerm('noend', { status: 'active', valid_until: null }),
+      shortTerm('ended', { status: 'active', valid_until: ago(1) }),
+      shortTerm('wait', { status: 'pending', valid_until: inHours(5) }),
+    ],
+  );
+  assert.equal(timeLeftMs(live, NOW), 2 * HOUR);
+  assert.equal(timeLeftMs(lt, NOW), null, 'a long-term pass has no end');
+  assert.equal(timeLeftMs(noEnd, NOW), null);
+  assert.equal(timeLeftMs(ended, NOW), null, 'past its end it is History, not Approved');
+  assert.equal(timeLeftMs(waiting, NOW), null, 'still waiting: not Approved');
+});
+
+test('approved: short-term passes first, soonest to lapse at the top, then long-term by latest decision', () => {
+  const rows = rowsOf(
+    [
+      longTerm('old', { status: 'approved', reviewed_at: ago(48) }),
+      longTerm('new', { status: 'approved', reviewed_at: ago(1) }),
+    ],
+    [
+      shortTerm('later', { status: 'active', reviewed_at: ago(1), valid_until: inHours(20) }),
+      shortTerm('soon', { status: 'active', reviewed_at: ago(10), valid_until: inHours(1) }),
+      shortTerm('noend', { status: 'active', reviewed_at: ago(2), valid_until: null }),
+      shortTerm('gone', { status: 'active', reviewed_at: ago(2), valid_until: ago(1) }),
+    ],
+  );
+  // A short-term pass with no end has nothing to lapse: it sorts with the long-term rows, by decision.
+  assert.deepEqual(keys(decidedRows(rows, 'approved', '', NOW)), ['guest:soon', 'guest:later', 'resident:new', 'guest:noend', 'resident:old']);
+  assert.deepEqual(keys(decidedRows(rows, 'history', '', NOW)), ['guest:gone']);
+});
+
+test('unit history: newest first, without the request being read', () => {
+  const payload = { entries: [
+    { id: 'a', kind: 'temporary', status: 'expired', plate: 'ABC1234', name: 'Pat Example', unit: '214', created_at: ago(100), valid_until: ago(76) },
+    { id: 'me', kind: 'permanent', status: 'pending', plate: 'XYZ789', unit: '214', created_at: ago(1) },
+    { id: 'b', kind: 'permanent', status: 'rejected', plate: 'XYZ789', unit: '214', created_at: ago(500), reject_reason: 'No lease on file' },
+  ] };
+  assert.deepEqual(unitHistoryRows(payload, { excludeId: 'me' }).map(e => e.id), ['a', 'b']);
+  assert.deepEqual(unitHistoryRows(payload).map(e => e.id), ['me', 'a', 'b']);
+  assert.deepEqual(unitHistoryRows(null), []);
+  assert.deepEqual(unitHistoryRows({ entries: [null] }), []);
+});
+
+test('unit history lines read Long-term / Short-term, the plate and the name when the payload has one', () => {
+  const entry = { id: 'a', kind: 'temporary', status: 'expired', plate: 'ABC1234', name: 'Pat Example', created_at: '2026-10-08T01:14:00Z', valid_until: '2026-10-09T01:14:00Z' };
+  assert.equal(historyEntryLine(entry), 'Short-term pass · ABC1234 · Pat Example');
+  assert.equal(historyEntryLine({ kind: 'permanent', plate: 'XYZ789' }), 'Long-term pass · XYZ789', 'a partner payload has no name');
+  assert.equal(historyKindLabel({ kind: 'resident' }), 'Long-term pass');
+  assert.equal(historyKindLabel({ kind: 'guest' }), 'Short-term pass');
+  assert.equal(historyWhenLine(entry), 'Filed Wed Oct 7, 9:14 PM ET · ended Thu Oct 8, 9:14 PM ET');
+  assert.equal(historyWhenLine({ created_at: '2026-10-08T01:14:00Z' }), 'Filed Wed Oct 7, 9:14 PM ET');
+  assert.equal(historyWhenLine({}), '');
+  assert.deepEqual(historyStatusTag('active'), { tone: 'green', text: 'Approved' });
+  assert.deepEqual(historyStatusTag('rejected'), { tone: 'red', text: 'Denied' });
+  assert.deepEqual(historyStatusTag('expired'), { tone: 'neutral', text: 'Ended' });
+  assert.deepEqual(historyStatusTag('???'), { tone: 'neutral', text: 'Unknown status' });
+  assert.equal(UNIT_HISTORY_EMPTY, 'No earlier parking passes at this unit.');
+});
+
+// ── Pending-only mode (office Today, plan Task 4) ─────────────
+import { queueStateFor, pendingOldestFirst, submittedShort, attentionChip } from '../src/lib/permitsQueue.js';
+
+test('queueStateFor: pending-only ignores and never writes ?status=&q=', () => {
+  assert.deepEqual(queueStateFor({ pendingOnly: true, search: '?status=approved&q=abc' }), { segment: 'pending', q: '', syncUrl: false });
+  assert.deepEqual(queueStateFor({ pendingOnly: false, search: '?status=approved&q=abc' }), { segment: 'approved', q: 'abc', syncUrl: true });
+  // The full queue reads the URL exactly as readQueueQuery does.
+  const r = readQueueQuery('?status=denied&q=214');
+  assert.deepEqual(queueStateFor({ search: '?status=denied&q=214' }), { segment: r.status, q: r.q, syncUrl: true });
+});
+
+test('queueStateFor: an embedded queue opens on its segment and leaves the URL alone', () => {
+  assert.deepEqual(queueStateFor({ segment: 'approved', search: '?status=history&q=abc' }), { segment: 'approved', q: '', syncUrl: false });
+  // An unknown segment is ignored: the URL decides, as before.
+  assert.deepEqual(queueStateFor({ segment: 'nope', search: '?status=history' }).syncUrl, true);
+});
+
+test('pendingOldestFirst: only what waits for a decision, the longest wait first', () => {
+  const rows = queueRows({
+    residents: [
+      { id: 'a', status: 'pending', created_at: '2026-11-16T18:00:00Z' },
+      { id: 'b', status: 'approved', created_at: '2026-11-10T18:00:00Z' },
+      { id: 'c', status: 'pending', created_at: '2026-11-15T23:05:00Z' },
+    ],
+    guests: [{ id: 'd', status: 'pending', created_at: '2026-11-16T12:00:00Z' }],
+  });
+  assert.deepEqual(pendingOldestFirst(rows, Date.parse('2026-11-16T19:30:00Z')).map(r => r.id), ['c', 'd', 'a']);
+  assert.deepEqual(pendingOldestFirst(null), []);
+});
+
+test('submittedShort: today / yesterday with the time, else the day, in Charlotte', () => {
+  const now = Date.parse('2026-11-16T19:30:00Z'); // Mon 2:30 PM ET
+  assert.equal(submittedShort('2026-11-16T14:12:00Z', now), 'today 9:12 AM');
+  assert.equal(submittedShort('2026-11-15T23:05:00Z', now), 'yesterday 6:05 PM');
+  // 11:30 PM on Sunday in Charlotte is Monday in UTC: still yesterday.
+  assert.equal(submittedShort('2026-11-16T04:30:00Z', now), 'yesterday 11:30 PM');
+  assert.equal(submittedShort('2026-11-09T15:00:00Z', now), 'Mon Nov 9');
+  assert.equal(submittedShort('bad', now), '');
+});
+
+test('attentionChip: the review window shows only once it needs attention', () => {
+  const now = Date.parse('2026-11-16T19:30:00Z');
+  const long = (hoursAgo) => queueRows({ residents: [{ id: 'x', status: 'pending', created_at: new Date(now - hoursAgo * 3600000).toISOString() }] })[0];
+  assert.equal(attentionChip(long(2), now), null);                     // 70 h left: nothing to say
+  assert.deepEqual(attentionChip(long(60), now), { tone: 'amber', text: '12h left' });
+  assert.equal(attentionChip(long(80), now).tone, 'red');
+  const guest = queueRows({ guests: [{ id: 'g', status: 'pending', created_at: new Date(now - 3600000).toISOString() }] })[0];
+  assert.equal(attentionChip(guest, now), null);
+});
+
+test('submittedShort: just after midnight, two days ago is not "yesterday"', () => {
+  const now = Date.parse('2026-11-17T05:30:00Z'); // Tue 12:30 AM ET
+  assert.equal(submittedShort('2026-11-16T04:00:00Z', now), 'Sun Nov 15');    // Sun 11 PM ET
+  assert.equal(submittedShort('2026-11-16T06:00:00Z', now), 'yesterday 1:00 AM');
+  // Across the fall-back Sunday (2026-11-01, 25 hours long).
+  assert.equal(submittedShort('2026-11-01T04:30:00Z', Date.parse('2026-11-02T05:30:00Z')), 'yesterday 12:30 AM');
 });

@@ -305,14 +305,14 @@ export const db = {
       if (action === 'boot' || action === 'tow') {
         if (extra._partner) {
           const p = extra._partner;
-          const grossFee = action === 'boot' ? (p.boot_fee || 75) : (p.tow_fee || 250);
+          const grossFee = action === 'boot' ? (p.boot_fee || 250) : (p.tow_fee || 250);
           const share = p.revenue_share != null ? p.revenue_share : 0.30;
           updates.gross_revenue = grossFee;
           updates.our_revenue = Math.round(grossFee * share);
           updates.partner_id = p.id;
         } else if (extra._ownerFees) {
           const f = extra._ownerFees;
-          const grossFee = action === 'boot' ? (f.boot_fee || 75) : (f.tow_fee || 250);
+          const grossFee = action === 'boot' ? (f.boot_fee || 250) : (f.tow_fee || 250);
           updates.gross_revenue = grossFee;
           updates.our_revenue = grossFee; // Owner keeps 100%
         }
@@ -360,7 +360,7 @@ export const db = {
           };
           if (extra._partner) {
             const p = extra._partner;
-            const grossFee = action === 'boot' ? (p.boot_fee || 75) : (p.tow_fee || 250);
+            const grossFee = action === 'boot' ? (p.boot_fee || 250) : (p.tow_fee || 250);
             const share = p.revenue_share != null ? p.revenue_share : 0.30;
             logEntry.partner_id = p.id;
             logEntry.performed_by = 'partner';
@@ -373,7 +373,7 @@ export const db = {
             logEntry.owner_id = extra._ownerId || null;
             logEntry.performed_by = 'owner';
             logEntry.performer_email = extra._performerEmail || null;
-            const grossFee = action === 'boot' ? (extra._ownerFees.boot_fee || 75) : (extra._ownerFees.tow_fee || 250);
+            const grossFee = action === 'boot' ? (extra._ownerFees.boot_fee || 250) : (extra._ownerFees.tow_fee || 250);
             logEntry.gross_fee = grossFee;
             logEntry.our_revenue = grossFee;
             logEntry.partner_payout = 0;
@@ -1176,11 +1176,35 @@ export const db = {
         // embed is ambiguous → 300. Pin the FK we mean (plate_events.session_id).
         .select('id, plate_text, normalized_plate, confidence, image_url, event_type, camera_id, created_at, visitor_pass_id, resident_plate_id, match_status, match_reason, matched_at, session_id, plate_sessions!plate_events_session_id_fkey(state)')
         .eq('property_id', propertyId)
+        // Only frames that read a plate. The pipeline also logs frames Plate
+        // Recognizer rejected (match_status sidecar_rejected, empty plate_text,
+        // 0%) for diagnostics; they are not detections and the office never
+        // wants them in this list (Gabe, 2026-11-11: "no more of these").
+        .neq('match_status', 'sidecar_rejected')
+        .neq('plate_text', '')
         .order('created_at', { ascending: false })
         .limit(limit);
       if (!error && data) return data;
     }
     return [];
+  },
+  /**
+   * One row per car per pass for the Traffic tab's Visits list: the sessions
+   * that began in the last `days`, newest first, each with the entry photo and
+   * the exit photo the pipeline chose for it (plate_sessions.entry/exit_plate_event_id).
+   */
+  async getVisits(propertyId, days = 30, limit = 200) {
+    if (!supabase || !propertyId) return [];
+    const since = new Date(Date.now() - Math.max(1, Number(days) || 30) * 86400000).toISOString();
+    const { data, error } = await supabase
+      .from('plate_sessions')
+      .select('id, plate_text, normalized_plate, entered_at, exited_at, state, entry_camera_id, exit_camera_id, visitor_pass_id, resident_plate_id, entry:plate_events!plate_sessions_entry_plate_event_id_fkey(image_url, confidence, created_at), exit:plate_events!plate_sessions_exit_plate_event_id_fkey(image_url, confidence, created_at)')
+      .eq('property_id', propertyId)
+      .gte('entered_at', since)
+      .order('entered_at', { ascending: false })
+      .limit(limit);
+    if (error || !data) return [];
+    return data;
   },
   async getOpenSessions(propertyId) {
     if (supabase) {

@@ -3,7 +3,8 @@ import { db } from '../lib/db.js';
 import { apiFetch } from '../lib/api.js';
 import { scopePropsToPartner } from '../shared/scope.js';
 import { PlateTimeline } from './lot/PlateTimeline.jsx';
-import { verdictPresentation, resolveAllScopeResult, scopeOptions, scopeCountLine } from '../lib/verdicts.js';
+import { PlateInput } from '../ui/PlateInput.jsx';
+import { verdictPresentation, resolveAllScopeResult, scopeOptions, scopeCountLine, lookupSuggestions } from '../lib/verdicts.js';
 import { isTruck } from '../lib/partnerTeam.js';
 
 const REMEMBERED_KEY = 'lotlogic_lookup_property';
@@ -22,8 +23,8 @@ function fmtTagDate(s) {
 
 // Tone (from verdicts.js) -> the actual fill/ink pair. 'go'/'stop' are fixed
 // safety colors (never theme-swapped — see dashboard.html's :root comment);
-// 'amber' reuses the already-themed --accent token with the one new ink
-// token; 'neutral' is the grouped card, same chrome as any other card.
+// 'amber' is a solid --accent (blue) card with the --verdict-amber-ink (white)
+// ink; 'neutral' is the grouped card, same chrome as any other card.
 const TONE_STYLE = {
   go: { fill: 'var(--verdict-go)', ink: '#0E0F11' },
   stop: { fill: 'var(--verdict-stop)', ink: '#F5F5F0' },
@@ -33,12 +34,12 @@ const TONE_STYLE = {
 
 // ── In-lot plate lookup (folded in from lookup.html) ──────────────
 // Partner-facing field tool: pick an apartment property (or, once the
-// backend route exists, "All N Style properties"), punch a plate, get a
+// backend route exists, "All <company> properties"), punch a plate, get a
 // glanceable verdict card straight off the spec §5.5 table.
-function PlateLookupVerdict({ out, scope, propertyName, history, typedPlate, onPick, onSwitchProperty }) {
+function PlateLookupVerdict({ out, scope, propertyName, companyName, history, typedPlate, onPick, onSwitchProperty }) {
   const detail = { ...(out.detail || {}) };
   if (scope !== 'all' && !detail.property_name && propertyName) detail.property_name = propertyName;
-  const pres = verdictPresentation(out.verdict, detail, scope);
+  const pres = verdictPresentation(out.verdict, detail, scope, companyName);
   const style = TONE_STYLE[pres.tone] || TONE_STYLE.neutral;
 
   const d = out.detail || {};
@@ -54,7 +55,8 @@ function PlateLookupVerdict({ out, scope, propertyName, history, typedPlate, onP
       ? <div style={{ marginTop: 12, fontWeight: 600, fontSize: 14, lineHeight: 1.45 }}>Temp tag EXPIRED — eligible for the expired-tag (48-hr-warning) tow path.</div>
       : <div style={{ marginTop: 12, fontSize: 14, opacity: .85 }}>Temp tag{d.tag_expiration ? ' · expires ' + fmtTagDate(d.tag_expiration) : ''}</div>
   ) : null;
-  const suggestions = out.verdict === 'not_registered' && Array.isArray(out.suggestions) ? out.suggestions : [];
+  // Also under a pause whose answer underneath is not_registered (contract C sends them then too).
+  const suggestions = lookupSuggestions(out);
   // A Truck's check covers only their properties, and says so (spec §2.2).
   const scopeLine = scopeCountLine(out.scope);
 
@@ -80,6 +82,10 @@ function PlateLookupVerdict({ out, scope, propertyName, history, typedPlate, onP
           {pres.glyph && <div style={{ fontSize: 40, lineHeight: 1, marginBottom: 8 }}>{pres.glyph}</div>}
           <div style={{ fontWeight: 800, fontSize: 32, letterSpacing: '-.01em' }}>{pres.signal}</div>
           {pres.reason && <div style={{ fontSize: 14, marginTop: 10, lineHeight: 1.45, opacity: .92 }}>{pres.reason}</div>}
+          {/* A paused property: what the answer will be once enforcement resumes, quietly (spec Part 3). */}
+          {pres.after && <div data-testid="lookup-after-pause" style={{ fontSize: 13, marginTop: 6, lineHeight: 1.45, opacity: .8 }}>{pres.after}</div>}
+          {/* Already in motion before the pause (Gabe 2026-11-17): the normal card stands, and says why (contract C). */}
+          {pres.stands && <div data-testid="lookup-pause-stands" style={{ fontSize: 13, fontWeight: 700, marginTop: 6, lineHeight: 1.45 }}>{pres.stands}</div>}
           {out.verdict === 'on_file_elsewhere' && pres.propertyId && (
             <button onClick={() => onSwitchProperty && onSwitchProperty(pres.propertyId)}
               style={{ marginTop: 10, background: 'none', border: '1px solid currentColor', color: 'inherit', borderRadius: 999, padding: '6px 14px', fontSize: 13, fontWeight: 700, cursor: 'pointer' }}>
@@ -226,7 +232,7 @@ export function PlateLookupPage({ user, plate: deepPlate = null, property: deepP
       if (scope === ALL_SCOPE) {
         const out = await apiFetch(`/partner/lookup?plate=${encodeURIComponent(pl)}`);
         if (req !== lookupReqRef.current) return;
-        const resolved = resolveAllScopeResult(out, rememberedPropertyId);
+        const resolved = resolveAllScopeResult(out, rememberedPropertyId, properties?.find(p => p.id === rememberedPropertyId)?.name);
         const rendered = { verdict: resolved.verdict, detail: { ...resolved.detail, plate: pl }, scope: out?.scope };
         setResult(rendered);
         vibrateIfDoNotTow(rendered, 'all');
@@ -291,15 +297,15 @@ export function PlateLookupPage({ user, plate: deepPlate = null, property: deepP
             <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 6 }}>All-properties check is coming soon — pick a property.</div>
           )}
           <label style={labelStyle} htmlFor="lookup-plate">License plate</label>
-          <input id="lookup-plate" value={plate} onChange={e => setPlate(e.target.value.toUpperCase())} onKeyDown={e => { if (e.key === 'Enter') run(); }}
-            autoCapitalize="characters" autoCorrect="off" spellCheck="false" enterKeyHint="done" autoComplete="off" placeholder="ABC1234"
-            style={{ width: '100%', padding: '16px 14px', background: 'var(--bg-card)', color: 'var(--text-primary)', border: '2px solid var(--border)', borderRadius: 10, fontSize: 32, fontWeight: 700, textAlign: 'center', letterSpacing: '.1em', fontFamily: "'DM Mono', ui-monospace, monospace", outlineColor: 'var(--accent)' }} />
+          <PlateInput id="lookup-plate" value={plate} onChange={(shown) => setPlate(shown)} onEnter={() => run()}
+            enterKeyHint="done" placeholder="ABC1234" centered />
           <button onClick={() => run()} disabled={busy} style={{ width: '100%', marginTop: 18, padding: '15px', background: 'var(--text-primary)', color: 'var(--bg-primary)', border: 'none', borderRadius: 999, fontWeight: 700, fontSize: 16, cursor: busy ? 'not-allowed' : 'pointer', opacity: busy ? 0.5 : 1 }}>
             {busy ? 'Checking…' : 'Check'}
           </button>
           {error && <div style={{ background: 'rgba(217,83,79,.12)', border: '1px solid #D9534F', color: '#D9534F', borderRadius: 8, padding: '10px 12px', fontSize: 13, marginTop: 16, textAlign: 'center' }}>{error}</div>}
           {result && (
             <PlateLookupVerdict out={result} scope={scopeValue === ALL_SCOPE ? 'all' : 'property'} propertyName={selectedPropertyName}
+              companyName={user.company_name}
               history={history} typedPlate={searchedPlate} onPick={(pl) => { setPlate(pl); run(pl); }}
               onSwitchProperty={switchPropertyAndRecheck} />
           )}
@@ -317,7 +323,7 @@ export function PlateLookupPage({ user, plate: deepPlate = null, property: deepP
                 {history.entries.map((e, i) => {
                   const statusColor = e.status === 'active' || e.status === 'approved' ? '#4ade80'
                     : e.status === 'rejected' ? '#ef4444'
-                    : e.status === 'pending' ? '#fbbf24' : 'var(--text-muted)';
+                    : e.status === 'pending' ? 'var(--yellow)' : 'var(--text-muted)';
                   const fmt = (v) => v ? new Date(v).toLocaleString(undefined, { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : null;
                   return (
                     <div key={e.id} style={{ padding: '10px 14px', borderTop: i ? '1px solid var(--border-subtle)' : 'none', display: 'flex', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>

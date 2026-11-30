@@ -13,19 +13,22 @@ import {
   allCaughtUpLine,
   approvedPatch,
   approvedVehicleCount,
+  canRequestTow,
   capChip,
   capOf,
   createDocCache,
   decidedRows,
+  historyChip,
   initialDenyReason,
   isLongTerm,
   nextPendingKey,
   normalizeUnit,
   overLimitKeys,
   patchRows,
+  pendingOldestFirst,
   plateText,
   queueRows,
-  readQueueQuery,
+  queueStateFor,
   registrationLink,
   reviewGroups,
   segmentCounts,
@@ -39,24 +42,47 @@ import {
 import { DocCacheContext, fetchDocBlob, useMediaQuery } from './permits/docs.js';
 import { DocViewerModal } from './permits/DocViewerModal.jsx';
 import { QueueRow } from './permits/QueueRow.jsx';
+import { PendingRow } from './permits/PendingRow.jsx';
 import { RequestDetail } from './permits/RequestDetail.jsx';
 import { DenySheet, ExtendPassSheet, VoidSheet } from './permits/sheets.jsx';
 import { Tag } from './permits/parts.jsx';
 
 // ── The manager's approval queue (Passes tab, task F4) ───────
 //
-// Needs review / Approved / Denied over the whole permits payload, a plate-or-
-// unit search, requests grouped by unit against the property's vehicle cap,
-// each request's documents inline beside the values they prove, one-tap
-// Approve (optimistic; the row comes back if the server says no), Deny through
-// a reason sheet that previews the email, and Void / Extend behind a "More
-// actions" menu with real confirms. The pure rules live in
-// `lib/permitsQueue.js` (scripts/permitsQueue.test.mjs).
+// Needs review / Approved / Denied / History over the whole permits payload, a
+// plate-or-unit search, requests grouped by unit against the property's
+// vehicle cap, each request's documents inline beside the values they prove,
+// one-tap Approve (optimistic; the row comes back if the server says no), Deny
+// through a reason sheet that previews the email, and Void / Extend behind a
+// "More actions" menu with real confirms. History holds what left service
+// (void, expired, cancelled, revoked, towed, and a live short-term pass past
+// its end), newest first, each with a chip saying why and when. The pure
+// rules live in `lib/permitsQueue.js` (scripts/permitsQueue.test.mjs).
+//
+// `onRequestTow(row)`, when the page passes it, adds "Request tow" to a pass
+// that is or was on the lot (approved short-term; anything in History): the
+// page opens the Requests composer pre-filled, and the tap there is the
+// attestation. Without the prop no such control renders.
 //
 // Layout: at 1024 px and up a 360 px list beside a sticky detail pane; below
 // that the detail replaces the list, pushed onto history so the browser or
 // hardware Back closes it. `?status=&q=` keep the segment and search across a
 // refresh.
+//
+// `pendingOnly` (the office's Today screen, spec 2026-11-16 Part 1): one card
+// titled `title`, the requests waiting for a decision oldest first, Approve
+// and Deny on each row (same routes, same Deny sheet), no segments, no search,
+// and the URL left alone. A row's photo opens its detail in place of the card,
+// at every width. `onCounts(counts)` hears `segmentCounts` after every load
+// and every decision, in both modes.
+//
+// `bare` (with `pendingOnly`, Today's "Needs your answer" card since
+// 2026-11-30): the rows without the card around them, which Today draws with
+// its boot requests above. Empty, it renders nothing (Today says "Nothing
+// waiting." once for both lists); loading and errors still show.
+//
+// `initialSegment` ('approved' on Vehicles at a property with no camera): the
+// full queue opened on that segment, with the URL left alone.
 
 const WIDE_QUERY = '(min-width: 1024px)';
 
@@ -82,7 +108,7 @@ function replaceQuery(state) {
   } catch { /* history blocked: the view still works, it just will not survive a refresh */ }
 }
 
-export function ApartmentPermits({ property }) {
+export function ApartmentPermits({ property, onRequestTow, title = 'Visitor passes', pendingOnly = false, bare = false, initialSegment = null, onCounts, onRows, pollMs = 0 }) {
   const propertyId = property?.id;
   const propertyName = property?.name || '';
   const cap = capOf(property);
@@ -90,10 +116,12 @@ export function ApartmentPermits({ property }) {
   const requireLease = property?.require_lease !== false;
   const { addToast } = useToast();
   const now = useNowTick();
-  const isWide = useMediaQuery(WIDE_QUERY);
+  const wideScreen = useMediaQuery(WIDE_QUERY);
+  // The Today card has no side pane: a detail opens in place of the card.
+  const isWide = wideScreen && !pendingOnly;
 
-  const initialQuery = useMemo(() => readQueueQuery(window.location.search), []);
-  const [segment, setSegment] = useState(initialQuery.status);
+  const initialQuery = useMemo(() => queueStateFor({ pendingOnly, search: window.location.search, segment: initialSegment }), []); // eslint-disable-line react-hooks/exhaustive-deps
+  const [segment, setSegment] = useState(initialQuery.segment);
   const [q, setQ] = useState(initialQuery.q);
   const [rows, setRows] = useState([]);
   const [loaded, setLoaded] = useState(false);
@@ -169,8 +197,30 @@ export function ApartmentPermits({ property }) {
   }, [refresh]);
 
   // ?status=&q= follow the view; leaving the queue takes them out again.
-  useEffect(() => { replaceQuery({ status: segment, q }); }, [segment, q]);
-  useEffect(() => () => replaceQuery({}), []);
+  // The Today card never touches them.
+  const syncUrl = initialQuery.syncUrl;
+  useEffect(() => { if (syncUrl) replaceQuery({ status: segment, q }); }, [segment, q, syncUrl]);
+  useEffect(() => () => { if (syncUrl) replaceQuery({}); }, [syncUrl]);
+
+  // The page's tiles hear the counts after every load and every decision.
+  const onCountsRef = useRef(onCounts);
+  onCountsRef.current = onCounts;
+  useEffect(() => {
+    if (loaded) onCountsRef.current?.(segmentCounts(rows, '', Date.now()));
+  }, [rows, loaded]);
+
+  // Optional, for the simplified property page: the rows after every load and
+  // every decision (its "Needs attention" and plate check use the same list),
+  // and a re-read every `pollMs` while the page is visible, in place of the
+  // page's own. Left out (the office, the classic page), nothing changes.
+  const onRowsRef = useRef(onRows);
+  onRowsRef.current = onRows;
+  useEffect(() => { if (loaded) onRowsRef.current?.(rows); }, [rows, loaded]);
+  useEffect(() => {
+    if (!pollMs) return undefined;
+    const id = setInterval(() => { if (typeof document === 'undefined' || document.visibilityState === 'visible') refresh(); }, pollMs);
+    return () => clearInterval(id);
+  }, [pollMs, refresh]);
 
   const say = useCallback((text, type) => {
     addToast(text, type);
@@ -179,9 +229,11 @@ export function ApartmentPermits({ property }) {
 
   // ── Derived lists ──
   const overKeys = useMemo(() => overLimitKeys(rows, cap), [rows, cap]);
-  const counts = useMemo(() => segmentCounts(rows, q), [rows, q]);
+  // History depends on the clock (a live short-term pass past its end), so the
+  // page's tick threads through everything that segments a row.
+  const counts = useMemo(() => segmentCounts(rows, q, now), [rows, q, now]);
   const groups = useMemo(() => (segment === 'pending' ? reviewGroups(rows, { q, cap }) : []), [rows, q, cap, segment]);
-  const decided = useMemo(() => (segment === 'pending' ? [] : decidedRows(rows, segment, q)), [rows, segment, q]);
+  const decided = useMemo(() => (segment === 'pending' ? [] : decidedRows(rows, segment, q, now)), [rows, segment, q, now]);
   const visible = segment === 'pending' ? groups.flatMap(g => g.rows) : decided;
   const selectedRow = selectedKey ? rows.find(r => r.key === selectedKey) || null : null;
   const sheetRow = sheet ? rows.find(r => r.key === sheet.key) || null : null;
@@ -342,12 +394,14 @@ export function ApartmentPermits({ property }) {
   useEffect(() => { if (sheet && !sheetRow) setSheet(null); }, [sheet, sheetRow]);
 
   const moreItemsFor = useCallback((row) => {
-    if (segmentOf(row) !== 'approved') return [];
     const items = [];
-    if (!isLongTerm(row)) items.push({ id: 'extend', label: 'Extend…', onSelect: () => setSheet({ type: 'extend', key: row.key }) });
-    items.push({ id: 'void', label: 'Void pass…', danger: true, onSelect: () => setSheet({ type: 'void', key: row.key }) });
+    if (segmentOf(row, now) === 'approved') {
+      if (!isLongTerm(row)) items.push({ id: 'extend', label: 'Extend…', onSelect: () => setSheet({ type: 'extend', key: row.key }) });
+      items.push({ id: 'void', label: 'Void pass…', danger: true, onSelect: () => setSheet({ type: 'void', key: row.key }) });
+    }
+    if (onRequestTow && canRequestTow(row, now)) items.push({ id: 'tow', label: 'Request tow…', onSelect: () => onRequestTow(row) });
     return items;
-  }, []);
+  }, [now, onRequestTow]);
 
   const copyLink = useCallback(async () => {
     const link = registrationLink(window.location.origin, property?.qr_code_id);
@@ -368,7 +422,9 @@ export function ApartmentPermits({ property }) {
     overLimit: overKeys.has(row.key),
     cap,
     requireLease,
-    ageChip: ageChip(row, now),
+    // The one chip slot: the review window while a request waits, the
+    // "Expired Nov 6, 3:10 PM" / "Voided Nov 5" reason once it is History.
+    ageChip: ageChip(row, now) || historyChip(row, now),
     showThumb,
     showUnit,
     moreItems: moreItemsFor(row),
@@ -402,7 +458,11 @@ export function ApartmentPermits({ property }) {
       </div>
     ) : (
       <div className="pq-empty">
-        <p className="pq-empty-title">{segment === 'approved' ? 'No approved parking passes yet.' : 'No denied requests.'}</p>
+        <p className="pq-empty-title">
+          {segment === 'approved' ? 'No approved parking passes yet.'
+            : segment === 'history' ? 'No parking passes have ended yet.'
+              : 'No denied requests.'}
+        </p>
       </div>
     );
   } else if (segment === 'pending') {
@@ -434,27 +494,118 @@ export function ApartmentPermits({ property }) {
     return (
       <RequestDetail
         row={selectedRow}
+        propertyId={propertyId}
         isPhone={!isWide}
         headingRef={headingRef}
         propertyName={propertyName}
         cap={cap}
         requireLease={requireLease}
         overLimit={overKeys.has(selectedRow.key)}
-        ageChip={ageChip(selectedRow, now)}
+        ageChip={ageChip(selectedRow, now) || historyChip(selectedRow, now)}
         unitChip={unitChip}
         saving={savingKeys.has(selectedRow.key)}
         moreItems={moreItemsFor(selectedRow)}
-        nextKey={segmentOf(selectedRow) === 'pending' ? null : nextPendingKey(rows, { cap, q, after: selectedRow.key })}
+        nextKey={segmentOf(selectedRow, now) === 'pending' ? null : nextPendingKey(rows, { cap, q, after: selectedRow.key })}
+        now={now}
         onBack={closeDetail}
         onApprove={approve}
         onDeny={openDeny}
         onNext={goNext}
         onZoom={setDocView}
+        onRequestTow={onRequestTow && canRequestTow(selectedRow, now) ? onRequestTow : undefined}
       />
     );
   })() : null;
 
   const showPane = isWide && loaded && (visible.length > 0 || !!selectedRow);
+
+  if (pendingOnly) {
+    const waiting = loaded ? pendingOldestFirst(rows, now) : [];
+    let body;
+    if (!loaded && loadErr) {
+      body = (
+        <div className="pq-empty pq-empty--error">
+          <p>Couldn't load the registrations waiting for you.</p>
+          <button type="button" className="pq-btn pq-btn--quiet pq-btn--small" onClick={refresh}>Retry</button>
+        </div>
+      );
+    } else if (!loaded) {
+      body = (
+        <ul className="ot-regs" aria-hidden="true">
+          {[0, 1].map(i => (
+            <li key={i} className="ot-reg">
+              <span className="ot-skel ot-skel--thumb" />
+              <span className="ot-reg-main"><span className="ot-skel ot-skel--name" /><span className="ot-skel ot-skel--car" /></span>
+            </li>
+          ))}
+        </ul>
+      );
+    } else if (waiting.length === 0) {
+      body = bare ? null : <p className="ot-empty">Nothing waiting.</p>;
+    } else {
+      body = (
+        <ul className="ot-regs">
+          {waiting.map(row => (
+            <PendingRow
+              key={row.key}
+              row={row}
+              now={now}
+              overLimit={overKeys.has(row.key)}
+              cap={cap}
+              saving={savingKeys.has(row.key)}
+              onOpen={openRow}
+              onApprove={approve}
+              onDeny={openDeny}
+            />
+          ))}
+        </ul>
+      );
+    }
+    return (
+      <DocCacheContext.Provider value={docCache}>
+        <div className="pq ot-pq" ref={rootRef}>
+          {docView && overlay(<DocViewerModal blob={docView.blob} label={docView.label} filename={docView.filename} onClose={closeDocView} />)}
+          {sheet && sheetRow && sheet.type === 'deny' && overlay(
+            <DenySheet
+              row={sheetRow}
+              propertyName={propertyName}
+              cap={cap}
+              towNote={property?.reject_tow_disclaimer === true}
+              initialReason={sheet.initialReason}
+              onClose={closeSheet}
+              onDone={onDenied}
+              onStale={onStale}
+            />,
+          )}
+          <div className="pq-sr" role="status" aria-live="polite">{announcement}</div>
+          {phoneDetail ? detail : bare ? (
+            <div className="ot-regs-bare" data-testid="today-registrations" aria-label={title} role="group">
+              {loaded && loadErr && (
+                <div className="pq-banner" role="status">
+                  Couldn't refresh the list — what's shown may be out of date.
+                  <button type="button" className="pq-btn pq-btn--quiet pq-btn--small" onClick={refresh}>Retry</button>
+                </div>
+              )}
+              {body}
+            </div>
+          ) : (
+            <section className="ot-card" aria-labelledby="ot-regs-title" data-testid="today-registrations">
+              <div className="ot-card-head">
+                <h2 id="ot-regs-title" className="ot-card-title">{title}</h2>
+              </div>
+              {loaded && loadErr && (
+                <div className="pq-banner" role="status">
+                  Couldn't refresh the list — what's shown may be out of date.
+                  <button type="button" className="pq-btn pq-btn--quiet pq-btn--small" onClick={refresh}>Retry</button>
+                </div>
+              )}
+              {body}
+            </section>
+          )}
+        </div>
+      </DocCacheContext.Provider>
+    );
+  }
 
   return (
     <DocCacheContext.Provider value={docCache}>
@@ -482,7 +633,10 @@ export function ApartmentPermits({ property }) {
         <div className="pq-sr" role="status" aria-live="polite">{announcement}</div>
 
         <div className="pq-head" hidden={phoneDetail}>
-          <h2 className="pq-title">Parking pass requests</h2>
+          {/* Mirrors the chip (Gabe, 2026-11-07: "parking passes should be visitor passes").
+              The office reaches this from its "Registrations" chip and the queue
+              holds long-term passes too, so it is titled to match that chip. */}
+          <h2 className="pq-title">{title}</h2>
           <div className="pq-controls">
             <div className="pq-segments" role="group" aria-label="Show requests">
               {SEGMENTS.map(s => (
@@ -512,7 +666,7 @@ export function ApartmentPermits({ property }) {
                   enterKeyHint="search"
                 />
               </label>
-              <button type="button" className="pq-btn pq-btn--quiet pq-btn--small" onClick={() => setFeedbackOpen(true)}>Feedback</button>
+              <button type="button" className="pq-btn pq-btn--quiet pq-btn--small" onClick={() => setFeedbackOpen(true)}>Report a problem</button>
               <button type="button" className="pq-btn pq-btn--quiet pq-btn--small" onClick={refresh}>
                 {loading && loaded ? 'Refreshing…' : 'Refresh'}
               </button>

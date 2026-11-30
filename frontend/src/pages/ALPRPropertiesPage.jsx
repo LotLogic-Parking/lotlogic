@@ -7,10 +7,12 @@ import { useToast } from '../ui/Toast.jsx';
 import { SkeletonCards } from '../ui/Skeletons.jsx';
 import { RegisterPassModal } from '../ui/RegisterPassModal.jsx';
 import { AddPropertyForm } from '../ui/AddPropertyForm.jsx';
+import { Sheet } from '../ui/Sheet.jsx';
 import { RejectedPropertyNotice } from '../ui/RejectedPropertyNotice.jsx';
 import { RegisteredDrill } from './RegisteredDrill.jsx';
 import { lazyPage } from '../lib/lazyPage.js';
 import { listRequests } from '../lib/requestsApi.js';
+import { towPartnerName } from '../lib/towPartner.js';
 
 // Heavy — lazy-loaded so opening the Lots list doesn't pull in the full
 // property-detail bundle (which itself pulls in TruckParkingLog).
@@ -24,6 +26,14 @@ const ALPRPropertyDetailPage = lazyPage(() => import('./ALPRPropertyDetailPage.j
 export function ALPRPropertiesPage({
   user,
   impersonating = false,
+  // The app's bottom-nav tab ids and the way to open one, for the property
+  // page's phone navigation (ALPRPropertyDetailPage `appTabs` / `onNavigate`).
+  appTabs = [],
+  onNavigate = null,
+  // The app's Requests badge (App.jsx), for the property page's phone bar,
+  // and the way to have App re-count it after a change on the property page.
+  requestsBadge = 0,
+  onBadgeChange = null,
   initialSelectedId = null,
   initialSection = null,
   request = null,
@@ -35,12 +45,17 @@ export function ALPRPropertiesPage({
   // pending property needs the 6-digit code first. Without it the default
   // no-op leaves the composer's "Confirm your email" line with nothing to open.
   onNeedVerify,
+  // The leasing office (App.jsx `officeMode`): no Archive, no Add a property.
+  // `singleProperty`: the office has one property, so its page has no
+  // "Back to Lots" — there is no list worth going back to.
+  office = false,
+  singleProperty = false,
 }) {
   const { addToast } = useToast();
   // Property deletion cascades to plates, cameras and passes. Partners enforce
   // lots, they don't own them — and an admin impersonating a partner arrives
   // here with _role === 'partner' too, so this single check covers both.
-  const canDelete = user?._role === 'owner';
+  const canDelete = user?._role === 'owner' && !office;
   const [properties, setProperties] = useState([]);
   const [loading, setLoading] = useState(true);
   // Door (a) — "Add a property" opens AddPropertyForm as a modal, with no
@@ -56,6 +71,12 @@ export function ALPRPropertiesPage({
   // Lots page can explain an empty list instead of showing "No lots yet".
   const [rejectedProperties, setRejectedProperties] = useState([]);
   const [selectedId, setSelectedId] = useState(initialSelectedId);
+  // App.jsx learns the property list from `/auth/me` after this page has
+  // mounted, so a one-property office's `initialSelectedId` can arrive a
+  // moment late. Open it then too, unless something is already open.
+  useEffect(() => {
+    if (initialSelectedId) setSelectedId(prev => prev || initialSelectedId);
+  }, [initialSelectedId]);
   // KPI counts per property_id — { [propId]: { openJobs, noReg, overstays, registered } }
   const [kpiCounts, setKpiCounts] = useState({});
   // Drill-down state: { propId, drill: 'noreg' | 'registered' }
@@ -199,7 +220,7 @@ export function ALPRPropertiesPage({
 
   if (selectedId) return <ErrorBoundary label="this property"><React.Suspense fallback={<SkeletonCards />}><ALPRPropertyDetailPage
     propertyId={selectedId}
-    onBack={() => setSelectedId(null)}
+    onBack={singleProperty ? null : () => setSelectedId(null)}
     user={user}
     // This list's own `/auth/me` row for the open property — the detail
     // page's `db.getProperty` read is a raw table row with no computed
@@ -214,6 +235,11 @@ export function ALPRPropertiesPage({
     firstrun={selectedId === initialSelectedId ? firstrun : false}
     verify={selectedId === initialSelectedId ? verify : false}
     onNeedVerify={onNeedVerify}
+    appTabs={appTabs}
+    onNavigate={onNavigate}
+    requestsBadge={requestsBadge}
+    onBadgeChange={onBadgeChange}
+    impersonating={impersonating}
   /></React.Suspense></ErrorBoundary>;
 
   if (loading) return <div className="page-enter"><div style={{textAlign:'center',padding:40,color:'var(--text-muted)'}}>Loading properties...</div></div>;
@@ -236,25 +262,19 @@ export function ALPRPropertiesPage({
     <div className="page-enter">
       <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:16}}>
         <div style={{fontSize:16,fontWeight:800,color:'var(--text-primary)'}}>Lots</div>
-        {user?._role !== 'partner' && (
+        {user?._role !== 'partner' && !office && (
           <button onClick={() => setShowAddProperty(true)} style={{background:'rgba(74,222,128,.12)',color:'var(--text-primary)',border:'1px solid rgba(74,222,128,.3)',borderRadius:8,padding:'6px 14px',fontSize:12,fontWeight:700,cursor:'pointer'}}>+ Add a property</button>
         )}
       </div>
 
       {showAddProperty && (
-        <div className="viol-modal-overlay" onClick={() => setShowAddProperty(false)}>
-          <div className="viol-modal" onClick={e => e.stopPropagation()}>
-            <div className="viol-modal-handle"></div>
-            <div className="viol-modal-body">
-              <div className="viol-modal-title">Add a property</div>
-              <AddPropertyForm
-                onCancel={() => setShowAddProperty(false)}
-                onSuccess={handlePropertyAdded}
-                onJoined={handleJoinedPending}
-              />
-            </div>
-          </div>
-        </div>
+        <Sheet layout="form" title="Add a property" onClose={() => setShowAddProperty(false)}>
+          <AddPropertyForm
+            onCancel={() => setShowAddProperty(false)}
+            onSuccess={handlePropertyAdded}
+            onJoined={handleJoinedPending}
+          />
+        </Sheet>
       )}
 
       {properties.length === 0 ? (
@@ -292,7 +312,7 @@ export function ALPRPropertiesPage({
                     </div>
                     <div style={{display:'flex',flexDirection:'column',alignItems:'flex-end',gap:6}}>
                       <span className={`lot-pill-paper ${verified ? 'green' : 'amber'}`}>
-                        <span className="dot"></span>{verified ? 'Confirmed' : 'Waiting for N Style'}
+                        <span className="dot"></span>{verified ? 'Confirmed' : `Waiting for ${towPartnerName(p, user)}`}
                       </span>
                       {canDelete && (
                       <button

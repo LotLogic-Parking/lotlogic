@@ -58,7 +58,6 @@ lotlogic/
 │       ├── tow-confirm/           # Camera-based tow-truck sighting correlator
 │       ├── tow-dispatch-email/    # Partner email w/ action buttons (SendGrid, fallback Resend)
 │       ├── tow-dispatch-sms/      # Partner SMS dispatch
-│       ├── check-violations/      # Soft-expire + batch housekeeping
 │       └── notify-expiring-plates/
 ├── puller/            # Async snapshot capture (Railway worker service)
 ├── monitoring/        # AI monitoring agents (Railway worker service)
@@ -157,7 +156,7 @@ bounding boxes against zone polygons from recent snapshots to find WHY zones fai
 - Snapshot poll interval: 30 seconds default
 
 ## Revenue Model
-- `gross_revenue` = boot_fee ($75 default) or tow_fee ($250 default)
+- `gross_revenue` = boot_fee ($250 default; Gabe, 2026-11-15: "boot fee is 250") or tow_fee ($250 default)
 - `our_revenue` = gross_revenue * revenue_share (30% default)
 - Revenue stored in dollars in DB, displayed as cents in frontend (multiplied by 100)
 
@@ -269,6 +268,7 @@ Resolved vs earlier versions of this note:
 
 ## Development Rules
 - The dashboard is `frontend/src/` (54 modules, esbuild-built) rendered into the `frontend/dashboard.html` shell — not a single file, and not Babel. See "How to change the dashboard" above.
+- **Leasing-office screen** (what a non-admin property manager sees in `/app`): read `docs/office-screen.md` before changing it. It records who gets the office screen (`officeMode` / `managerOnly`, Stevenson's stays classic) and why each part was changed.
 - QR registration flow is three entry points — `frontend/visit.html` (temporary), `frontend/resident.html` (permanent), `frontend/apt.html` (apartment) — each a thin `<script type="module" src="/{visit,resident,apt}.js">` over shared `src/shared/register.js` + `src/shared/policy.js` + `styles/register.css`, not standalone single-file pages.
 - Zone coordinates in the DB and new code are **0-1 normalized**. Legacy 0-100 values are converted on read by `_convert_camera_zones()` in `routers/snapshots.py` — do NOT write new 0-100 coords.
 - All timestamps are UTC (TIMESTAMPTZ)
@@ -365,3 +365,10 @@ The charter's hard lines override anything in this file. Durable facts, findings
 and open questions live in the brain (Supabase schema `brain`, the `/brain/*`
 API, the HQ tab) — not in this document and not in chat.
 <!-- END brain-include -->
+
+## Boot system rules (2026-11-16)
+- boot-portal, boot-pay and boot-report live in supabase/functions/ and deploy from CI on merge to main. Never deploy them by hand.
+- LotLogic owns its boots through the enforcement_partners row "LotLogic". Boot agents are partner_members of that company.
+- Fees are integer cents. Never hardcode a fee; read boot_fee_cents from the boot's partner.
+- The boot payments log starts 2026-11-15 (PAYMENTS_LOG_START); earlier payments were tests.
+- Tow-company and leasing-office screens never show fees or revenue.

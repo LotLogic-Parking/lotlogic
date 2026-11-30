@@ -441,12 +441,14 @@ async function shrinkPhoto(file) {
 /**
  * POST a FormData with XMLHttpRequest, reporting upload progress. Resolves
  * `{status, body}` for any HTTP answer; rejects with `network` or `timeout`.
+ * `headers`: extra request headers (the dashboard's Bearer session).
  */
-export function xhrUpload(url, form, { onProgress, timeoutMs = 0 } = {}) {
+export function xhrUpload(url, form, { onProgress, timeoutMs = 0, headers = {} } = {}) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', url);
     xhr.setRequestHeader('Accept', 'application/json');
+    for (const [k, v] of Object.entries(headers || {})) xhr.setRequestHeader(k, v);
     xhr.timeout = timeoutMs;
     if (onProgress && xhr.upload) {
       xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded, e.total); };

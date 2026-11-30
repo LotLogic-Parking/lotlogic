@@ -45,21 +45,58 @@ export function isLongTerm(row) {
 
 // Status → segment. A long-term pass is `approved`, a short-term one `active`;
 // both read "Approved". Void, expired, cancelled, revoked and towed rows are
-// not decisions waiting on anyone, so they sit in no segment.
+// not decisions waiting on anyone: they are History, with a short-term pass
+// that is still `active` on the server but past its `valid_until`.
 const SEGMENT_BY_STATUS = {
   resident: { pending: 'pending', approved: 'approved', rejected: 'denied' },
   guest: { pending: 'pending', active: 'approved', rejected: 'denied' },
 };
 
+// The statuses that left service. `resident_plates` can be `void`;
+// `visitor_passes` can be `void`, `expired`, `revoked`, `cancelled` or
+// `towed` (their CHECK constraints). `voided` is not written anywhere today
+// and is accepted in case a unified table ever spells it that way.
+const HISTORY_STATUSES = new Set(['void', 'voided', 'expired', 'cancelled', 'revoked', 'towed']);
+
 export const SEGMENTS = Object.freeze([
   { id: 'pending', label: 'Needs review' },
   { id: 'approved', label: 'Approved' },
   { id: 'denied', label: 'Denied' },
+  { id: 'history', label: 'History' },
 ]);
 const SEGMENT_IDS = SEGMENTS.map(s => s.id);
 
-export function segmentOf(row) {
+function validUntilMs(row) {
+  const t = Date.parse(row?.valid_until ?? '');
+  return Number.isFinite(t) ? t : null;
+}
+
+/** A short-term pass the server still calls `active` whose end has passed. */
+function endedOnClock(row, nowMs) {
+  if (isLongTerm(row) || row?.status !== 'active') return false;
+  const until = validUntilMs(row);
+  return until !== null && until <= nowMs;
+}
+
+/**
+ * `pending` | `approved` | `denied` | `history` | null. History depends on
+ * the clock for a live short-term pass, so callers that already tick pass
+ * their `now`; the default keeps one-off calls honest.
+ */
+export function segmentOf(row, nowMs = Date.now()) {
+  if (HISTORY_STATUSES.has(row?.status) || endedOnClock(row, nowMs)) return 'history';
   return SEGMENT_BY_STATUS[row?.kind]?.[row?.status] || null;
+}
+
+/**
+ * "Request tow" is offered on a pass that is on the lot or was: a short-term
+ * pass that is Approved or in History, a long-term pass in History. Never on
+ * a request still waiting, and never on a denied one.
+ */
+export function canRequestTow(row, nowMs = Date.now()) {
+  const segment = segmentOf(row, nowMs);
+  if (segment === 'history') return true;
+  return segment === 'approved' && !isLongTerm(row);
 }
 
 // ── Normalisation, labels and search ──────────────────────────
@@ -242,23 +279,72 @@ function decidedMs(row) {
   return -Infinity;
 }
 
-/** Approved or Denied: one flat list, the latest decision first. */
-export function decidedRows(rows, segment, q = '') {
-  return (rows || [])
-    .filter(r => segmentOf(r) === segment && matchesSearch(r, q))
-    .sort((a, b) => {
+/**
+ * The moment a History row left service — the list carries no `expired_at`,
+ * `cancelled_at` or `updated_at`, so it is the best of what it does carry:
+ *   * a short-term pass that expired, or is `active` past its end:
+ *     `valid_until`, the minute it ended;
+ *   * void (which stamps `reviewed_at` on the server), revoked, cancelled,
+ *     towed: `reviewed_at`, else `valid_until`, else `created_at`.
+ */
+export function leftServiceMs(row) {
+  const until = validUntilMs(row);
+  if (!isLongTerm(row) && (row?.status === 'expired' || row?.status === 'active') && until !== null) return until;
+  for (const value of [row?.reviewed_at, row?.valid_until, row?.created_at]) {
+    const t = Date.parse(value ?? '');
+    if (Number.isFinite(t)) return t;
+  }
+  return -Infinity;
+}
+
+/**
+ * Milliseconds until a live short-term pass lapses, measured from `nowMs`;
+ * null for a long-term pass, a pass without an end, or one not Approved.
+ * Negative once the end has passed (the row is then History anyway).
+ */
+export function timeLeftMs(row, nowMs = Date.now()) {
+  if (isLongTerm(row) || segmentOf(row, nowMs) !== 'approved') return null;
+  const until = validUntilMs(row);
+  return until === null ? null : until - nowMs;
+}
+
+const byKey = (a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+
+/**
+ * Approved, Denied or History: one flat list. Approved puts the short-term
+ * passes first, the one that lapses soonest at the top (that is the one the
+ * office is about to get a call about), then the long-term passes by latest
+ * decision. Denied is newest decision first; History newest departure first.
+ */
+export function decidedRows(rows, segment, q = '', nowMs = Date.now()) {
+  const list = (rows || []).filter(r => segmentOf(r, nowMs) === segment && matchesSearch(r, q));
+  if (segment === 'approved') {
+    return list.sort((a, b) => {
+      const la = timeLeftMs(a, nowMs);
+      const lb = timeLeftMs(b, nowMs);
+      if (la !== null && lb !== null && la !== lb) return la - lb;
+      if (la !== null && lb === null) return -1;
+      if (la === null && lb !== null) return 1;
       const ta = decidedMs(a);
       const tb = decidedMs(b);
       if (ta !== tb) return ta > tb ? -1 : 1;
-      return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+      return byKey(a, b);
     });
+  }
+  const stamp = segment === 'history' ? leftServiceMs : decidedMs;
+  return list.sort((a, b) => {
+    const ta = stamp(a);
+    const tb = stamp(b);
+    if (ta !== tb) return ta > tb ? -1 : 1;
+    return byKey(a, b);
+  });
 }
 
 /** Rows per segment after the search — what the segmented control shows. */
-export function segmentCounts(rows, q = '') {
-  const counts = { pending: 0, approved: 0, denied: 0 };
+export function segmentCounts(rows, q = '', nowMs = Date.now()) {
+  const counts = { pending: 0, approved: 0, denied: 0, history: 0 };
   for (const row of rows || []) {
-    const segment = segmentOf(row);
+    const segment = segmentOf(row, nowMs);
     if (segment && matchesSearch(row, q)) counts[segment] += 1;
   }
   return counts;
@@ -307,7 +393,7 @@ export function waitingChip(createdAt, nowMs) {
 }
 
 export function ageChip(row, nowMs) {
-  if (segmentOf(row) !== 'pending') return null;
+  if (segmentOf(row, nowMs) !== 'pending') return null;
   return isLongTerm(row) ? protectionChip(row.created_at, nowMs) : waitingChip(row.created_at, nowMs);
 }
 
@@ -491,6 +577,22 @@ export function readQueueQuery(search) {
   };
 }
 
+/**
+ * The queue's starting segment and search, and whether it keeps them in the
+ * URL. The full queue reads `?status=&q=`; the office's Today card
+ * (`pendingOnly`) is always "Needs review", unsearched, and leaves the URL
+ * alone (it shares the page with other sections); `segment` opens an embedded
+ * queue on that segment, also leaving the URL alone.
+ */
+export function queueStateFor({ pendingOnly = false, search = '', segment = null } = {}) {
+  if (pendingOnly) return { segment: 'pending', q: '', syncUrl: false };
+  // Embedded on another screen (Vehicles at a property with no camera): its
+  // own segment, and the URL left alone, like the Today card.
+  if (segment && SEGMENT_IDS.includes(segment)) return { segment, q: '', syncUrl: false };
+  const { status, q } = readQueueQuery(search);
+  return { segment: status, q, syncUrl: true };
+}
+
 /** The new `location.search`: every other parameter kept, defaults left out. */
 export function writeQueueQuery(search, { status = 'pending', q = '' } = {}) {
   const params = new URLSearchParams(String(search ?? '').replace(/^\?/, ''));
@@ -605,7 +707,12 @@ export function decisionLine(row) {
     case 'approved':
     case 'active': return stamp(row.reviewed_at, 'Approved');
     case 'rejected': return stamp(row.reviewed_at, 'Denied');
-    case 'void': return stamp(row.reviewed_at, 'Voided');
+    case 'void':
+    case 'voided': return stamp(row.reviewed_at, 'Voided');
+    case 'expired': return stamp(row.valid_until, 'Expired');
+    case 'cancelled': return stamp(row.reviewed_at || row.valid_until, 'Cancelled');
+    case 'revoked': return stamp(row.reviewed_at || row.valid_until, 'Revoked');
+    case 'towed': return stamp(row.reviewed_at || row.valid_until, 'Towed');
     default: return stamp(row?.created_at, 'Submitted');
   }
 }
@@ -622,9 +729,38 @@ const STATUS_TAGS = {
   towed: { tone: 'neutral', text: 'Towed' },
 };
 
-/** A status tag is never colour alone. */
-export function statusTag(row) {
+/** A status tag is never colour alone. A live short-term pass past its end reads "Ended", not "Approved". */
+export function statusTag(row, nowMs = Date.now()) {
+  if (endedOnClock(row, nowMs)) return STATUS_TAGS.expired;
   return STATUS_TAGS[row?.status] || { tone: 'neutral', text: 'Unknown status' };
+}
+
+// How a History row says why and when it left service.
+const HISTORY_WORDS = {
+  active: 'Expired',
+  expired: 'Expired',
+  void: 'Voided',
+  voided: 'Voided',
+  cancelled: 'Cancelled',
+  revoked: 'Revoked',
+  towed: 'Towed',
+};
+
+const ET_DAY = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', month: 'short', day: 'numeric' });
+const ET_DAY_CLOCK = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+
+/**
+ * The History chip: "Expired Nov 6, 3:10 PM" (the minute a short-term pass
+ * ended matters) or "Voided Nov 5" (the day is what a manager looks up), in
+ * Eastern time. Null outside History, so it slots in where the age chip does.
+ */
+export function historyChip(row, nowMs = Date.now()) {
+  if (segmentOf(row, nowMs) !== 'history') return null;
+  const word = HISTORY_WORDS[row?.status] || 'Ended';
+  const at = leftServiceMs(row);
+  if (!Number.isFinite(at)) return { tone: 'neutral', text: word };
+  const stamp = word === 'Expired' ? ET_DAY_CLOCK.format(new Date(at)) : ET_DAY.format(new Date(at));
+  return { tone: 'neutral', text: `${word} ${stamp}` };
 }
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -644,4 +780,103 @@ export function tagDateLabel(date) {
 /** "Long-term pass" / "Short-term pass" — the only pass names the queue uses. */
 export function passTypeLabel(row) {
   return isLongTerm(row) ? 'Long-term pass' : 'Short-term pass';
+}
+
+// ── History at this unit (build plan B1 `?unit=`, F2) ────────
+//
+// `GET /apartment/passes/history?unit=` answers every pass the unit ever had,
+// long- and short-term, newest first. The detail shows it under the request
+// so a manager sees the household's pattern before deciding.
+
+const HISTORY_STATUS_TAGS = {
+  pending: { tone: 'amber', text: 'Needs review' },
+  approved: { tone: 'green', text: 'Approved' },
+  active: { tone: 'green', text: 'Approved' },
+  rejected: { tone: 'red', text: 'Denied' },
+  void: { tone: 'neutral', text: 'Voided' },
+  voided: { tone: 'neutral', text: 'Voided' },
+  expired: { tone: 'neutral', text: 'Ended' },
+  cancelled: { tone: 'neutral', text: 'Cancelled' },
+  revoked: { tone: 'neutral', text: 'Revoked' },
+  towed: { tone: 'neutral', text: 'Towed' },
+};
+
+export function historyStatusTag(status) {
+  return HISTORY_STATUS_TAGS[status] || { tone: 'neutral', text: 'Unknown status' };
+}
+
+/** A history entry's kind is the server's `permanent` / `temporary` token; the office reads Long-term / Short-term. */
+export function historyKindLabel(entry) {
+  return entry?.kind === 'permanent' || entry?.kind === 'resident' || entry?.kind === 'long_term' ? 'Long-term pass' : 'Short-term pass';
+}
+
+/**
+ * The entries of a history payload, newest first, without the pass being
+ * looked at (its own row is above). Entries keep the server's fields: `id`,
+ * `kind`, `status`, `plate`, `name`, `unit`, `created_at`, `valid_until`,
+ * `reject_reason`; `name` and `unit` are absent for a partner.
+ */
+export function unitHistoryRows(payload, { excludeId = null } = {}) {
+  const entries = Array.isArray(payload?.entries) ? payload.entries : [];
+  return entries
+    .filter(e => e && (excludeId === null || String(e.id) !== String(excludeId)))
+    .sort((a, b) => {
+      const ta = Date.parse(a?.created_at ?? '') || 0;
+      const tb = Date.parse(b?.created_at ?? '') || 0;
+      return tb - ta;
+    });
+}
+
+/** "Short-term pass · ABC1234 · Pat Example" — one line per earlier pass. */
+export function historyEntryLine(entry) {
+  const plate = String(entry?.plate ?? entry?.plate_text ?? '').trim();
+  const name = String(entry?.name ?? '').trim();
+  return [historyKindLabel(entry), plate || null, name || null].filter(Boolean).join(' · ');
+}
+
+/** "Filed Wed Oct 8, 9:14 PM ET · ended Thu Oct 9, 9:14 PM ET". */
+export function historyWhenLine(entry) {
+  const filed = fmtET(entry?.created_at);
+  const until = fmtET(entry?.valid_until);
+  if (!filed && !until) return '';
+  return `${filed ? `Filed ${filed}` : ''}${filed && until ? ' · ' : ''}${until ? `ended ${until}` : ''}`;
+}
+
+export const UNIT_HISTORY_EMPTY = 'No earlier parking passes at this unit.';
+
+// ── The office's Today card (pending only) ────────────────────
+
+/** Requests waiting for a decision, the one that has waited longest first. */
+export function pendingOldestFirst(rows, nowMs = Date.now()) {
+  return (rows || [])
+    .filter(r => segmentOf(r, nowMs) === 'pending')
+    .sort((a, b) => String(a.created_at ?? '').localeCompare(String(b.created_at ?? '')));
+}
+
+const ET_KEY = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' });
+const ET_TIME = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: 'numeric', minute: '2-digit' });
+const ET_WEEKDAY_DAY = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', weekday: 'short', month: 'short', day: 'numeric' });
+
+/** When a request came in, short: "today 9:12 AM", "yesterday 6:05 PM", else "Mon Nov 9" (Charlotte time). */
+export function submittedShort(createdAt, nowMs = Date.now()) {
+  const t = Date.parse(createdAt ?? '');
+  if (!Number.isFinite(t)) return '';
+  const day = ET_KEY.format(new Date(t));
+  if (day === ET_KEY.format(new Date(nowMs))) return `today ${ET_TIME.format(new Date(t))}`;
+  // The calendar day before today, by date arithmetic on the key (a day is
+  // not always 24 hours in Charlotte).
+  const [y, m, d] = ET_KEY.format(new Date(nowMs)).split('-').map(Number);
+  const yesterday = new Date(Date.UTC(y, m - 1, d - 1)).toISOString().slice(0, 10);
+  if (day === yesterday) return `yesterday ${ET_TIME.format(new Date(t))}`;
+  return ET_WEEKDAY_DAY.format(new Date(t)).replace(',', '');
+}
+
+/**
+ * The review-window chip, only when it needs the office: the last 24 hours of
+ * a long-term request's protection, or past it. A fresh request says nothing
+ * beyond when it came in.
+ */
+export function attentionChip(row, nowMs = Date.now()) {
+  const chip = ageChip(row, nowMs);
+  return chip && isLongTerm(row) && chip.tone !== 'green' ? chip : null;
 }

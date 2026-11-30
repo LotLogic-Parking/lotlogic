@@ -1,6 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { normalizePlate } from "../pr-ingest/normalize.ts";
 import { hammingDistance } from "./image-hash.ts";
+import { startOfDayET } from "../_shared/go_live.ts";
 
 // dHash Hamming-distance threshold for "same scene" matching. ≤ 8 of 64
 // bits = essentially identical scene with minor motion (slow-moving truck,
@@ -59,6 +60,11 @@ export type CooldownHit = {
  * "Parked" = a session that wasn't a transient drive-through. The check
  * uses exited_at - entered_at > 2 minutes as the floor; shorter dwells are
  * treated as drive-throughs and don't trigger cooldown.
+ *
+ * Go-live: a property with a go_live_date has no cooldown before 00:00
+ * Eastern that day, and only a visit that began at or after then counts. A
+ * cooldown hit becomes a tow email, and nothing from before go-live may
+ * (_shared/go_live.ts). An unreadable date means no cooldown at all.
  */
 export async function findCooldownPriorSession(
   db: SupabaseClient,
@@ -68,14 +74,27 @@ export async function findCooldownPriorSession(
 ): Promise<CooldownHit | null> {
   const { data: propRows, error: propErr } = await db
     .from("properties")
-    .select("cooldown_hours")
+    .select("cooldown_hours, go_live_date")
     .eq("id", propertyId)
     .limit(1);
   if (propErr) throw propErr;
   const cooldownHours = propRows?.[0]?.cooldown_hours ?? null;
   if (cooldownHours === null || cooldownHours <= 0) return null;
 
-  const cutoff = new Date(now.getTime() - cooldownHours * 3600 * 1000).toISOString();
+  let cutoffMs = now.getTime() - cooldownHours * 3600 * 1000;
+  // Go-live: only visits that began at or after 00:00 Eastern on go-live day
+  // count (so they also ended after it). A visit that began before, even one
+  // a pause or a late exit read carried past midnight, never does.
+  let goLiveMs: number | null = null;
+  const goLiveDate = propRows?.[0]?.go_live_date ?? null;
+  if (goLiveDate !== null && goLiveDate !== "") {
+    const goLiveStart = startOfDayET(goLiveDate);
+    if (!goLiveStart) return null;
+    goLiveMs = new Date(goLiveStart).getTime();
+    if (now.getTime() < goLiveMs) return null;
+    cutoffMs = Math.max(cutoffMs, goLiveMs);
+  }
+  const cutoff = new Date(cutoffMs).toISOString();
   // Cooldown only applies to vehicles that were REGISTERED on their prior
   // visit (had an active pass or resident match). Unregistered grace
   // sessions get thrown away at 15 min with no violation — they aren't
@@ -84,13 +103,16 @@ export async function findCooldownPriorSession(
   // front plate and exited showing back plate (or vice versa), and the same
   // vehicle should be on cooldown regardless of which plate the camera reads
   // on re-entry.
-  const { data, error } = await db
+  let q = db
     .from("plate_sessions")
     .select("id,entered_at,exited_at,normalized_plate,normalized_back_plate,visitor_pass_id,resident_plate_id")
     .eq("property_id", propertyId)
     .or(`normalized_plate.eq.${normalizedPlate},normalized_back_plate.eq.${normalizedPlate}`)
     .not("exited_at", "is", null)
-    .gt("exited_at", cutoff)
+    .gt("exited_at", cutoff);
+  // In SQL too, so visits begun before go-live cannot fill the 10-row limit.
+  if (goLiveMs !== null) q = q.gte("entered_at", new Date(goLiveMs).toISOString());
+  const { data, error } = await q
     .order("exited_at", { ascending: false })
     .limit(10);
   if (error) throw error;
@@ -109,6 +131,7 @@ export async function findCooldownPriorSession(
   for (const r of (data ?? []) as Row[]) {
     if (!r.exited_at) continue;
     if (!(r.visitor_pass_id || r.resident_plate_id)) continue;
+    if (goLiveMs !== null && !(new Date(r.entered_at).getTime() >= goLiveMs)) continue; // began before go-live (or unreadable)
     const dwellMs = new Date(r.exited_at).getTime() - new Date(r.entered_at).getTime();
     if (dwellMs < 2 * 60 * 1000) continue; // drive-through, skip
     return {
@@ -148,6 +171,7 @@ export async function findCooldownPriorSession(
 // here at startup — auto-mined pairs are ADDITIVE, never replace the
 // base.
 import autoFuzzyConfig from "./auto-fuzzy-config.json" with { type: "json" };
+import { sameVehicle } from "./plate_identity.ts";
 
 const OCR_CONFUSIONS_BASE: Array<[string, string]> = [
   // Letter ↔ digit (most common in production)
@@ -371,6 +395,7 @@ export async function findSimilarOpenSession(
   usdotNumber: string | null = null,
   mcNumber: string | null = null,
   imageDhash: string | null = null,
+  candidates: string[] | null = null,
 ): Promise<OpenSessionRow | null> {
   const exact = await findOpenSession(db, propertyId, normalizedPlate);
   if (exact) return exact;
@@ -429,38 +454,33 @@ export async function findSimilarOpenSession(
     .limit(200);
   if (evErr) throw evErr;
 
-  // Bucket events by session_id: distinct plates + count hi-conf detections.
-  type Bucket = { plates: Set<string>; hiConfCount: number };
-  const perSession = new Map<string, Bucket>();
+  // Every read inside the window is a burst-time read of the same gate pass,
+  // so the plate_identity "burst" rule applies (plate_identity.ts): the
+  // session whose reads sit closest to this read wins. The old per-session
+  // "anchored" mode (three reads at 0.9+ restrict matching to same-length
+  // plates) is gone: it is what split TAK983 from AK983.
+  const bestCost = new Map<string, number>();
   for (const ev of recentEvents ?? []) {
-    if (!ev.session_id) continue;
-    let b = perSession.get(ev.session_id);
-    if (!b) { b = { plates: new Set(), hiConfCount: 0 }; perSession.set(ev.session_id, b); }
-    if (ev.normalized_plate) b.plates.add(ev.normalized_plate);
-    if (typeof ev.confidence === "number" && ev.confidence >= 0.9) b.hiConfCount++;
+    if (!ev.session_id || !ev.normalized_plate) continue;
+    const v = sameVehicle(ev.normalized_plate as string, normalizedPlate, { kind: "burst", candidates });
+    if (!v.same) continue;
+    const cur = bestCost.get(ev.session_id);
+    if (cur === undefined || v.cost < cur) bestCost.set(ev.session_id, v.cost);
   }
-
-  const candidateIds = new Set<string>();
-  for (const [sessionId, bucket] of perSession) {
-    const anchored = bucket.hiConfCount >= 3;
-    for (const plate of bucket.plates) {
-      if (plateSimilar(plate, normalizedPlate, anchored)) {
-        candidateIds.add(sessionId);
-        break;
-      }
-    }
-  }
-  if (candidateIds.size === 0) return null;
+  if (bestCost.size === 0) return null;
 
   const { data: openRows, error: sErr } = await db
     .from("plate_sessions")
     .select("id,property_id,normalized_plate,plate_text,state,entered_at,last_detected_at,visitor_pass_id,resident_plate_id,violation_id")
-    .in("id", Array.from(candidateIds))
+    .in("id", Array.from(bestCost.keys()))
     .is("exited_at", null)
     .order("entered_at", { ascending: false })
-    .limit(1);
+    .limit(20);
   if (sErr) throw sErr;
-  return ((openRows ?? [])[0] as OpenSessionRow) ?? null;
+  const rows = (openRows ?? []) as OpenSessionRow[];
+  if (rows.length === 0) return null;
+  rows.sort((x, y) => (bestCost.get(x.id) ?? 9) - (bestCost.get(y.id) ?? 9));
+  return rows[0];
 }
 
 // Extract a pure DOT or MC number from a synthesized plate like "DOT-1234567"
@@ -547,7 +567,7 @@ export async function findRecentPrCallForCamera(
     // pairs). PR's read is high-confidence and we want to absorb sidecar
     // misreads aggressively here — false-merge risk is bounded by the
     // 3-min window (resets after).
-    if (plateSimilar(ev.normalized_plate as string, candidateNormalizedPlate, true)) {
+    if (sameVehicle(ev.normalized_plate as string, candidateNormalizedPlate, { kind: "burst" }).same) {
       return {
         session_id: (ev.session_id as string | null) ?? null,
         plate_text: ev.plate_text as string,
@@ -572,6 +592,7 @@ export async function findActiveResident(
   db: SupabaseClient,
   propertyId: string,
   normalizedPlate: string,
+  candidates: string[] | null = null,
 ): Promise<ResidentRow | null> {
   const fmcsa = extractFmcsaNumber(normalizedPlate);
 
@@ -609,6 +630,7 @@ export async function findActiveResident(
     (data ?? []) as Row[],
     normalizedPlate,
     (r) => ({ id: r.id }),
+    candidates,
   );
 }
 
@@ -624,6 +646,7 @@ export async function findActiveVisitorPass(
   propertyId: string,
   normalizedPlate: string,
   now: Date,
+  candidates: string[] | null = null,
 ): Promise<PassRow | null> {
   const fmcsa = extractFmcsaNumber(normalizedPlate);
 
@@ -672,6 +695,7 @@ export async function findActiveVisitorPass(
     valid,
     normalizedPlate,
     (r) => ({ id: r.id, valid_until: r.valid_until }),
+    candidates,
   );
 }
 
@@ -693,6 +717,7 @@ function matchPairedRow<
   rows: R[],
   normalizedPlate: string,
   pickBase: (r: R) => B,
+  candidates: string[] | null = null,
 ): (B & { paired_plate: string | null; normalized_paired_plate: string | null }) | null {
   type Cand = { front: string | null; back: string | null };
   const cand = (r: R): Cand => ({
@@ -724,7 +749,7 @@ function matchPairedRow<
 
   return (
     test((a, b) => a === b) ??
-    test((a, b) => plateSimilar(a, b, true)) ??
+    test((a, b) => sameVehicle(a, b, { kind: "registered", candidates }).same) ??
     test((a, b) => plateMatchesPartial(b, a))
   );
 }
@@ -767,9 +792,13 @@ export async function insertSession(
     vehicle_type: input.vehicleType,
     vehicle_make:             input.vehicleMake            ?? null,
     vehicle_model:            input.vehicleModel           ?? null,
-    vehicle_make_confidence:  input.vehicleMakeConfidence  ?? null,
     vehicle_color:            input.vehicleColor           ?? null,
-    vehicle_color_confidence: input.vehicleColorConfidence ?? null,
+    // vehicle_make_confidence / vehicle_color_confidence are NOT columns in
+    // production (migration 027_vehicle_mmc_columns sits in _archive and was
+    // never applied). Writing them made every insert 400 since 2026-06-04:
+    // no visit opened anywhere after 2026-05-12, and the caller's rollback
+    // deleted the entry read, so a 100% plate read left no trace (Mayfield,
+    // 2026-11-12 10:52 ET). Confidences stay on the event's raw_data.
     entry_camera_id: input.entryCameraId,
     entry_plate_event_id: input.entryPlateEventId,
     entered_at: input.enteredAt.toISOString(),

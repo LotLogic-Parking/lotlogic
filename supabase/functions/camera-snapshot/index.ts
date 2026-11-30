@@ -6,13 +6,28 @@ import { extractFromRequest } from "./extract.ts";
 import { parsePath } from "./path.ts";
 import { findSimilarOpenSession, findRecentSessionByCamera, findRecentPrCallForCamera, findActiveResident, findActiveVisitorPass, insertSession, decideExitOutcome, applyExitOutcome, findCooldownPriorSession, type CooldownHit } from "./sessions.ts";
 import { handleTruckPlazaExit } from "./truck_plaza_exit.ts";
+import {
+  BURST_PR_CAP_DEFAULT, BURST_WINDOW_SECONDS_DEFAULT, countBurstProbes, findRecentlyClosedSession,
+  readMatchesSession, repointIfBetter, resultScore, withinBurstWindow, type ClosedSessionRow,
+} from "./best_frame.ts";
 import { isPlateHeld } from "./holds.ts";
+import { isOwnCall, isSnapshotTopicPost, snapshotTopicSkipList, tagOwnCall, type PrWebhook } from "./pr_webhook.ts";
+import { REENTRY_MINUTES_DEFAULT, closeLeftUnseen, closeVisitOnExit, findLateExitVisit, isReentry, minutesFromEnv } from "./apartment_close.ts";
+import { adoptConsensusPlate, findOpenVisitForRead, mergeIntoOlderTwin } from "./apartment_entry.ts";
+import { candidatePlates, sameVehicle } from "./plate_identity.ts";
+import { assessRead, qualityFromEnv, recentAgreeingRead } from "./read_quality.ts";
+import { isApproaching, recentBoxForPlate } from "./approach.ts";
+import { mayOpenVisit, openFloorFromEnv } from "./open_floor.ts";
 import { extractUsdot } from "./usdot-ocr.ts";
 import { computeImageHashes } from "./image-hash.ts";
 import { rotateJpegBytes, type RotationDir } from "./image-rotate.ts";
 import { extractMmc, mmcColumns, isMmcBlocked, handleMmcFailureStatus, type PrMmcData } from "./mmc.ts";
 
 const URL_SECRET = Deno.env.get("CAMERA_SNAPSHOT_URL_SECRET") ?? Deno.env.get("PR_INGEST_URL_SECRET") ?? "";
+// A second accepted secret for third-party callers (the Plate Recognizer
+// cloud webhook), so they never need the cameras' secret and can be cut
+// off on their own. Empty = not accepted.
+const URL_SECRET_2 = Deno.env.get("CAMERA_SNAPSHOT_URL_SECRET_2") ?? "";
 const PR_TOKEN = Deno.env.get("PLATE_RECOGNIZER_TOKEN") ?? "";
 // Self-hosted Plate Recognizer Snapshot SDK toggle. When this env is set
 // (e.g. https://parkpow-sdk.railway.app/v1/plate-reader/), camera-snapshot
@@ -33,6 +48,27 @@ const PR_MMC_BACKOFF_MINUTES       = Number(Deno.env.get("PR_MMC_BACKOFF_MINUTES
 // without a second PR round-trip). Default false.
 const PR_MMC_ENFORCEMENT_SITES_ONLY = (Deno.env.get("PR_MMC_ENFORCEMENT_SITES_ONLY") ?? "false").toLowerCase() === "true";
 const PR_MIN_SCORE = Number(Deno.env.get("PR_MIN_SCORE") ?? "0.8");
+// Plate Recognizer `regions` hint for the main call. The truck-plaza path has
+// always sent "us"; the apartment path sent nothing (2026-11-11). Empty = none.
+const PR_REGIONS = Deno.env.get("PR_REGIONS") ?? "us";
+// Apartment read floor. Mayfield 2026-11-11: real 6-8 character plates came
+// back at 0.70-0.79 with the plate only ~30 px wide in the frame, under the
+// 0.80 floor. This knob lets the floor move without a deploy while the
+// cameras are brought closer to the lane. Unset = PR_MIN_SCORE.
+const PR_MIN_SCORE_APARTMENT = Number(Deno.env.get("PR_MIN_SCORE_APARTMENT") ?? String(PR_MIN_SCORE));
+// Apartments: the entry camera reading a plate whose open visit was last seen
+// this many minutes ago or more means the car left unseen and came back
+// (apartment_close.ts, rule B).
+const APARTMENT_REENTRY_MINUTES = minutesFromEnv(Deno.env.get("APARTMENT_REENTRY_MINUTES"), REENTRY_MINUTES_DEFAULT);
+// Floor for a lone read to OPEN a new apartment visit (see open_floor.ts).
+// Weaker reads are still accepted and logged; they just cannot start a visit.
+const PR_MIN_OPEN_SCORE_APARTMENT = openFloorFromEnv(Deno.env.get("PR_MIN_OPEN_SCORE_APARTMENT"));
+// Apartments: is the read a plate, and can it open a visit on its own
+// (read_quality.ts)? READ_QUALITY_CONFIG (JSON) overrides any number.
+const READ_QUALITY = qualityFromEnv(Deno.env.get("READ_QUALITY_CONFIG"));
+// Plate Recognizer orientation (needs the MMC add-on, PR_MMC_ENABLED): a
+// front plate seen by an apartment entry camera is a car driving out.
+const ORIENTATION_MIN_SCORE = Number(Deno.env.get("ORIENTATION_MIN_SCORE") ?? "0.7");
 // Per-camera PR_MIN_SCORE override. JSON map { "<camera_id>": <floor> }.
 // When a camera_id is in the map, its plate reads bypass BOTH the
 // length-scaled confidence ladder AND the vehicle-detection gate, and
@@ -158,6 +194,21 @@ const CAMERA_COOLDOWN_SECONDS = Number(Deno.env.get("CAMERA_COOLDOWN_SECONDS") ?
 // new frame) — guarantees a fresh re-confirmation every PR_LOCK_SECONDS
 // while a vehicle remains in front of the camera.
 const PR_LOCK_SECONDS = Number(Deno.env.get("PR_LOCK_SECONDS") ?? "180");
+
+// Best frame per session side (apartments; see best_frame.ts). For
+// BEST_FRAME_WINDOW_SECONDS after a session opens, up to BEST_FRAME_PR_CAP
+// more frames from the entry camera pay for a PR read and keep their photo
+// instead of inheriting blind; the sharpest one becomes the entry photo.
+// Frames in that window after a session closes attach to it as the exit
+// burst (instead of opening a phantom session); the sharpest becomes the
+// exit photo. Cap 0 turns the extra entry-side PR calls off; window 0 turns
+// the whole thing off.
+const BEST_FRAME_WINDOW_SECONDS = Number(Deno.env.get("BEST_FRAME_WINDOW_SECONDS") ?? String(BURST_WINDOW_SECONDS_DEFAULT));
+const BEST_FRAME_PR_CAP = Number(Deno.env.get("BEST_FRAME_PR_CAP") ?? String(BURST_PR_CAP_DEFAULT));
+// Cameras whose periodic "4GSolarCam/Snapshot" posts are dropped unread
+// (their plate frames arrive through the Plate Recognizer webhook instead;
+// see pr_webhook.ts). Comma-separated api_keys (MACs).
+const SKIP_SNAPSHOT_TOPIC_MACS = snapshotTopicSkipList(Deno.env.get("SKIP_SNAPSHOT_TOPIC_MACS"));
 // Pre-PR delay. Always wait this many ms before calling PR so any in-flight
 // PR call from a previous frame (parallel arrival from another camera, or
 // the previous frame from THIS camera that's still mid-PR) has a chance to
@@ -206,7 +257,8 @@ Deno.serve(async (req: Request) => {
   if (SYSTEM_PAUSED) return json(200, { ok: true, paused: true });
 
   const { apiKey: pathApiKey, secret } = parsePath(new URL(req.url));
-  if (!URL_SECRET || secret !== URL_SECRET) return json(401, { ok: false, error: "unauthorized" });
+  const secretOk = !!secret && ((!!URL_SECRET && secret === URL_SECRET) || (!!URL_SECRET_2 && secret === URL_SECRET_2));
+  if (!secretOk) return json(401, { ok: false, error: "unauthorized" });
 
   try {
     const ctHdr = (req.headers.get("content-type") ?? "?").slice(0, 80);
@@ -223,6 +275,14 @@ Deno.serve(async (req: Request) => {
 
     // Identify the camera. Path segment wins; otherwise fall back to whatever
     // the camera self-identifies as in the payload (Milesight → devMac).
+    // A Plate Recognizer webhook echoing one of this function's own PR calls
+    // (camera_id tagged :lotlogic, or our fixed filename): drop it here or
+    // every read would call PR again, forever.
+    const prHook = (extracted.rawMeta as { _pr_webhook?: PrWebhook } | null)?._pr_webhook;
+    if (prHook && isOwnCall(prHook)) {
+      return json(200, { ok: true, skipped: "own_pr_call", camera_id: prHook.cameraId });
+    }
+
     const cameraApiKey = pathApiKey ?? extracted.cameraHint;
     if (!cameraApiKey) {
       console.warn(`camera-snapshot reject reason=no_camera_identity source=${extracted.source} bytes=${extracted.bytes.byteLength}`);
@@ -269,6 +329,13 @@ Deno.serve(async (req: Request) => {
     // property", cameras only detect EXITS of registered vehicles. The
     // legacy session state machine below handles all other property
     // types (currently apartments only).
+    // Periodic Snapshot frames from a camera that feeds us through the PR
+    // webhook: pavement, no PR call, no ParkPow call. last_seen_at was just
+    // bumped above, so the camera still reads as alive.
+    if (SKIP_SNAPSHOT_TOPIC_MACS.has(String(camera.api_key).toLowerCase()) && isSnapshotTopicPost(extracted.rawMeta)) {
+      return json(200, { ok: true, skipped: "snapshot_topic", camera: camera.api_key });
+    }
+
     const propQ = await db
       .from("properties")
       .select("property_type")
@@ -707,7 +774,17 @@ Deno.serve(async (req: Request) => {
     // AND whose last_detected_at is within the cooldown window.
     if (CAMERA_COOLDOWN_SECONDS > 0) {
       const cameraSession = await findRecentSessionByCamera(db, camera.id, CAMERA_COOLDOWN_SECONDS);
-      if (cameraSession) {
+      // Entry burst: inside the best-frame window, and under the cap, this
+      // frame pays for its own PR read so it can compete for the entry
+      // photo (best_frame.ts). Past either, it inherits as before.
+      const burstProbe = cameraSession !== null
+        && BEST_FRAME_PR_CAP > 0
+        && withinBurstWindow(cameraSession.entered_at, new Date(), BEST_FRAME_WINDOW_SECONDS)
+        && (await countBurstProbes(db, cameraSession.id, "entry")) < BEST_FRAME_PR_CAP;
+      if (cameraSession && burstProbe) {
+        console.log(`best-frame probe: session=${cameraSession.id} camera=${camera.id} — calling PR for a competing entry frame`);
+      }
+      if (cameraSession && !burstProbe) {
         const nowDate = new Date();
         const ev = await db.from("plate_events").insert({
           camera_id: camera.id,
@@ -825,7 +902,8 @@ Deno.serve(async (req: Request) => {
       propertyType === "truck_plaza"
     );
 
-    const prResp = await callPlateRecognizer(bytesForRecognizers, cameraApiKey, wantMmc, PR_MMC_BACKOFF_MINUTES);
+    // camera_id tagged so the PR webhook can tell our call from the camera's own upload.
+    const prResp = await callPlateRecognizer(bytesForRecognizers, tagOwnCall(cameraApiKey), wantMmc, PR_MMC_BACKOFF_MINUTES);
     if (!prResp.ok) {
       console.warn("camera-snapshot PR call failed:", prResp.status, prResp.bodyText.slice(0, 200));
       return json(200, { ok: false, reason: "pr_call_failed", status: prResp.status });
@@ -838,7 +916,14 @@ Deno.serve(async (req: Request) => {
     // and (3) length-scaled confidence thresholds. Rejects trailer IDs,
     // police unit numbers, URLs, decals, and industrial labels that PR
     // OCRs as plate-shaped text.
-    let surviving = results.filter((r: PrResult) => isPlausiblePlate(r, camera.id));
+    let surviving = results.filter((r: PrResult) => isPlausiblePlate(r, camera.id, propertyType));
+    if (propertyType === "apartment") {
+      surviving = surviving.filter((r: PrResult) => {
+        const q = assessRead(readSignals(r, imageHashes.width, imageHashes.height), READ_QUALITY);
+        if (q.grade === "reject") console.log(`read rejected (not a plate): "${r.plate}" at ${camera.id}: ${q.reasons.join("; ")}`);
+        return q.grade !== "reject";
+      });
+    }
 
     // Burst mode: if a recent frame had no usable plate, usdot_active_until
     // is set N seconds in the future. USDOT OCR only fires when THIS frame
@@ -923,6 +1008,14 @@ Deno.serve(async (req: Request) => {
             _source: `camera-snapshot:${extracted.source}:rejected`,
             _sidecar_reason: "pr_no_plate",
             _pr_results_count: results.length,
+            // What PR actually returned, so a rejected frame can be explained
+            // without re-running it (plate text and score; never the image).
+            _pr_results: results.slice(0, 3).map((r: PrResult) => ({
+              plate: r.plate, score: r.score, dscore: (r as { dscore?: number }).dscore ?? null,
+              vehicle_score: r.vehicle?.score ?? null, box: r.box ?? null,
+            })),
+            _rotated: rotateDir ?? null,
+            _regions: PR_REGIONS || null,
             _pr_call_made: true,
             _pr_source: prResp.source,
             _usdot_called: USDOT_ENABLED && !!USDOT_TOKEN,
@@ -955,6 +1048,15 @@ Deno.serve(async (req: Request) => {
       const plateUpper = (result.plate as string).toUpperCase();
       const normalized = normalizePlate(result.plate as string);
       const vehicleType = (result as { vehicle?: { type?: string | null } }).vehicle?.type ?? null;
+      // What PR also thought this plate could be, and how much to trust the read.
+      const readCandidates = candidatePlates(result, normalized);
+      const quality = propertyType === "apartment"
+        ? assessRead(readSignals(result, imageHashes.width, imageHashes.height), READ_QUALITY)
+        : null;
+      const orientationRaw = Array.isArray(result.orientation) ? result.orientation[0] : undefined;
+      const frontPlate = propertyType === "apartment"
+        && orientationRaw?.orientation === "Front"
+        && typeof orientationRaw.score === "number" && orientationRaw.score >= ORIENTATION_MIN_SCORE;
 
       // MMC extraction. When usdotSynthesizedPlate=true, `result` is a synthetic
       // object with no model_make/color arrays — extract MMC from the first real
@@ -1008,19 +1110,41 @@ Deno.serve(async (req: Request) => {
       const cameraExitOrder  = (camera as { exit_order?:  number | null }).exit_order  ?? null;
       if (cameraEntryOrder != null || cameraExitOrder != null) {
         const cutoff = new Date(now.getTime() - DIRECTION_WINDOW_SECONDS * 1000).toISOString();
+        // Only real reads pair. A diagnostic row for a frame Plate Recognizer
+        // rejected (match_status sidecar_rejected, empty plate) is not the
+        // other camera "firing first": at Mayfield the exit camera sees the
+        // front of every entering car, logs a no-plate frame, and that used to
+        // turn the entry camera's real read into a "second-of-pair" that
+        // opened nothing (2026-11-11 15:12 ET, six reads at 84-100%, no visit).
         let priorQ = db
           .from("plate_events")
-          .select("camera_id, alpr_cameras!inner(gate_id, entry_order, exit_order)")
+          .select("camera_id, plate_text, normalized_plate, alpr_cameras!inner(gate_id, entry_order, exit_order)")
           .eq("property_id", camera.property_id)
           .neq("camera_id", camera.id)
+          .neq("match_status", "sidecar_rejected")
+          .neq("plate_text", "")
           .gt("created_at", cutoff)
           .order("created_at", { ascending: false })
-          .limit(1);
+          .limit(3);
         if (cameraGateId) {
           priorQ = priorQ.eq("alpr_cameras.gate_id", cameraGateId);
         }
         const { data: priorAtGate } = await priorQ;
-        const priorRow = (priorAtGate ?? [])[0];
+        // At an apartment only the same car pairs. A busy apartment gate
+        // carries both directions at once: on 2026-11-12 08:16 ET the exit
+        // camera read a van leaving and, a second later, the entry camera
+        // read a different car coming in; paired by time alone, the entry
+        // was dropped as "the other camera already opened this". A read of
+        // some other plate is not this car firing first. A truck plaza keeps
+        // pairing by time: a tractor and its trailer carry different plates
+        // and the two cameras read one each.
+        const priorRow = propertyType === "apartment"
+          ? (priorAtGate ?? []).find((r) => {
+            const pr = String((r as { normalized_plate?: string | null; plate_text?: string | null }).normalized_plate
+              || (r as { plate_text?: string | null }).plate_text || "").toUpperCase();
+            return pr !== "" && sameVehicle(pr, normalized, { kind: "burst" }).same;
+          })
+          : (priorAtGate ?? [])[0];
         if (priorRow) {
           isPairedRead = true;
           // Direction comes from comparing per-direction firing order. The
@@ -1053,6 +1177,27 @@ Deno.serve(async (req: Request) => {
         }
       } else {
         direction = camera.orientation === "exit" ? "exit" : "entry";
+      }
+      // A front plate at an apartment gate faces the camera: at the entry
+      // camera that is a car driving out (a decorative "GOD IS" front plate
+      // opened a visit on 2026-11-13); at the exit camera it is the car at
+      // the keypad on its way in, which must not close anything.
+      if (frontPlate && !isPairedRead) {
+        const flipped = direction === "entry" ? "exit" : "entry";
+        console.log(`front plate at ${camera.id}: ${normalized} direction ${direction} -> ${flipped}`);
+        direction = flipped;
+      }
+      // A plate getting closer to the entry camera is a car driving out
+      // (approach.ts). Needs an earlier frame of the same car on this camera.
+      let approaching = false;
+      if (propertyType === "apartment" && direction === "entry" && !isPairedRead && cameraEntryOrder === 2) {
+        const prev = await recentBoxForPlate(db, camera.id, normalized, now);
+        const curBox = (result as { box?: { xmin?: number; ymin?: number; xmax?: number; ymax?: number } | null }).box ?? null;
+        if (prev && isApproaching(prev.box, curBox)) {
+          approaching = true;
+          direction = "exit";
+          console.log(`approaching the entry camera: ${normalized} at ${camera.id} (box ${JSON.stringify(prev.box)} -> ${JSON.stringify(curBox)}) — treated as leaving`);
+        }
       }
 
       const baseEventRow = (sessionId: string | null, matchStatus: string) => ({
@@ -1105,6 +1250,45 @@ Deno.serve(async (req: Request) => {
         session_id: sessionId,
       });
 
+      // Best frame (best_frame.ts): a burst frame whose read is the session's
+      // plate is stored WITH its photo under the session's plate text — its
+      // own read goes in raw_data._burst_read — and then competes for the
+      // side's photo pointer. Never rewrites the session plate, never opens
+      // or closes anything, never dispatches tow-confirm.
+      const burstRow = (sessionId: string, side: "entry" | "exit", plateText: string, normalizedSessionPlate: string, reason: string) => {
+        const base = baseEventRow(sessionId, "dedup_suppressed");
+        return {
+          ...base,
+          event_type: side,
+          plate_text: plateText,
+          normalized_plate: normalizedSessionPlate,
+          match_reason: reason,
+          matched_at: now.toISOString(),
+          raw_data: {
+            ...(base.raw_data as Record<string, unknown>),
+            _burst: true,
+            _burst_read: { plate: plateUpper, normalized, score: result.score },
+          },
+        };
+      };
+      const attachBurstFrame = async (
+        sessionId: string, side: "entry" | "exit", plateText: string, normalizedSessionPlate: string, reason: string,
+      ) => {
+        const ev = await db.from("plate_events")
+          .insert(burstRow(sessionId, side, plateText, normalizedSessionPlate, reason))
+          .select("id").single();
+        if (ev.error) throw ev.error;
+        const outcome = await repointIfBetter(db, sessionId, side, { id: ev.data.id, score: resultScore(result) }, now);
+        console.log(`best-frame ${side}: session=${sessionId} event=${ev.data.id} score=${resultScore(result).toFixed(2)} ${outcome}`);
+        return ev.data.id as string;
+      };
+      // The session this camera closed moments ago that this read belongs to,
+      // or null. Only inside the best-frame window.
+      const recentlyClosed = async (): Promise<ClosedSessionRow | null> =>
+        BEST_FRAME_WINDOW_SECONDS > 0
+          ? await findRecentlyClosedSession(db, camera.property_id, camera.id, normalized, now, BEST_FRAME_WINDOW_SECONDS)
+          : null;
+
       // Paired-read second-of-pair: log the event tied to the existing open
       // session if any, but skip session state mutation. The first-of-pair
       // already opened or closed the session. Without this guard, each
@@ -1121,12 +1305,21 @@ Deno.serve(async (req: Request) => {
         const openSession = await findSimilarOpenSession(
           db, camera.property_id, normalized, 120, frameUsdot, frameMc, imageHashes.dhash,
         );
-        const ev = await db.from("plate_events")
-          .insert(baseEventRow(openSession?.id ?? null, "unmatched"))
-          .select("id").single();
-        if (ev.error) throw ev.error;
-        eventCount++;
-        continue;
+        if (openSession) {
+          const ev = await db.from("plate_events")
+            .insert(baseEventRow(openSession.id, "unmatched"))
+            .select("id").single();
+          if (ev.error) throw ev.error;
+          eventCount++;
+          continue;
+        }
+        // No session for this plate: the first-of-pair did not open one (a
+        // car stopped at the gate shows the exit camera its front plate
+        // first, which is filed as a stray exit). Gabe, 2026-11-12: "for
+        // entry, only a plate read should open it" — this read is that
+        // plate read, so it opens the visit as a plain entry below.
+        isPairedRead = false;
+        console.log(`paired entry with no session: opening on this read plate=${normalized} camera=${camera.id}`);
       }
 
       // Exit-pattern fall-through: if we got here with direction="exit" and
@@ -1140,9 +1333,37 @@ Deno.serve(async (req: Request) => {
       // out of the lot.
       if (direction === "exit") {
         const peekSession = await findSimilarOpenSession(
-          db, camera.property_id, normalized, 120, frameUsdot, frameMc, imageHashes.dhash,
+          db, camera.property_id, normalized, 120, frameUsdot, frameMc, imageHashes.dhash, readCandidates,
         );
         if (!peekSession) {
+          const closed = await recentlyClosed();
+          if (closed) {
+            await attachBurstFrame(closed.id, "exit", closed.plate_text, closed.normalized_plate,
+              `exit burst: read "${plateUpper}" after session closed at ${closed.exited_at}`);
+            eventCount++;
+            continue;
+          }
+          // Apartment: the visit may be hours old, outside the two-minute
+          // activity window findSimilarOpenSession looks at. Match this read
+          // against every open visit at the property (apartment_close.ts,
+          // rule A) before filing it as a stray.
+          if (propertyType === "apartment") {
+            const late = await findLateExitVisit(db, camera.property_id, normalized, now, result.score ?? null, readCandidates);
+            if (late) {
+              const ev = await db.from("plate_events")
+                .insert({
+                  ...baseEventRow(late.visit.id, "unmatched"),
+                  match_reason: `late exit (${late.reason}): read "${plateUpper}" closes visit ${late.visit.plate_text}`,
+                  matched_at: now.toISOString(),
+                })
+                .select("id").single();
+              if (ev.error) throw ev.error;
+              eventCount++;
+              const kind = await closeVisitOnExit(db, late.visit, camera.id, ev.data.id, now);
+              console.log(`late exit (${late.reason}): session=${late.visit.id} visit_plate=${late.visit.normalized_plate} read=${normalized} -> ${kind}`);
+              continue;
+            }
+          }
           const ev = await db.from("plate_events")
             .insert(baseEventRow(null, "unmatched"))
             .select("id").single();
@@ -1160,9 +1381,36 @@ Deno.serve(async (req: Request) => {
         // instead of spawning one session + one violation + one email per
         // misread character. Also match on USDOT/MC: frame 1 reads plate,
         // frame 2 reads DOT — both collapse onto the same session.
-        const openSession = await findSimilarOpenSession(
-          db, camera.property_id, normalized, 120, frameUsdot, frameMc, imageHashes.dhash,
+        let openSession = await findSimilarOpenSession(
+          db, camera.property_id, normalized, 120, frameUsdot, frameMc, imageHashes.dhash, readCandidates,
         );
+        // Apartment, unregistered read: a twin read of a car at the gate, or
+        // the same car hours later read a little differently (apartment_entry.ts).
+        if (!openSession && propertyType === "apartment") {
+          const known = (await findActiveResident(db, camera.property_id, normalized, readCandidates))
+            || (await findActiveVisitorPass(db, camera.property_id, normalized, now, readCandidates));
+          if (!known) {
+            const same = await findOpenVisitForRead(db, camera.property_id, normalized, now, result.score ?? null, readCandidates);
+            if (same) {
+              openSession = same.visit;
+              console.log(`same car (${same.how}): read ${normalized} joins visit ${same.visit.id} (${same.visit.normalized_plate})`);
+            }
+          }
+        }
+        // Apartment re-entry (apartment_close.ts, rule B): the entry camera
+        // only sees cars coming in, so a plate read again after a gap left
+        // while the exit camera was asleep. Close the old visit at its last
+        // sighting and let this read open a new one below.
+        let reentered = false;
+        if (openSession && isReentry({
+          propertyType, enteredAt: openSession.entered_at, lastDetectedAt: openSession.last_detected_at,
+          now, minutes: APARTMENT_REENTRY_MINUTES,
+        })) {
+          const exitedAt = await closeLeftUnseen(db, openSession, now);
+          console.log(`re-entry: session=${openSession.id} plate=${normalized} closed as left unseen at ${exitedAt}; opening a new visit`);
+          openSession = null;
+          reentered = true;
+        }
         if (openSession) {
           // The presence model: re-reads of an open session map to either
           //   (a) DEDUP — within the 15-min dedup window, treat as continued
@@ -1179,7 +1427,11 @@ Deno.serve(async (req: Request) => {
             : new Date(openSession.entered_at).getTime();
           const gap = now.getTime() - lastSeen;
 
-          if (gap > DEDUP_WINDOW_MS) {
+          // At an apartment the entry camera only sees cars coming in, so a
+          // re-read of an open visit is the same visit however long the gap
+          // (Gabe, 2026-11-12: "still the same visit"); only the exit camera
+          // closes one. A truck plaza keeps the re-pass rule.
+          if (gap > DEDUP_WINDOW_MS && propertyType !== "apartment") {
             // EXIT — re-pass after dedup expired. Close the session.
             const exitEv = await db.from("plate_events")
               .insert({ ...baseEventRow(openSession.id, "unmatched"), event_type: "exit" })
@@ -1203,10 +1455,22 @@ Deno.serve(async (req: Request) => {
           }
 
           // DEDUP — still within window. Continued presence.
-          const ev = await db.from("plate_events")
-            .insert(baseEventRow(openSession.id, "unmatched"))
-            .select().single();
+          // Inside the best-frame window a frame that read the session's
+          // plate is a competing entry photo (best_frame.ts); any other
+          // dedup read is logged as before.
+          const burstEntry = BEST_FRAME_WINDOW_SECONDS > 0
+            && withinBurstWindow(openSession.entered_at, now, BEST_FRAME_WINDOW_SECONDS)
+            && readMatchesSession(normalized, openSession.normalized_plate);
+          const ev = burstEntry
+            ? { error: null, data: { id: await attachBurstFrame(openSession.id, "entry", openSession.plate_text, openSession.normalized_plate,
+                `entry burst: read "${plateUpper}" ${Math.round((now.getTime() - new Date(openSession.entered_at).getTime()) / 1000)}s after entry`) } }
+            : await db.from("plate_events")
+                .insert(baseEventRow(openSession.id, "unmatched"))
+                .select().single();
           if (ev.error) throw ev.error;
+          if (propertyType === "apartment" && openSession.state === "grace" && normalized !== openSession.normalized_plate) {
+            await adoptConsensusPlate(db, openSession, { plateText: plateUpper, normalized, score: result.score ?? 0 }, now);
+          }
           // Direction inference MUST run before the last_detected_at bump so
           // the silence-gap branch inside inferDirection sees the prior
           // timestamp.
@@ -1217,6 +1481,19 @@ Deno.serve(async (req: Request) => {
             .eq("id", openSession.id);
           dedupCount++;
           continue;
+        }
+
+        // Re-pass exit burst: the frame before this one closed the session
+        // on this camera; this one belongs to that exit, not to a new entry.
+        // Not after a re-entry close: that visit ended at its last sighting.
+        if (!reentered) {
+          const closed = await recentlyClosed();
+          if (closed) {
+            await attachBurstFrame(closed.id, "exit", closed.plate_text, closed.normalized_plate,
+              `exit burst: read "${plateUpper}" after session closed at ${closed.exited_at}`);
+            eventCount++;
+            continue;
+          }
         }
 
         // Asymmetric session-opening guard. Single OCR'd reads with no
@@ -1252,13 +1529,48 @@ Deno.serve(async (req: Request) => {
         // Both lookups now check FRONT and BACK plate columns on the registered
         // row — drivers register both plates at QR check-in since tractors and
         // trailers can show different plates.
-        let resident = await findActiveResident(db, camera.property_id, normalized);
+        let resident = await findActiveResident(db, camera.property_id, normalized, readCandidates);
         if (!resident && frameUsdot)   resident = await findActiveResident(db, camera.property_id, `DOT${frameUsdot}`);
         if (!resident && frameMc)      resident = await findActiveResident(db, camera.property_id, `MC${frameMc}`);
 
-        let pass = resident ? null : await findActiveVisitorPass(db, camera.property_id, normalized, now);
+        let pass = resident ? null : await findActiveVisitorPass(db, camera.property_id, normalized, now, readCandidates);
         if (!resident && !pass && frameUsdot) pass = await findActiveVisitorPass(db, camera.property_id, `DOT${frameUsdot}`, now);
         if (!resident && !pass && frameMc)    pass = await findActiveVisitorPass(db, camera.property_id, `MC${frameMc}`, now);
+
+        // Apartment opening floor. A decal or a grille badge read at 0.68
+        // must not become a red tile on the office screen (Mayfield
+        // 2026-11-12: one plateless Amazon van opened three visits). A read
+        // that matches a resident or a live pass is corroborated and opens
+        // as usual; an unknown plate needs the floor. The read is logged so
+        // the Traffic log shows it; no visit opens.
+        if (!resident && !pass && !mayOpenVisit({ propertyType, score: result.score, floor: PR_MIN_OPEN_SCORE_APARTMENT })) {
+          const ev = await db.from("plate_events")
+            .insert(baseEventRow(null, "unmatched"))
+            .select("id").single();
+          if (ev.error) throw ev.error;
+          eventCount++;
+          console.log(`apartment open floor: read ${normalized} scored ${result.score} < ${PR_MIN_OPEN_SCORE_APARTMENT} at ${camera.id} — logged, no visit opened`);
+          continue;
+        }
+        // A tentative read (cut by the frame edge, an unfamiliar format, PR
+        // unsure) opens a visit only with a second agreeing read on this
+        // camera in the last two minutes; the first frame of a burst waits
+        // for the second (read_quality.ts).
+        if (!resident && !pass && quality && quality.grade === "tentative") {
+          const agree = await recentAgreeingRead(db, camera.id, normalized, now, READ_QUALITY);
+          // A plate cut by the frame edge is only backed by a longer read of
+          // the same car, not by another cut frame of the same burst.
+          if (!agree || (quality.edgeCut && agree.plate.length <= normalized.length)) {
+            const ev = await db.from("plate_events")
+              .insert(baseEventRow(null, "unmatched"))
+              .select("id").single();
+            if (ev.error) throw ev.error;
+            eventCount++;
+            console.log(`tentative read: ${normalized} at ${camera.id} (${quality.reasons.join("; ")}) — logged, no visit opened yet`);
+            continue;
+          }
+          console.log(`tentative read ${normalized} backed by ${agree.plate} at ${agree.confidence}: opening`);
+        }
 
         // Cooldown: a previously-REGISTERED vehicle that parked and left
         // within cooldown_hours blocks re-entry regardless of its current
@@ -1328,6 +1640,17 @@ Deno.serve(async (req: Request) => {
         } catch (err) {
           await db.from("plate_events").delete().eq("id", ev.data.id);
           throw err;
+        }
+
+        // Apartment: two frames of one car ingested at the same moment can
+        // both open a visit before either sees the other. The one that
+        // opened second folds into the first (apartment_entry.ts).
+        if (propertyType === "apartment" && state === "grace") {
+          const twin = await mergeIntoOlderTwin(db, {
+            id: sess.id, property_id: camera.property_id, normalized_plate: normalized, plate_text: plateUpper,
+            entered_at: now.toISOString(), score: result.score ?? 0,
+          }, now);
+          if (twin) { dedupCount++; continue; }
         }
 
         // Direction inference across cameras.
@@ -1443,11 +1766,16 @@ Deno.serve(async (req: Request) => {
         // portal (sessions opening + closing in rapid succession).
         // For the first PARKING_BUFFER_MINUTES after entry, exit reads
         // are recorded but don't close the session.
-        const PARKING_BUFFER_MINUTES = 6;
+        // An apartment gate is a different place: the exit camera reads the
+        // front plate of a car stopped at the keypad on its way in, seconds
+        // after the entry camera opened the visit, and a real exit (a
+        // drop-off) can come three minutes later and must close it. 90 s
+        // covers the keypad, not the drop-off (Gabe, 2026-11-12).
+        const PARKING_BUFFER_MINUTES = propertyType === "apartment" ? 1.5 : 6;
         const sessionAgeMs = openSession.entered_at
           ? now.getTime() - new Date(openSession.entered_at).getTime()
           : 0;
-        if (sessionAgeMs < PARKING_BUFFER_MINUTES * 60 * 1000) {
+        if (sessionAgeMs < PARKING_BUFFER_MINUTES * 60 * 1000 && !approaching) {
           const ev = await db.from("plate_events")
             .insert(baseEventRow(openSession.id, "unmatched"))
             .select("id").single();
@@ -1561,6 +1889,7 @@ async function callPlateRecognizer(
     ) as ArrayBuffer;
     fd.append("upload", new Blob([imagePart], { type: "image/jpeg" }), "snap.jpg");
     fd.append("camera_id", cameraId);
+    if (PR_REGIONS) fd.append("regions", PR_REGIONS);
     if (withMmc) fd.append("mmc", "true");
     return fd;
   };
@@ -1994,7 +2323,20 @@ async function maybePairedMotionExitHint(
   else console.log(`exit inferred (paired-motion) session=${sessionId} gate=${camera.gate_id}`);
 }
 
-function isPlausiblePlate(r: PrResult, cameraId: string): boolean {
+function readSignals(r: PrResult, imageWidth: number, imageHeight: number) {
+  const x = r as { dscore?: unknown; box?: unknown; candidates?: unknown[] };
+  return {
+    plate: normalizePlate(r.plate ?? ""),
+    score: typeof r.score === "number" ? r.score : 0,
+    dscore: typeof x.dscore === "number" ? x.dscore : null,
+    box: (x.box ?? null) as { xmin?: number; ymin?: number; xmax?: number; ymax?: number } | null,
+    imageWidth: imageWidth || null,
+    imageHeight: imageHeight || null,
+    candidateCount: Array.isArray(x.candidates) ? x.candidates.length : null,
+  };
+}
+
+function isPlausiblePlate(r: PrResult, cameraId: string, propertyType: string | null = null): boolean {
   const normalized = normalizePlate(r.plate ?? "");
 
   // ─── Layer 2: plate SHAPE ──────────────────────────────────────────
@@ -2021,6 +2363,11 @@ function isPlausiblePlate(r: PrResult, cameraId: string): boolean {
   if (r.score < 0.80 && vehicleScore < REQUIRE_VEHICLE_SCORE) return false;
 
   // ─── Layer 3: CONFIDENCE scales with length ────────────────────────
+  // The length ladder guards truck-plaza grille placards (short, decal-like
+  // reads). Apartment traffic is ordinary rear plates; a 6-character read in
+  // the low 80s is a plate, not a decal, and the 0.85 rung was dropping them
+  // (Mayfield, 2026-11-11). Apartments use the flat PR_MIN_SCORE floor.
+  if (propertyType === "apartment") return r.score >= PR_MIN_SCORE_APARTMENT;
   const minConf = normalized.length === 5 ? 0.95
                 : normalized.length === 6 ? 0.85
                 : 0.80;

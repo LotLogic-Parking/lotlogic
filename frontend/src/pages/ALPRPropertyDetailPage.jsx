@@ -6,6 +6,7 @@ import { bundleVehicleEvents, filterEvidencePackages } from '../lib/bundle.js';
 import { supabase } from '../lib/supabase.js';
 import { API, apiFetch } from '../lib/api.js';
 import { db } from '../lib/db.js';
+import { ConfirmDialog } from '../ui/Dialog.jsx';
 import { DEFAULT_TRUCK_PLAZA_POLICY } from '../shared/policy.js';
 import { registrationLinks } from '../shared/aptEntry.js';
 import { buildSettingsPatch, mergeSavedProperty, settingsSaveErrorMessage, NO_CHANGES_TOAST, PROPERTY_TYPE_READONLY_NOTE } from '../lib/propertySettings.js';
@@ -25,12 +26,33 @@ import { RequestsSection } from './property/RequestsSection.jsx';
 import { lockedChips } from '../lib/upsell.js';
 import { UpsellPanel } from './property/UpsellPanel.jsx';
 import { LotStatusTab } from './lot/LotStatusTab.jsx';
-import { withLotStatusChip, rowTarget } from '../lib/lotStatus.js';
-import { writeQueueQuery } from '../lib/permitsQueue.js';
+import { SOLO_SECTION_IDS, passTarget, withActivityChips, withLotStatusChip, rowTarget } from '../lib/lotStatus.js';
+import { isClassicOffice } from '../lib/features.js';
+import { plateText, writeQueueQuery } from '../lib/permitsQueue.js';
+import { displayPartnerName, towPartnerName } from '../lib/towPartner.js';
+import OfficeToday from './office/OfficeToday.jsx';
+import { OfficeVehicles } from './office/OfficeVehicles.jsx';
+import { RegisterPassModal } from '../ui/RegisterPassModal.jsx';
+import {
+  LOTLOGIC_TABS, PLACE_TITLES, TAB_IDS, allowedView, buildAttention, buildHistory, headerLine, historyViewsFor, moreItemsFor, nowViewsFor,
+  pageModeFor, pagePolls, requestsBadgeKey, reviewLabel, reviewPlates, stuckPlates, viewForSection,
+} from '../lib/propertyPage.js';
+import {
+  AttentionList, HistoryList, MoreMenu, NowCards, PlaceHead, PropertyBottomNav, PropertyHeader, PropertyTabs, SubSwitch,
+  useEnforcementStatus, useSimpleFeeds,
+} from './property/SimpleProperty.jsx';
 
 // Heavy — lazy-loaded so opening a property doesn't pull in the full
 // parking-log bundle before the operator ever scrolls to it.
 const TruckParkingLog = lazyPage(() => import('./TruckParkingLog.jsx'));
+// The manager's activity tabs (build plan F3–F5): loaded only when their chip
+// is chosen, like every other heavy section.
+const LiveTab = lazyPage(() => import('./lot/LiveTab.jsx'));
+const TrafficTab = lazyPage(() => import('./lot/TrafficTab.jsx'));
+const PassesTab = lazyPage(() => import('./lot/PassesTab.jsx'));
+// LotLogic's screen, More › Send a boot request: the Enforcement tab's sending
+// side, handed this one property (it picks it, with no property picker).
+const BootRequestsSection = lazyPage(() => import('./enforcement/BootRequestsSection.jsx'));
 
 // Swipeable fullscreen carousel for the matched-vehicle snapshots on
 // No Registration Evidence Package cards. On phones the inline 2-up grid
@@ -43,10 +65,18 @@ const TruckParkingLog = lazyPage(() => import('./TruckParkingLog.jsx'));
 // Draft the Settings form opens with; the diff on save is against this, so an
 // untouched form is a no-op even when the property has no stored policy yet.
 function settingsBaseline(property) {
+  const cap = Number(property?.max_vehicles_per_unit);
   return {
     property_type: property?.property_type || 'apartment',
     policy_text: property?.policy_text || DEFAULT_TRUCK_PLAZA_POLICY,
     policy_phone: property?.policy_phone || '',
+    // The parking rules (apartments). Same defaults the Passes queue reads
+    // the property with: short-term passes reviewed by the office, the lease
+    // required, the registration card not, and no cap per unit.
+    guest_auto_approve: property?.guest_auto_approve === true,
+    require_lease: property?.require_lease !== false,
+    require_vehicle_registration: property?.require_vehicle_registration === true,
+    max_vehicles_per_unit: Number.isInteger(cap) && cap >= 1 && cap <= 10 ? cap : null,
   };
 }
 
@@ -155,10 +185,12 @@ function SnapsLightbox({ snaps, startIndex, plate, onClose }) {
 // the match_status and rolling OCR confidence so an operator can glance
 // at a pass and see whether anything looks wrong before it ever becomes a
 // tow candidate.
-function SightingStrip({ sightings, cameras, nowTick }) {
+// `noCameras` (the simplified page, decision 2026-11-30): the hover text says
+// when, never which camera, and the empty line does not say ALPR.
+function SightingStrip({ sightings, cameras, nowTick, noCameras = false }) {
   if (!sightings || sightings.length === 0) {
     return (
-      <div style={{fontSize:11,color:'var(--text-faint)',fontStyle:'italic'}}>No ALPR sightings yet.</div>
+      <div style={{fontSize:11,color:'var(--text-faint)',fontStyle:'italic'}}>{noCameras ? 'Not seen on the property yet.' : 'No ALPR sightings yet.'}</div>
     );
   }
   const cameraById = Object.fromEntries((cameras || []).map(c => [c.id, c]));
@@ -175,7 +207,7 @@ function SightingStrip({ sightings, cameras, nowTick }) {
         <span style={{fontWeight:700,color:'var(--text-secondary)',letterSpacing:'.04em',textTransform:'uppercase'}}>{sorted.length} sighting{sorted.length === 1 ? '' : 's'}</span>
         <span>· last seen {lastSeenStr}</span>
         {lowConfCount > 0 && (
-          <span style={{fontSize:10,fontWeight:700,padding:'2px 6px',borderRadius:4,background:'rgba(251,191,36,.12)',color:'#fbbf24',border:'1px solid rgba(251,191,36,.25)'}}>{lowConfCount} LOW CONFIDENCE</span>
+          <span style={{fontSize:10,fontWeight:700,padding:'2px 6px',borderRadius:4,background:'var(--accent-tint)',color:'var(--accent-text)',border:'1px solid var(--accent-line)'}}>{lowConfCount} LOW CONFIDENCE</span>
         )}
       </div>
       <div style={{display:'flex',gap:6,overflowX:'auto',WebkitOverflowScrolling:'touch',paddingBottom:2}}>
@@ -185,10 +217,12 @@ function SightingStrip({ sightings, cameras, nowTick }) {
           const statusColor = ev.match_status === 'matched' ? '#4ade80'
             : ev.match_status === 'visitor_pass_fuzzy' ? '#4ade80'
             : ev.match_status === 'partner_truck' ? '#4ade80'
-            : ev.match_status === 'low_confidence' ? '#fbbf24'
+            : ev.match_status === 'low_confidence' ? 'var(--accent-text)'
             : ev.match_status === 'camera_suspended' ? '#f87171'
             : 'var(--text-faint)';
-          const title = `${cam?.name || 'camera'} · ${new Date(ev.created_at).toLocaleString()} · ${ev.match_status}${conf != null ? ` · ${conf}%` : ''}`;
+          const title = noCameras
+            ? `Seen ${new Date(ev.created_at).toLocaleString()}`
+            : `${cam?.name || 'camera'} · ${new Date(ev.created_at).toLocaleString()} · ${ev.match_status}${conf != null ? ` · ${conf}%` : ''}`;
           return (
             <div key={ev.id} title={title} style={{flexShrink:0,width:72,display:'flex',flexDirection:'column',gap:2}}>
               <div style={{position:'relative',width:72,height:54,borderRadius:6,overflow:'hidden',border:'1px solid var(--border-subtle)',background:'var(--bg-inset)'}}>
@@ -216,16 +250,17 @@ function SightingStrip({ sightings, cameras, nowTick }) {
 // can never be selected.
 //
 // `features` (spec §5.6, `/auth/me.properties[].features {passes, qr,
-// cameras}`) locks the Parking Passes chip — relabelled "🔒 Parking passes"
-// — when this property has never had a pass flow switched on, and adds two
-// chips that otherwise don't exist on this row at all: "🔒 QR codes" and
-// "🔒 Cameras". `lockedChips` (UpsellPanel.jsx) is the single source for
+// cameras}`) locks the Visitor passes chip — rendered with a text-free lock
+// glyph — when this property has never had a pass flow switched on, and adds
+// two chips that otherwise don't exist on this row at all: "QR codes" and
+// "Cameras", locked the same way. `lockedChips` (UpsellPanel.jsx) is the single source for
 // which of the three are locked; truck plazas never show them — every
 // truck-plaza property registers passes, by definition.
 //
 // Lot status (task F7) is an apartment chip: first for a partner session, right
-// after Parking Passes for an owner or office session.
-export function sectionChipsFor(propertyType, features, { isPartner = false } = {}) {
+// after Visitor passes for an owner or office session. Live and Traffic
+// (build plan F1) follow it; a partner gets Live only.
+export function sectionChipsFor(propertyType, features, { isPartner = false, isAdmin = false, classic = false } = {}) {
   const isTruckPlaza = propertyType === 'truck_plaza';
   if (isTruckPlaza) {
     return [
@@ -242,20 +277,83 @@ export function sectionChipsFor(propertyType, features, { isPartner = false } = 
   }
   const locked = lockedChips(features);
   const lockedById = new Map(locked.map(c => [c.id, c]));
-  return withLotStatusChip([
-    // Requests is first and default for an apartment (spec §5.2) — it is the
-    // portal's whole point. A truck plaza has no office placing holds, so it
-    // does not get the chip and keeps landing on the Parking Log.
-    ...(isTruckPlaza ? [] : [{ id: 'requests', label: 'Requests' }]),
+  if (isPartner) {
+    return withActivityChips(withLotStatusChip([
+      { id: 'requests', label: 'Requests' },
+      lockedById.get('log') || { id: 'log', label: 'Parking passes' },
+    ], { isPartner }), { isPartner });
+  }
+  // The classic office page (features.js isClassicOffice — Stevenson's): the
+  // chips as they were before 2026-11-11. Requests first and default.
+  if (classic && !isAdmin) {
+    return withActivityChips(withLotStatusChip([
+      { id: 'requests', label: 'Requests' },
+      { id: 'all', label: 'All' },
+      lockedById.get('log') || { id: 'log', label: 'Visitor passes' },
+      ...locked.filter(c => c.id !== 'log'),
+    ], { isPartner }), { isPartner, classic: true });
+  }
+  // The office (Gabe, 2026-11-11: "reduce and simplify"; 2026-11-16: Today
+  // at a glance): the page opens on Today and the header's Today | Vehicles
+  // switch is the way between Today and the Passes screen, so Today is not a
+  // chip (`hidden`). On Vehicles, Requests, the registration queue and any
+  // locked chip sit behind one "More" button in the header (`more: true`),
+  // next to Settings (QR codes, cameras, rules), which is page state rather
+  // than a section. No Traffic chip: its numbers are one line under the
+  // Passes columns.
+  if (!isAdmin) {
+    return [
+      { id: 'today', label: 'Today', hidden: true },
+      { id: 'passes', label: 'Passes' },
+      { id: 'requests', label: 'Requests', more: true },
+      { ...(lockedById.get('log') || { id: 'log', label: 'Registrations' }), more: true },
+      ...locked.filter(c => c.id !== 'log').map(c => ({ ...c, more: true })),
+    ];
+  }
+  // A platform admin keeps "All" for the owner surfaces (QR tiles, cameras,
+  // review queues) and Traffic, the full visit log.
+  return withActivityChips(withLotStatusChip([
+    { id: 'passes', label: 'Passes' },
     { id: 'all', label: 'All' },
-    lockedById.get('log') || { id: 'log', label: 'Parking Passes' },
+    { ...(lockedById.get('log') || { id: 'log', label: 'Parking passes' }), hidden: true },
     ...locked.filter(c => c.id !== 'log'),
-  ], { isPartner });
+    { id: 'requests', label: 'Requests' },
+  ], { isPartner }), { isPartner });
 }
 
 // Namespaced per property type: an apartment and a truck plaza have different
 // chips, and one global key meant opening an apartment after a truck plaza
 // landed on a section that does not exist there.
+// The text-free lock on a locked chip (the emoji it replaced was read aloud
+// as "locked" and drawn differently on every platform). The chip's
+// `aria-describedby` ("Not included yet") carries the meaning.
+function LockGlyph() {
+  return (
+    <svg aria-hidden="true" focusable="false" width="11" height="12" viewBox="0 0 11 12" style={{ marginRight: 5, verticalAlign: '-1px' }}>
+      <rect x="1" y="5" width="9" height="6.5" rx="1.5" fill="currentColor" />
+      <path d="M3 5V3.5a2.5 2.5 0 0 1 5 0V5" fill="none" stroke="currentColor" strokeWidth="1.4" />
+    </svg>
+  );
+}
+
+// The office's two screens behind the Today | Vehicles switch; every other
+// section opens the More menu so its chips are there to come back with.
+const HOME_SECTIONS = ['today', 'passes'];
+
+// The simplified page remembers its tab for the browser tab only, like the
+// office: a refresh keeps its place, a new visit opens on Now.
+const PP_TAB_KEY = 'lotlogic_pp_tab';
+// LotLogic's screen ('today' | 'vehicles') keeps its own, so the two pages'
+// tab names never cross.
+const LOTLOGIC_TAB_KEY = 'lotlogic_pp_office_tab';
+
+// Where the page remembers its section. The office remembers it for the
+// browser tab only: a refresh keeps its place, a new visit opens on Today
+// (and the "passes" every office stored before Today existed cannot hide it).
+function sectionStore(office) {
+  return office ? window.sessionStorage : window.localStorage;
+}
+
 export function sectionStorageKey(propertyType) {
   return `lotlogic_pd_section:${propertyType || 'unknown'}`;
 }
@@ -265,13 +363,17 @@ export function sectionStorageKey(propertyType) {
 // property's chip list is ignored outright. Apartments default to Requests —
 // the portal's whole point; truck plazas have no Requests chip and stay on the
 // Parking Log, the surface their operators actually use.
-export function resolveSectionFilter({ propertyType, features, initialSection, stored, isPartner = false }) {
-  const ids = sectionChipsFor(propertyType, features, { isPartner }).map(c => c.id);
+export function resolveSectionFilter({ propertyType, features, initialSection, stored, isPartner = false, isAdmin = false, classic = false }) {
+  const ids = sectionChipsFor(propertyType, features, { isPartner, isAdmin, classic }).map(c => c.id);
   if (initialSection && ids.includes(initialSection)) return initialSection;
   if (stored && ids.includes(stored)) return stored;
+  // The office's home. (Its remembered section lasts one browser tab, see
+  // sectionStore, so a new visit lands here.)
+  if (ids.includes('today')) return 'today';
   // A partner opens an apartment on its lot status: that is what the driver
-  // came to the property for.
+  // came to the property for. The office opens on Passes.
   if (isPartner && ids.includes('lotstatus')) return 'lotstatus';
+  if (ids.includes('passes')) return 'passes';
   if (propertyType !== 'truck_plaza' && ids.includes('requests')) return 'requests';
   return 'log';
 }
@@ -279,6 +381,8 @@ export function resolveSectionFilter({ propertyType, features, initialSection, s
 export function ALPRPropertyDetailPage({
   propertyId,
   onBack,
+  // What the back link says: the platform admin's table is "Properties".
+  backLabel = 'Back to Lots',
   user,
   // `/auth/me.properties[].features {passes, qr, cameras}` for exactly this
   // property — ALPRPropertiesPage already holds it (that's where the list
@@ -299,18 +403,37 @@ export function ALPRPropertyDetailPage({
   // Task 23's VerifyEmailSheet opener. Until it lands the default no-op leaves
   // the composer's inline "Confirm your email…" copy as the whole answer.
   onNeedVerify = () => {},
+  // The app's bottom-nav tabs for this login and the way to open one: the
+  // simplified page's phone navigation (Properties · Requests · Boots ·
+  // Account) maps onto them and leaves out what this login does not have.
+  appTabs = [],
+  onNavigate = null,
+  // The app's Requests badge (App.jsx: a tow company's open tows and photos
+  // across every property, …). The phone bar hides the app's, so it shows it.
+  requestsBadge = 0,
+  // App.jsx's re-count of that badge, called when this property's Requests
+  // list changes what it counts (as the app's own Requests page does).
+  onBadgeChange = null,
+  // "View as Partner": the admin's token, the tow company's view. The tow
+  // company's own "+ Parking pass" would 404 on that token, so it is left out.
+  impersonating = false,
 }) {
   // QR codes + camera registration are owner-only surfaces. Partners see
   // the property + plates + parking log but not the operational chrome.
   const isOwner = user?._role === 'owner';
   const { addToast } = useToast();
   const [property, setProperty] = useState(null);
+  // Stevenson's keeps the classic page (features.js isClassicOffice).
+  const classic = isClassicOffice(property);
+  // A manager's session (the office) at every other property: one screen,
+  // the rest behind "More".
+  const managerOnly = isOwner && !user?._platformAdmin && !classic;
   const [plates, setPlates] = useState([]);
   const [cameras, setCameras] = useState([]);
   const [events, setEvents] = useState([]);
-  // Group-by-session toggle for the Plate Detections list. Default ON to match
-  // the user's expectation: "1-2 shots per vehicle, not 100." Off shows the raw
-  // per-frame timeline. Persisted to localStorage so it survives reloads.
+  // Group-by-session toggle for the classic page's Plate Detections list.
+  // Default ON to match the user's expectation: "1-2 shots per vehicle, not
+  // 100." Off shows the raw per-frame timeline. Persisted to localStorage.
   const [groupBySession, setGroupBySession] = useState(() => {
     try { return localStorage.getItem('lotlogic_pd_group') !== '0'; } catch { return true; }
   });
@@ -325,8 +448,23 @@ export function ALPRPropertyDetailPage({
   const [newApiKey, setNewApiKey] = useState(null);
   const [saving, setSaving] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  // The office's "More" menu (Gabe, 2026-11-11): the chip row shows only
+  // while it is open. Opens on its own when the page lands on a section
+  // other than Passes (a deep link, or "Request tow" from a row).
+  const [moreOpen, setMoreOpen] = useState(false);
+  // The enforcement status Today reports for the header (on / paused / starts);
+  // null until Today has read the pauses, and on every other section.
+  const [enfStatus, setEnfStatus] = useState(null);
   const [settingsDraft, setSettingsDraft] = useState(null);
+  // What the Requests composer opens pre-filled with (`{kind, plate, nonce}`),
+  // set by "Request tow" on a parking pass. The nonce makes the same plate
+  // twice in a row still land; the composer itself stays the signature.
+  const [requestPrefill, setRequestPrefill] = useState(null);
+  // The pass a "Remove" tap is asking about; the dialog does the removing.
+  // One tap used to delete the pass outright (usability audit 2026-11-11).
+  const [confirmRemove, setConfirmRemove] = useState(null);
   const [passTotalCount, setPassTotalCount] = useState(0);
+  // The classic page's In Lot Now and 24-Hour Holds.
   const [openSessions, setOpenSessions] = useState([]);
   const [activeHolds, setActiveHolds] = useState([]);
   // Stuck tows — overstay violations whose partner dispatch exhausted its
@@ -356,6 +494,62 @@ export function ALPRPropertyDetailPage({
   const lockedChipDescId = useUid('pd-chip-locked');
 
   const isTruckPlaza = property?.property_type === 'truck_plaza';
+  // The office at an apartment: Today is its home (spec 2026-11-16 Part 1).
+  const officeHome = managerOnly && !!property && !isTruckPlaza;
+  // A tow company and View as Partner at an apartment: the simplified page
+  // (mockup approved 2026-11-30; docs/property-page.md). One "Needs
+  // attention" list and three tabs instead of every section stacked.
+  // A platform admin at an apartment (Gabe, 2026-11-30: "Office screen is our
+  // page"): the office's Today | Vehicles, LotLogic's places behind More, no
+  // cameras anywhere (`lotlogic`). Both are driven by `pp` and never name a
+  // camera (`ppPage`).
+  const isPartner = user?._role === 'partner';
+  const platformAdmin = !!user?._platformAdmin;
+  const mode = property ? pageModeFor({ propertyType: property.property_type, isOwner, platformAdmin, classic }) : null;
+  const simple = mode === 'simple';
+  const lotlogic = mode === 'lotlogic';
+  const ppPage = simple || lotlogic;
+  // Where the simplified page is: a tab ('now' | 'passes' | 'history') or a
+  // place ('requests' | 'review' | 'stuck' | 'settings'), and the view inside
+  // the tab. Resolved once the property lands (deep link, else the tab this
+  // browser tab last had, else Now).
+  const [pp, setPp] = useState({ view: 'now', sub: 'cards' });
+  const [nowFilter, setNowFilter] = useState('all');
+  const [nowQ, setNowQ] = useState('');
+  // Bumped to remount the approval queue on a new `?status=&q=` (it reads them as it mounts).
+  const [passesKey, setPassesKey] = useState(0);
+  const [platesOpen, setPlatesOpen] = useState(false);
+  const [openRequestId, setOpenRequestId] = useState(null);
+  const [registerOpen, setRegisterOpen] = useState(false);
+  const ppRole = { isOwner, isPartner, lotlogic };
+  // The page's tabs: the simplified page's three, or LotLogic's Today | Vehicles.
+  const ppTabs = lotlogic ? LOTLOGIC_TABS : TAB_IDS;
+  const lastTabRef = useRef('now');
+  useEffect(() => { if (ppTabs.includes(pp.view)) lastTabRef.current = pp.view; }, [pp.view, lotlogic]); // eslint-disable-line react-hooks/exhaustive-deps
+  const goPp = useCallback((target) => {
+    const next = allowedView(target, { isOwner, isPartner, lotlogic });
+    setPp(next.view === 'now' || next.view === 'history' ? { ...next, sub: next.sub || (next.view === 'now' ? 'cards' : 'activity') } : next);
+    if (next.view === 'now' && target?.filter) setNowFilter(target.filter);
+    if (next.view === 'now') setNowQ(target?.q || '');
+    if (next.view === 'requests') setOpenRequestId(target?.request ?? null);
+    if (next.view === 'settings') setSettingsDraft(settingsBaseline(property));
+  }, [isOwner, isPartner, lotlogic, property]);
+  // Where the keyboard focus goes once a move the person made has drawn:
+  // 'place' (the place's title) or a tab id (that tab). A move nobody asked
+  // for (a deep link, the remembered tab) leaves the focus alone.
+  const focusAfterRef = useRef(null);
+  useEffect(() => {
+    const f = focusAfterRef.current;
+    if (!f) return;
+    focusAfterRef.current = null;
+    const el = document.getElementById(f === 'place' ? 'pp-place-title' : `pp-tab-${f}`);
+    try { el?.focus({ preventScroll: f === 'place' }); } catch { el?.focus(); }
+  }, [pp]);
+  const goPpFocused = useCallback((target) => {
+    const next = allowedView(target, { isOwner, isPartner, lotlogic });
+    focusAfterRef.current = (lotlogic ? LOTLOGIC_TABS : TAB_IDS).includes(next.view) ? next.view : 'place';
+    goPp(target);
+  }, [goPp, isOwner, isPartner, lotlogic]);
 
   // Top-of-page section filter. Lets the operator focus on one surface
   // instead of scrolling past everything, and persists across reloads.
@@ -370,39 +564,111 @@ export function ALPRPropertyDetailPage({
     if (sectionResolvedRef.current || !property) return;
     sectionResolvedRef.current = true;
     let stored = null;
-    try { stored = localStorage.getItem(sectionStorageKey(property.property_type)); } catch { /* blocked storage */ }
-    setSectionFilter(resolveSectionFilter({
+    try { stored = sectionStore(managerOnly).getItem(sectionStorageKey(property.property_type)); } catch { /* blocked storage */ }
+    const next = resolveSectionFilter({
       propertyType: property.property_type,
       features,
       initialSection,
       stored,
       isPartner: user?._role === 'partner',
-    }));
-  }, [property, features, initialSection, user?._role]);
+      isAdmin: !!user?._platformAdmin,
+      classic,
+    });
+    setSectionFilter(next);
+    if (managerOnly && !HOME_SECTIONS.includes(next)) setMoreOpen(true);
+    const m = pageModeFor({ propertyType: property.property_type, isOwner, platformAdmin: !!user?._platformAdmin, classic });
+    if (m === 'simple' || m === 'lotlogic') {
+      // A deep link wins; then the tab this browser tab last showed; then Now
+      // (the simplified page) or Today (LotLogic's screen).
+      const L = m === 'lotlogic';
+      let target = viewForSection(initialSection, { lotlogic: L });
+      if (!target && request) target = { view: 'requests', request };
+      if (!target) {
+        let last = null;
+        try { last = window.sessionStorage.getItem(L ? LOTLOGIC_TAB_KEY : PP_TAB_KEY); } catch { /* blocked storage */ }
+        target = (L ? LOTLOGIC_TABS : TAB_IDS).includes(last) ? { view: last } : { view: L ? 'today' : 'now' };
+      }
+      if (target.view === 'requests' && request) target = { ...target, request };
+      goPp(target);
+    }
+  }, [property, features, initialSection, user?._role, user?._platformAdmin, managerOnly, classic]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!ppPage || !ppTabs.includes(pp.view)) return;
+    try { window.sessionStorage.setItem(lotlogic ? LOTLOGIC_TAB_KEY : PP_TAB_KEY, pp.view); } catch { /* blocked storage */ }
+  }, [ppPage, lotlogic, pp.view]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!sectionFilter || !property) return;
-    try { localStorage.setItem(sectionStorageKey(property.property_type), sectionFilter); } catch { /* blocked storage */ }
-  }, [sectionFilter, property]);
-  const showSection = (key) => sectionFilter === 'all' || sectionFilter === key;
+    try { sectionStore(managerOnly).setItem(sectionStorageKey(property.property_type), sectionFilter); } catch { /* blocked storage */ }
+  }, [sectionFilter, property, managerOnly]);
+  // Settings takes the page over while it is open (audit 2026-11-11: it used
+  // to render below the whole section, off-screen on a phone). It holds the
+  // registration QR codes, the cameras and the rules.
+  const view = showSettings ? 'settings' : sectionFilter;
+  const showSection = (key) => view === 'all' || view === key;
   // When Requests is the chosen chip, nothing else renders. Spec §5: "No dead
   // controls … the layout ships without the control, not with a disabled one."
   // The three owner surfaces below (the QR tiles, the add-plate form and the
   // plate list) are not behind a showSection of their own, so they need this.
-  const requestsOnly = sectionFilter === 'requests' || sectionFilter === 'lotstatus';
+  const requestsOnly = SOLO_SECTION_IDS.includes(view);
+  // "Request tow" only where the composer it opens will render: the office
+  // (admin / manager) places requests; a viewer or the tow company gets no
+  // such button. Same role rule RequestsSection applies to its composer.
+  const canRequestTow = ['admin', 'manager'].includes(property?.role);
+
+  // Every move between sections goes through here: Settings closes, and for
+  // the office anything but Passes opens the More menu so the chips are there
+  // to come back with.
+  // `focus` (LotLogic's screen only): a tap whose button goes with the move
+  // (Vehicles' "Open pass" and its foot button) hands the focus to the place's
+  // title, as More does. A move that prefills the composer leaves the focus to
+  // the composer's plate field.
+  const goSection = useCallback((id, { focus = false } = {}) => {
+    setShowSettings(false);
+    setSectionFilter(id);
+    if (managerOnly && !HOME_SECTIONS.includes(id)) setMoreOpen(true);
+    // The simplified page and LotLogic's screen have no chips: the old section id names its tab or place.
+    if (ppPage) {
+      if (id === 'log') setPassesKey(k => k + 1);
+      const target = viewForSection(id, { lotlogic }) || { view: lotlogic ? 'today' : 'now' };
+      if (lotlogic && focus) goPpFocused(target);
+      else goPp(target);
+    }
+  }, [managerOnly, ppPage, lotlogic, goPp, goPpFocused]);
 
   // A Lot status row tap: a hold goes to Requests; a pass goes to the Parking
   // Passes queue, searched for the plate (it reads `?status=&q=` as it mounts).
-  const openLotRow = useCallback((row, list) => {
-    const target = rowTarget(row, list);
+  const openTarget = useCallback((target) => {
     if (target.section === 'log') {
       try {
         const { pathname, search, hash } = window.location;
         window.history.replaceState(window.history.state, '', `${pathname}${writeQueueQuery(search, target)}${hash}`);
       } catch { /* history blocked: the section still opens, unsearched */ }
     }
-    setSectionFilter(target.section);
+    goSection(target.section, { focus: true });
     try { window.scrollTo(0, 0); } catch { /* ignore */ }
-  }, []);
+  }, [goSection]);
+  const openLotRow = useCallback((row, list) => openTarget(rowTarget(row, list)), [openTarget]);
+  // "Open pass" on a Live row: the Visitor passes queue, Approved, searched
+  // for the plate (the queue selects the first match as it mounts).
+  const openPass = useCallback((plate) => openTarget(passTarget(plate)), [openTarget]);
+
+  // "Request tow" on a parking pass: open Requests the way its chip does, with
+  // the composer on Tow and the plate filled in. The composer sits at the top
+  // of the section, so the page scrolls to the top and the composer brings its
+  // plate field into view once the prefill lands. The tap on "Request tow" in
+  // the composer stays the attestation — nothing is posted from here.
+  const requestTow = useCallback((row) => {
+    setRequestPrefill({ kind: 'tow', plate: plateText(row), nonce: Date.now() });
+    goSection('requests');
+    try { window.scrollTo(0, 0); } catch { /* ignore */ }
+  }, [goSection]);
+  // Today's "Hold a car" / "Request a tow": the same composer, on that kind,
+  // with the plate (if any) filled in. The composer's tap stays the signature.
+  const composeFromToday = useCallback((kind, plate = '') => {
+    setRequestPrefill({ kind, plate, nonce: Date.now() });
+    goSection('requests');
+    try { window.scrollTo(0, 0); } catch { /* ignore */ }
+  }, [goSection]);
 
   const loadAll = useCallback(async () => {
     if (!propertyId) return;
@@ -552,7 +818,8 @@ export function ALPRPropertyDetailPage({
     };
     draw(tempQrRef.current, regLinks.shortTermUrl, 'temp');
     draw(permQrRef.current, regLinks.longTermUrl, 'perm');
-  }, [regLinks?.shortTermUrl, regLinks?.longTermUrl, isOwner, requestsOnly, loading]);
+    // `showSettings`: the office's tiles mount only when Settings opens.
+  }, [regLinks?.shortTermUrl, regLinks?.longTermUrl, isOwner, requestsOnly, loading, showSettings, ppPage && pp.view]);
 
   // ── Permanent plates (new /perm submissions land here) ──
   // Same live pattern as parking regs and plate events so the admin doesn't
@@ -651,7 +918,7 @@ export function ALPRPropertyDetailPage({
     return () => document.removeEventListener('visibilitychange', onVis);
   }, [refreshEvents]);
 
-  // ── Open sessions + active holds ──
+  // ── Open sessions + active holds (the classic page) ──
   const refreshSessions = useCallback(async () => {
     if (!propertyId) return;
     const [s, h] = await Promise.all([
@@ -689,6 +956,7 @@ export function ALPRPropertyDetailPage({
         delete payload.plate_expiration;
       }
       await db.addResidentPlate(payload);
+      passesChanged();
       setNewPlate({ plate_text: '', unit_number: '', holder_name: '', vehicle_description: '', phone: '' });
       setShowAddPlate(false);
       const pl = await db.getResidentPlates(propertyId);
@@ -725,6 +993,7 @@ export function ALPRPropertyDetailPage({
     // but an unhandled rejection in the console. Mirrors handleApprovePlate.
     try {
       await db.removeResidentPlate(id);
+      passesChanged();
       // Use functional setState so a realtime event landing between click and
       // commit doesn't get clobbered by the closure-captured `plates`.
       setPlates(prev => prev.filter(p => p.id !== id));
@@ -737,6 +1006,7 @@ export function ALPRPropertyDetailPage({
   async function handleApprovePlate(id) {
     try {
       await db.approveResidentPlate(id);
+      passesChanged();
       setPlates(prev => prev.map(p => p.id === id ? { ...p, status: 'approved', active: true } : p));
       addToast('Plate approved', 'success');
     } catch (err) {
@@ -757,6 +1027,47 @@ export function ALPRPropertyDetailPage({
     setSaving(false);
   }
 
+  // ── The simplified page's reads (lib/propertyPage.js, property/SimpleProperty.jsx) ──
+  // Hooks run on every render; they read only once the page is the simplified one.
+  const ppCameras = features?.cameras ?? property?.features?.cameras;
+  const feeds = useSimpleFeeds({
+    propertyId: ppPage ? propertyId : null, isOwner, isPartner, platformAdmin: simple ? platformAdmin : false, cameras: ppCameras,
+    polls: pagePolls(pp, { passesQueue: features?.passes !== false, lotlogic }),
+  });
+  const enfStatusPp = useEnforcementStatus(simple ? feeds.pauses : null, property?.go_live_date, nowTick);
+  // Check a plate answers from feeds.permits, so a pass this page adds,
+  // removes or approves is read again at once instead of on the next minute's
+  // poll (a no-op on the other pages, where the feeds do not read).
+  const passesChanged = () => { feeds.loadPermits(); };
+  // This property's Requests hands up each active list it reads. When what the
+  // app's Requests badge counts in it changes (a tow placed, a photo sent), the
+  // app re-counts now, as after a write on its own Requests page.
+  const badgeKeyRef = useRef(null);
+  const { takeRequests } = feeds;
+  const takeActiveRequests = useCallback((items) => {
+    takeRequests(items);
+    const key = requestsBadgeKey(items);
+    if (badgeKeyRef.current !== null && key !== badgeKeyRef.current) onBadgeChange?.();
+    badgeKeyRef.current = key;
+  }, [takeRequests, onBadgeChange]);
+  const appTabsList = Array.isArray(appTabs) ? appTabs : [];
+  // The simplified page counts and lists plates (one row per plate, every
+  // plate), the same set its "Needs attention" rows come from.
+  const reviewList = useMemo(() => reviewPlates(events), [events]);
+  const stuckList = useMemo(() => stuckPlates(stuckDispatch), [stuckDispatch]);
+  const attention = useMemo(() => (simple ? buildAttention({
+    boots: feeds.boots,
+    cars: feeds.presence?.on_property ?? null,
+    permits: feeds.permits,
+    requests: feeds.requests,
+    stuck: isOwner && !isPartner ? stuckDispatch : null,
+    events: isOwner && !isPartner ? events : null,
+    bootsTab: appTabsList.includes('enforcement') && !!onNavigate,
+    now: nowTick,
+  }) : []), [simple, feeds.boots, feeds.presence, feeds.permits, feeds.requests, stuckDispatch, events, isOwner, isPartner, appTabsList.join(','), onNavigate, nowTick]); // eslint-disable-line react-hooks/exhaustive-deps
+  const historyRows = useMemo(() => (ppPage && pp.view === 'history' ? buildHistory({ events, permits: feeds.permits, requests: feeds.requests, now: nowTick }) : []), [ppPage, pp.view, events, feeds.permits, feeds.requests, nowTick]);
+  const pageRef = useRef(null);
+
   if (loading) return <div className="page-enter"><div style={{textAlign:'center',padding:40,color:'var(--text-muted)'}}>Loading...</div></div>;
   if (!property) return <div className="page-enter"><div style={{textAlign:'center',padding:40,color:'var(--text-muted)'}}>Lot not found</div></div>;
 
@@ -766,98 +1077,9 @@ export function ALPRPropertyDetailPage({
   // are its own two pages and keep their own names.
   const isApartment = property.property_type === 'apartment';
 
-  return (
-    <div className="page-enter">
-      <button onClick={onBack} style={{background:'none',border:'none',color:'var(--accent)',fontSize:13,fontWeight:700,cursor:'pointer',padding:0,marginBottom:12}}>← Back to Lots</button>
-
-      <div style={{background:'var(--bg-card)',border:'1px solid var(--border)',borderRadius:12,padding:'16px',marginBottom:16}}>
-        <div style={{display:'flex',justifyContent:'space-between',alignItems:'flex-start',gap:12}}>
-          <div style={{minWidth:0,flex:1}}>
-            <div style={{fontSize:18,fontWeight:800,color:'var(--text-primary)'}}>{property.name}</div>
-            <div style={{fontSize:13,color:'var(--text-muted)',marginTop:2}}>{property.address || 'No address'}</div>
-            <div style={{fontSize:10,fontWeight:700,letterSpacing:'.06em',textTransform:'uppercase',padding:'2px 7px',borderRadius:20,background:isTruckPlaza?'rgba(251,146,60,.12)':'rgba(96,165,250,.12)',color:isTruckPlaza?'#fb923c':'var(--info-ink)',border:isTruckPlaza?'1px solid rgba(251,146,60,.3)':'1px solid rgba(96,165,250,.3)',display:'inline-block',marginTop:6}}>{isTruckPlaza ? 'Truck Plaza' : 'Apartment'}</div>
-          </div>
-          <button
-            onClick={() => {
-              setSettingsDraft(settingsBaseline(property));
-              setShowSettings(!showSettings);
-            }}
-            className="pd-share-btn"
-          >{showSettings ? 'Close' : 'Settings'}</button>
-        </div>
-      </div>
-
-      {/* Top section filter — pick what's visible below. Sticks to the top of
-          the property page; default "All" shows everything. */}
-      <div data-testid="pd-section-chips" style={{
-        position: 'sticky', top: 'calc(58px + env(safe-area-inset-top))', zIndex: 30,
-        display: 'flex', gap: 6, flexWrap: 'wrap',
-        padding: '10px 4px',
-        background: 'var(--bg-page, var(--bg-card))',
-        marginBottom: 12,
-        borderBottom: '1px solid var(--border-subtle, transparent)',
-      }}>
-        {(() => {
-          const chips = sectionChipsFor(property?.property_type, features, { isPartner: user?._role === 'partner' });
-          return chips.map(c => {
-            const active = sectionFilter === c.id;
-            const locked = c.locked === true;
-            return (
-              <button key={c.id}
-                onClick={() => setSectionFilter(c.id)}
-                aria-describedby={locked ? lockedChipDescId : undefined}
-                style={{
-                  fontSize: 12, fontWeight: 800,
-                  padding: '6px 12px', borderRadius: 999,
-                  // Locked chips never take the active fill — `--accent` is
-                  // the brand amber, and amber-on-muted-grey is nowhere
-                  // near 4.5:1 (an axe scan on this exact chip caught it).
-                  // They stay visually "just open", never "selected".
-                  border: `1px solid ${(active && !locked) ? 'var(--accent)' : 'var(--border)'}`,
-                  background: (active && !locked) ? 'var(--accent)' : 'var(--bg-card)',
-                  // `--on-accent`, not #fff: white on the dark theme's amber is
-                  // 1.66:1 (the Requests chip is now the default active one).
-                  color: locked ? 'var(--text-muted)' : (active ? 'var(--on-accent)' : 'var(--text-primary)'),
-                  cursor: 'pointer',
-                  letterSpacing: '.02em',
-                  whiteSpace: 'nowrap',
-                  transition: 'background .12s ease, border-color .12s ease',
-                }}
-              >{locked ? `🔒 ${c.label}` : c.label}</button>
-            );
-          });
-        })()}
-        {/* Visually hidden — the text every locked chip's aria-describedby
-            points at (spec §5.6). One node, not one per chip. */}
-        <span id={lockedChipDescId} style={{position:'absolute',width:1,height:1,padding:0,margin:-1,overflow:'hidden',clip:'rect(0,0,0,0)',whiteSpace:'nowrap'}}>Not included yet</span>
-      </div>
-
-      {/* The You're-in card (spec §3.4 step 5) — the signup landing only
-          (`/app?property=…&section=requests&firstrun=1`), above the Requests
-          section, dismissed on tap or once the email is confirmed. `firstrun`
-          arrives as a prop through ALPRPropertiesPage from App.jsx's deep-link
-          reader and is never persisted, so a refresh (which cleans the query)
-          does not replay it. */}
-      {firstrun && !firstRunDismissed && isOwner && property && (
-        <FirstRunCard
-          property={property}
-          partnerName={property.partner_name || property.tow_company_name}
-          user={user}
-          onDismiss={() => setFirstRunDismissed(true)}
-        />
-      )}
-
-      {/* Lot status (task F7): the state of the lot for the driver at the curb
-          and the office at the desk. Apartments only; never under All. */}
-      {sectionFilter === 'lotstatus' && !isTruckPlaza && (
-        <ErrorBoundary label="lot status">
-          <LotStatusTab propertyId={propertyId} propertyName={property?.name || ''} onOpenRow={openLotRow} />
-        </ErrorBoundary>
-      )}
-
-      {/* Requests — the portal's home (spec §5.2). Rendered before every
-          camera/pass surface because it is the default section. */}
-      {showSection('requests') && !isTruckPlaza && (
+  // The page's sections as elements, so the classic tree below and the
+  // simplified one (further down) place the same code, each where it belongs.
+  const requestsEl = (
         <ErrorBoundary label="requests">
           <RequestsSection
             property={property}
@@ -869,21 +1091,25 @@ export function ALPRPropertyDetailPage({
                than showing the view-only line. */
             role={property?.role || (user?._role === 'partner' ? 'partner' : 'viewer')}
             onNeedVerify={onNeedVerify}
-            request={request}
+            request={ppPage ? (openRequestId ?? request) : request}
+            onActive={ppPage ? takeActiveRequests : undefined}
             upload={upload}
+            prefill={requestPrefill}
             addToast={addToast}
           />
         </ErrorBoundary>
-      )}
-
-      {showSettings && settingsDraft && (
+  );
+  const settingsFormEl = settingsDraft && (
         <form onSubmit={handleSaveSettings} style={{background:'var(--bg-card)',border:'1px solid var(--border)',borderRadius:10,padding:14,marginBottom:16,display:'flex',flexDirection:'column',gap:8}}>
+          {/* Read-only, set by LotLogic: not shown to the office, which cannot change it. */}
+          {!managerOnly && <>
           <label style={{fontSize:11,color:'var(--text-muted)',fontWeight:700,letterSpacing:'.04em',textTransform:'uppercase'}}>Property Type</label>
           <div style={{padding:'10px 12px',background:'var(--bg-inset)',border:'1px solid var(--border)',borderRadius:8,color:'var(--text-primary)',fontSize:14,opacity:0.8}}>
             {settingsDraft.property_type === 'truck_plaza' ? 'Truck Plaza' : 'Apartment'}
           </div>
           {/* Not spec copy: wording from the G2b brief. */}
           <div style={{fontSize:11,color:'var(--text-faint)'}}>{PROPERTY_TYPE_READONLY_NOTE}</div>
+          </>}
           {settingsDraft.property_type === 'truck_plaza' && (
             <>
               <label style={{fontSize:11,color:'var(--text-muted)',fontWeight:700,letterSpacing:'.04em',textTransform:'uppercase',marginTop:4}}>Parking Policy Text</label>
@@ -898,14 +1124,49 @@ export function ALPRPropertyDetailPage({
               <input type="tel" value={settingsDraft.policy_phone} onChange={e => setSettingsDraft({...settingsDraft, policy_phone: e.target.value})} placeholder="+12692176208" style={{padding:'10px 12px',background:'var(--bg-inset)',border:'1px solid var(--border)',borderRadius:8,color:'var(--text-primary)',fontSize:14}} />
             </>
           )}
+          {/* Parking rules — apartments only. What the registration forms ask
+              for and what the Passes queue checks against; saved through the
+              same PATCH as the fields above. */}
+          {settingsDraft.property_type !== 'truck_plaza' && (
+            <fieldset style={{border:'none',padding:0,margin:0,display:'flex',flexDirection:'column',gap:8}}>
+              <legend style={{fontSize:11,color:'var(--text-muted)',fontWeight:700,letterSpacing:'.04em',textTransform:'uppercase',marginTop:4,padding:0}}>Parking rules</legend>
+              <div role="radiogroup" aria-labelledby="pd-rule-shortterm" style={{display:'flex',flexDirection:'column',gap:6}}>
+                <span id="pd-rule-shortterm" style={{fontSize:13,color:'var(--text-primary)',fontWeight:700}}>Short-term passes</span>
+                <label style={{display:'flex',alignItems:'center',gap:8,fontSize:14,color:'var(--text-primary)'}}>
+                  <input type="radio" name="pd-guest-auto-approve" checked={settingsDraft.guest_auto_approve === true} onChange={() => setSettingsDraft({...settingsDraft, guest_auto_approve: true})} />
+                  Approved automatically
+                </label>
+                <label style={{display:'flex',alignItems:'center',gap:8,fontSize:14,color:'var(--text-primary)'}}>
+                  <input type="radio" name="pd-guest-auto-approve" checked={settingsDraft.guest_auto_approve !== true} onChange={() => setSettingsDraft({...settingsDraft, guest_auto_approve: false})} />
+                  Reviewed by the office
+                </label>
+              </div>
+              <label htmlFor="pd-max-vehicles" style={{fontSize:13,color:'var(--text-primary)',fontWeight:700,marginTop:4}}>Vehicles per unit</label>
+              <select
+                id="pd-max-vehicles"
+                value={settingsDraft.max_vehicles_per_unit == null ? '' : String(settingsDraft.max_vehicles_per_unit)}
+                onChange={e => setSettingsDraft({...settingsDraft, max_vehicles_per_unit: e.target.value === '' ? null : Number(e.target.value)})}
+                style={{padding:'10px 12px',background:'var(--bg-inset)',border:'1px solid var(--border)',borderRadius:8,color:'var(--text-primary)',fontSize:14,alignSelf:'flex-start',minWidth:160}}
+              >
+                <option value="">No limit</option>
+                {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(n => <option key={n} value={String(n)}>{n}</option>)}
+              </select>
+              <label style={{display:'flex',alignItems:'center',gap:8,fontSize:14,color:'var(--text-primary)',marginTop:4}}>
+                <input type="checkbox" checked={settingsDraft.require_lease === true} onChange={e => setSettingsDraft({...settingsDraft, require_lease: e.target.checked})} />
+                Require a copy of the lease with long-term requests
+              </label>
+              <label style={{display:'flex',alignItems:'center',gap:8,fontSize:14,color:'var(--text-primary)'}}>
+                <input type="checkbox" checked={settingsDraft.require_vehicle_registration === true} onChange={e => setSettingsDraft({...settingsDraft, require_vehicle_registration: e.target.checked})} />
+                Require the vehicle registration card with long-term requests
+              </label>
+              {/* Not spec copy. */}
+              <div style={{fontSize:11,color:'var(--text-faint)'}}>Changes apply to new requests right away.</div>
+            </fieldset>
+          )}
           <button type="submit" disabled={saving} style={{background:'var(--accent)',color:'#fff',border:'none',borderRadius:8,padding:'10px',fontSize:14,fontWeight:700,cursor:'pointer',marginTop:4}}>{saving ? 'Saving...' : 'Save Settings'}</button>
         </form>
-      )}
-
-      {/* Two QR codes — one for Temporary, one for Permanent. Owner-only.
-          Partners don't share QR codes with drivers — that's the property
-          owner's onboarding flow. */}
-      {isOwner && !requestsOnly && property.qr_code_id && (
+  );
+  const qrTilesEl = (
         <div className="pd-qr-grid">
           <div className="pd-qr-tile">
             <div className="pd-qr-head">
@@ -933,12 +1194,8 @@ export function ALPRPropertyDetailPage({
           </div>
           )}
         </div>
-      )}
-
-      {/* Permanent Plates (Employees) — owner-only. Partners only need to
-          see the truck parking log; the employee allowlist is internal
-          property management. */}
-      {showSection('plates') && isOwner && (() => {
+  );
+  const platesHeadEl = (() => {
         const pendingCount = plates.filter(p => p.status === 'pending').length;
         const label = isTruckPlaza ? 'Approved Plates (Employees)' : 'Approved Plates';
         return (
@@ -946,14 +1203,13 @@ export function ALPRPropertyDetailPage({
             <div style={{display:'flex',alignItems:'baseline',gap:8}}>
               <span className="pd-section-title">{label}</span>
               <span className="pd-section-count">{plates.length}</span>
-              {pendingCount > 0 && <span style={{fontSize:10,fontWeight:700,letterSpacing:'.06em',padding:'2px 7px',borderRadius:20,background:'rgba(251,191,36,.12)',color:'#fbbf24',border:'1px solid rgba(251,191,36,.25)'}}>{pendingCount} PENDING</span>}
+              {pendingCount > 0 && <span style={{fontSize:10,fontWeight:700,letterSpacing:'.06em',padding:'2px 7px',borderRadius:20,background:'var(--accent-tint)',color:'var(--accent-text)',border:'1px solid var(--accent-line)'}}>{pendingCount} PENDING</span>}
             </div>
             <button onClick={() => setShowAddPlate(!showAddPlate)} className="pd-share-btn" style={{color:'#4ade80'}}>{showAddPlate ? 'Cancel' : '+ Add'}</button>
           </div>
         );
-      })()}
-
-      {isOwner && !requestsOnly && showAddPlate && (
+  })();
+  const addPlateFormEl = (
         <form onSubmit={handleAddPlate} style={{background:'var(--bg-card)',border:'1px solid var(--border)',borderRadius:10,padding:14,marginBottom:12,display:'flex',flexDirection:'column',gap:8}}>
           <input value={newPlate.plate_text} onChange={e => setNewPlate({...newPlate, plate_text: e.target.value})} placeholder="Plate (e.g. ABC1234)" required style={{padding:'8px 10px',background:'var(--bg-inset)',border:'1px solid var(--border)',borderRadius:6,color:'var(--text-primary)',fontSize:14,textTransform:'uppercase'}} />
           <input value={newPlate.holder_name} onChange={e => setNewPlate({...newPlate, holder_name: e.target.value})} placeholder={isTruckPlaza ? 'Employee name' : 'Holder name'} style={{padding:'8px 10px',background:'var(--bg-inset)',border:'1px solid var(--border)',borderRadius:6,color:'var(--text-primary)',fontSize:14}} />
@@ -966,9 +1222,8 @@ export function ALPRPropertyDetailPage({
           )}
           <button type="submit" disabled={saving} style={{background:'var(--accent)',color:'#fff',border:'none',borderRadius:6,padding:'8px',fontSize:13,fontWeight:700,cursor:'pointer'}}>{saving ? 'Saving...' : 'Add Plate'}</button>
         </form>
-      )}
-
-      {isOwner && !requestsOnly && (
+  );
+  const platesListEl = (
         <div style={{display:'flex',flexDirection:'column',gap:6}}>
           {plates.map(p => {
             const mySightings = events.filter(e => e.resident_plate_id === p.id);
@@ -977,7 +1232,7 @@ export function ALPRPropertyDetailPage({
                 <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',gap:8}}>
                   <div style={{minWidth:0,flex:1}}>
                     <span style={{fontWeight:800,fontSize:15,color:'var(--text-primary)',letterSpacing:'.03em',fontFamily:"'Courier New',monospace"}}>{p.plate_text}</span>
-                    {p.status === 'pending' && <span style={{fontSize:10,fontWeight:700,color:'#fbbf24',background:'rgba(251,191,36,.12)',padding:'2px 6px',borderRadius:4,marginLeft:6,border:'1px solid rgba(251,191,36,.25)'}}>PENDING</span>}
+                    {p.status === 'pending' && <span style={{fontSize:10,fontWeight:700,color:'var(--accent-text)',background:'var(--accent-tint)',padding:'2px 6px',borderRadius:4,marginLeft:6,border:'1px solid var(--accent-line)'}}>PENDING</span>}
                     {p.usdot_number && (
                       <span title={`USDOT ${p.usdot_number}`} style={{marginLeft:6,fontSize:10,fontWeight:700,textTransform:'uppercase',letterSpacing:'.06em',padding:'2px 6px',borderRadius:14,background:'#1d4ed820',color:'#60a5fa',border:'1px solid #3b82f640'}}>USDOT</span>
                     )}
@@ -993,76 +1248,17 @@ export function ALPRPropertyDetailPage({
                     {p.status === 'pending' && (
                       <button onClick={() => handleApprovePlate(p.id)} style={{background:'rgba(74,222,128,.12)',color:'#4ade80',border:'1px solid rgba(74,222,128,.3)',borderRadius:6,padding:'4px 10px',fontSize:11,fontWeight:700,cursor:'pointer',fontFamily:'inherit'}}>Approve</button>
                     )}
-                    <button onClick={() => handleRemovePlate(p.id)} style={{background:'rgba(239,68,68,.1)',color:'#ef4444',border:'1px solid rgba(239,68,68,.3)',borderRadius:6,padding:'4px 10px',fontSize:11,fontWeight:700,cursor:'pointer'}}>Remove</button>
+                    <button onClick={() => setConfirmRemove(p)} aria-label={`Remove ${p.plate_text}`} style={{background:'rgba(239,68,68,.1)',color:'#ef4444',border:'1px solid rgba(239,68,68,.3)',borderRadius:6,padding:'4px 10px',fontSize:11,fontWeight:700,cursor:'pointer'}}>Remove</button>
                   </div>
                 </div>
-                <SightingStrip sightings={mySightings} cameras={cameras} nowTick={nowTick} />
+                <SightingStrip sightings={mySightings} cameras={cameras} nowTick={nowTick} noCameras={ppPage} />
               </div>
             );
           })}
           {plates.length === 0 && <div className="pd-empty">No approved plates yet</div>}
         </div>
-      )}
-
-      {/* ActivePassTracker was deleted — it duplicated what TruckParkingLog
-          already does (search, status filters, tow/no-tow per row). Per the
-          consolidation: search-first workflow is the right operator UX, and
-          owners get the same data via the Parking Log. Image preview moved
-          inline into Parking Log rows. */}
-
-      {/* Parking Log — primary surface for both operators and owners. */}
-      {showSection('log') && (isTruckPlaza ? (
-        <>
-          <div className="pd-section-head">
-            <div style={{display:'flex',alignItems:'baseline',gap:8}}>
-              <span className="pd-section-title">Parking Pass Log</span>
-              <span className="pd-section-count">{passTotalCount.toLocaleString()}</span>
-            </div>
-            <div className="pd-section-meta">
-              <span style={{width:6,height:6,borderRadius:'50%',background:'#4ade80',animation:'pulse-dot 1.5s infinite'}} />
-              Live
-            </div>
-          </div>
-          <ErrorBoundary label="truck parking log"><React.Suspense fallback={<SkeletonCards />}><TruckParkingLog propertyId={propertyId} propertyType={property?.property_type} payToParkEnabled={property?.pay_to_park_enabled === true} isOwner={isOwner} /></React.Suspense></ErrorBoundary>
-        </>
-      ) : features?.passes === false ? (
-        // Portal-only (spec §5.6): this property has never had a pass flow
-        // switched on, so there is no roster to show — the chip itself
-        // read "🔒 Parking passes" above. Same upsell card the locked "QR
-        // codes" and "Cameras" chips render.
-        <UpsellPanel feature="passes" propertyName={property.name} propertyId={propertyId} />
-      ) : (
-        // Apartment permit registry (M3): pending approval queue + resident /
-        // guest rosters with doc viewing, approve/reject, extend, void.
-        <ErrorBoundary label="apartment permits"><ApartmentPermits property={property} /></ErrorBoundary>
-      ))}
-
-      {/* History — permanent, all-time record of every registration (truck
-          plazas). For the tow company / owner to audit everything, forever. */}
-      {showSection('history') && isTruckPlaza && (
-        <>
-          <div className="pd-section-head">
-            <div style={{display:'flex',alignItems:'baseline',gap:8}}>
-              <span className="pd-section-title">History</span>
-            </div>
-            <div className="pd-section-meta">All registrations · all time</div>
-          </div>
-          <ErrorBoundary label="history"><React.Suspense fallback={<SkeletonCards />}><TruckParkingLog propertyId={propertyId} propertyType={property?.property_type} payToParkEnabled={property?.pay_to_park_enabled === true} isOwner={isOwner} mode="history" /></React.Suspense></ErrorBoundary>
-        </>
-      )}
-
-      {/* QR codes — locked (spec §5.6) when this property has no QR code on
-          file yet. Not role-gated: a partner may want to ask for this too. */}
-      {showSection('qr') && features?.qr === false && (
-        <UpsellPanel feature="qr" propertyName={property.name} propertyId={propertyId} />
-      )}
-
-      {/* Cameras — owner-only. Partners don't manage hardware. Locked (spec
-          §5.6) renders the upsell instead; there is nothing to register. */}
-      {showSection('cameras') && features?.cameras === false && (
-        <UpsellPanel feature="cameras" propertyName={property.name} propertyId={propertyId} />
-      )}
-      {showSection('cameras') && isOwner && features?.cameras !== false && (
+  );
+  const camerasEl = (
         <>
           <div className="pd-section-head">
             <div style={{display:'flex',alignItems:'baseline',gap:8}}>
@@ -1104,7 +1300,7 @@ export function ALPRPropertyDetailPage({
               } else if (ageMin > 60) {
                 badge = { label: 'Stale', color: '#ef4444', bg: 'rgba(239,68,68,.12)' };
               } else if (ageMin > 15) {
-                badge = { label: 'Delayed', color: '#fbbf24', bg: 'rgba(251,191,36,.12)' };
+                badge = { label: 'Delayed', color: 'var(--accent-text)', bg: 'var(--accent-tint)' };
               } else {
                 badge = { label: 'Active', color: '#4ade80', bg: 'rgba(74,222,128,.12)' };
               }
@@ -1127,7 +1323,781 @@ export function ALPRPropertyDetailPage({
             {cameras.length === 0 && <div className="pd-empty">No cameras registered</div>}
           </div>
         </>
+  );
+  const stuckEl = (
+        <>
+          <div className="pd-section-head">
+            <div style={{display:'flex',alignItems:'baseline',gap:8}}>
+              <span className="pd-section-title">Stuck Tows</span>
+              <span className="pd-section-count">{ppPage ? stuckList.length : stuckDispatch.length}</span>
+            </div>
+            <div className="pd-section-meta" style={{color:'#f87171'}}>Dispatch failed — partner not notified</div>
+          </div>
+          <div style={{display:'flex',flexDirection:'column',gap:6,marginBottom:16}}>
+            {(ppPage ? stuckList : stuckDispatch.slice(0, 25)).map(v => {
+              const ev = Array.isArray(v.plate_events) ? v.plate_events[0] : v.plate_events;
+              const camName = ev?.alpr_cameras?.name;
+              return (
+                <div key={v.id} data-plate={ppPage ? v.plate_text : undefined} style={{background:'var(--bg-card)',border:'1px solid rgba(248,113,113,.3)',borderRadius:8,padding:'10px 12px',display:'flex',alignItems:'center',gap:12}}>
+                  {ev?.image_url && <img src={ev.image_url} alt="plate" loading="lazy" style={{width:60,height:46,objectFit:'cover',borderRadius:6,border:'1px solid var(--border-subtle)',flexShrink:0}} />}
+                  <div style={{minWidth:0,flex:1}}>
+                    <div style={{display:'flex',alignItems:'center',gap:8,flexWrap:'wrap'}}>
+                      <span style={{fontFamily:"'Courier New',monospace",background:'var(--bg-card)',color:'var(--text-primary)',border:'1.5px solid var(--border)',fontWeight:800,letterSpacing:'.08em',fontSize:13,padding:'3px 9px',borderRadius:4}}>{v.plate_text}</span>
+                      <span style={{fontSize:10,fontWeight:700,textTransform:'uppercase',letterSpacing:'.06em',padding:'3px 8px',borderRadius:20,background:'rgba(248,113,113,.12)',color:'#f87171',border:'1px solid rgba(248,113,113,.4)'}}>Dispatch failed</span>
+                      {typeof v.dispatch_attempts === 'number' && <span style={{fontSize:11,color:'var(--text-faint)'}}>{v.dispatch_attempts} attempts</span>}
+                    </div>
+                    <div style={{fontSize:11,color:'var(--text-muted)',marginTop:3}}>
+                      {camName && !ppPage ? camName + ' · ' : ''}{new Date(v.created_at).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}
+                    </div>
+                    {v.last_dispatch_error && <div style={{fontSize:10,color:'var(--text-faint)',marginTop:2,fontStyle:'italic',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{v.last_dispatch_error}</div>}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </>
+  );
+  const reviewEl = (() => {
+        const reviewable = ppPage ? reviewList : events.filter(e => ['low_confidence','review_needed','camera_suspended','overstay'].includes(e.match_status));
+        if (reviewable.length === 0) return null;
+        const statusLabel = {
+          low_confidence:      { label: 'Low confidence', color: 'var(--accent-text)' },
+          review_needed:       { label: 'Ambiguous match', color: 'var(--accent-text)' },
+          camera_suspended:    { label: 'Camera suspended', color: '#f87171' },
+          overstay:            { label: 'Overstay', color: '#f87171' },
+          partner_truck:       { label: 'Partner truck', color: '#4ade80' },
+          visitor_pass_fuzzy:  { label: 'Pass (fuzzy)', color: '#4ade80' },
+        };
+        return (
+          <>
+            <div className="pd-section-head">
+              <div style={{display:'flex',alignItems:'baseline',gap:8}}>
+                <span className="pd-section-title">Needs Review</span>
+                <span className="pd-section-count">{reviewable.length}</span>
+              </div>
+              <div className="pd-section-meta" style={{color:'var(--accent-text)'}}>No enforcement until cleared</div>
+            </div>
+            <div style={{display:'flex',flexDirection:'column',gap:6,marginBottom:16}}>
+              {(ppPage ? reviewable : reviewable.slice(0, 10)).map(ev => {
+                const cam = cameraById[ev.camera_id];
+                const conf = typeof ev.confidence === 'number' ? Math.round(ev.confidence * (ev.confidence <= 1 ? 100 : 1)) : null;
+                const s0 = statusLabel[ev.match_status] || { label: ev.match_status, color: 'var(--text-faint)' };
+                // The simplified page and LotLogic's screen never name a camera (decision 2026-11-30).
+                const s = ppPage ? { ...s0, label: reviewLabel(ev.match_status) } : s0;
+                return (
+                  <div key={ev.id} data-plate={ppPage ? ev.plate_text : undefined} style={{background:'var(--bg-card)',border:'1px solid var(--border)',borderRadius:8,padding:'10px 12px',display:'flex',alignItems:'center',gap:12}}>
+                    {ev.image_url && <img src={ev.image_url} alt="plate" loading="lazy" style={{width:60,height:46,objectFit:'cover',borderRadius:6,border:'1px solid var(--border-subtle)',flexShrink:0}} />}
+                    <div style={{minWidth:0,flex:1}}>
+                      <div style={{display:'flex',alignItems:'center',gap:8,flexWrap:'wrap'}}>
+                        <span style={{fontFamily:"'Courier New',monospace",background:'var(--bg-card)',color:'var(--text-primary)',border:'1.5px solid var(--border)',fontWeight:800,letterSpacing:'.08em',fontSize:13,padding:'3px 9px',borderRadius:4}}>{ev.plate_text}</span>
+                        <span style={{fontSize:10,fontWeight:700,textTransform:'uppercase',letterSpacing:'.06em',padding:'3px 8px',borderRadius:20,background:`${s.color}20`,color:s.color,border:`1px solid ${s.color}40`}}>{s.label}</span>
+                        {conf != null && <span style={{fontSize:11,color:'var(--text-faint)'}}>{conf}%</span>}
+                      </div>
+                      <div style={{fontSize:11,color:'var(--text-muted)',marginTop:3}}>
+                        {ppPage ? 'Seen' : (cam ? cam.name : 'Camera') + ' ·'} {new Date(ev.created_at).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}
+                      </div>
+                      {ev.match_reason && <div style={{fontSize:10,color:'var(--text-faint)',marginTop:2,fontStyle:'italic'}}>{ev.match_reason}</div>}
+                    </div>
+                    <div style={{display:'flex',gap:6,flexShrink:0}}>
+                      <button
+                        onClick={async () => {
+                          try {
+                            const fd = new FormData();
+                            fd.append('reason', 'operator review');
+                            await apiFetch(`/alpr/events/${ev.id}/dismiss`, { method: 'POST', body: fd });
+                            addToast('Event dismissed', 'success');
+                            refreshEvents();
+                          } catch (err) { addToast('Dismiss failed: ' + (err.message || ''), 'error'); }
+                        }}
+                        style={{background:'rgba(148,163,184,.12)',color:'var(--text-muted)',border:'1px solid var(--border)',borderRadius:6,padding:'4px 10px',fontSize:11,fontWeight:700,cursor:'pointer'}}>Dismiss</button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </>
+        );
+  })();
+  const passesUpsellEl = (
+
+        // Portal-only (spec §5.6): this property has never had a pass flow
+        // switched on, so there is no roster to show — the chip itself
+        // read as locked "Visitor passes" above. Same upsell card the locked
+        // "QR codes" and "Cameras" chips render.
+        // LotLogic's screen says "parking pass" only: the place's own name, not the chip's "Visitor passes".
+        <UpsellPanel feature="passes" propertyName={property.name} propertyId={propertyId} title={lotlogic ? 'Parking passes' : undefined} />
+
+  );
+  const permitsEl = (
+
+        // Apartment permit registry (M3): pending approval queue + resident /
+        // guest rosters with doc viewing, approve/reject, extend, void.
+        <ErrorBoundary label="apartment permits">
+          <ApartmentPermits
+            property={property}
+            /* "Request tow" only where the composer it opens will render: the
+               office (admin / manager) places requests; a viewer or the tow
+               company gets no such button. Same role rule RequestsSection
+               applies to its composer. */
+            onRequestTow={canRequestTow ? requestTow : undefined}
+            /* LotLogic's screen: the place is already titled "Parking passes". */
+            title={managerOnly ? 'Registrations' : lotlogic ? 'Approval queue' : simple ? 'Parking passes' : undefined}
+            onRows={ppPage ? feeds.takePermitRows : undefined}
+            pollMs={ppPage ? 60000 : 0}
+          />
+        </ErrorBoundary>
+
+  );
+
+  // The places both pp-driven pages share (the simplified page's Parking
+  // passes and History tabs and its More / Settings places; LotLogic's More
+  // places), one copy each. Settings has no camera setup on either: on the
+  // simplified page it only ever had a tow company or View as Partner since
+  // LotLogic's screen took the platform admins, and LotLogic's screen has no
+  // cameras anywhere (Gabe, 2026-11-30: "dont want cameras on there").
+  const placePanel = (place) => {
+    switch (place) {
+      case 'passes': return (
+        <>
+          <React.Fragment key={passesKey}>{features?.passes === false ? passesUpsellEl : permitsEl}</React.Fragment>
+          {isOwner && !isPartner && (
+            <details className="ot-card pp-plates" open={platesOpen} onToggle={(e) => setPlatesOpen(e.currentTarget.open)} data-testid="pp-plates">
+              <summary className="pp-plates-sum">Plate list <span className="pp-plates-n">{plates.length}</span><span className="pp-plates-hint">every long-term plate on file, with Approve, Remove and + Add</span></summary>
+              <div className="pp-plates-body">
+                {platesHeadEl}
+                {showAddPlate && <div id="pp-add-plate">{addPlateFormEl}</div>}
+                {platesListEl}
+              </div>
+            </details>
+          )}
+        </>
+      );
+      case 'history': return (
+        <>
+          <SubSwitch label="Show" items={historyViewsFor(ppRole)} value={pp.sub} onChange={(sub) => goPp({ view: 'history', sub })} />
+          {pp.sub === 'visits' ? (
+            <ErrorBoundary label="traffic">
+              <React.Suspense fallback={<SkeletonCards />}>
+                <TrafficTab propertyId={propertyId} propertyName={property.name || ''} cameraFree />
+              </React.Suspense>
+            </ErrorBoundary>
+          ) : <HistoryList rows={historyRows} />}
+        </>
+      );
+      case 'requests': return requestsEl;
+      case 'review': return reviewEl || <p className="ot-empty pp-empty">No plate reads waiting to be checked.</p>;
+      case 'stuck': return stuckDispatch.length > 0 ? stuckEl : <p className="ot-empty pp-empty">Every tow notice reached the tow company.</p>;
+      case 'settings': return (
+        <>
+          {settingsFormEl}
+          {isOwner && property.qr_code_id && qrTilesEl}
+          {isOwner && features?.qr === false && <UpsellPanel feature="qr" propertyName={property.name} propertyId={propertyId} />}
+        </>
+      );
+      // LotLogic's screen only: the Enforcement tab's sending side, for this property alone.
+      case 'boots': return lotlogic ? (
+        <ErrorBoundary label="boot requests">
+          <React.Suspense fallback={<SkeletonCards />}>
+            <BootRequestsSection properties={[property]} cameraFree remember={false} />
+          </React.Suspense>
+        </ErrorBoundary>
+      ) : null;
+      default: return null;
+    }
+  };
+
+  // The office's header: the property, "address · Towing by …", the
+  // enforcement status Today reports (`withStatus`: only while Today shows),
+  // then `tools` (the office's More and its Today | Vehicles switch, or
+  // LotLogic's). One copy for the office and LotLogic's screen.
+  const officeHeadEl = (withStatus, tools) => (
+        <div className="ot-head">
+          <div className="ot-head-id">
+            <h1 className="ot-head-name">{property.name}</h1>
+            {/* The address, then the tow company. No name known: no "Towing by"
+                ("Towing by your tow company" says nothing). */}
+            {(property.address || displayPartnerName(property.partner_name || property.tow_company_name)) && (
+              <div className="ot-head-sub">
+                {[
+                  property.address || null,
+                  displayPartnerName(property.partner_name || property.tow_company_name) ? `Towing by ${towPartnerName(property, user)}` : null,
+                ].filter(Boolean).join(' · ')}
+              </div>
+            )}
+          </div>
+          {withStatus && enfStatus && (
+            <span className={`ot-enf is-${enfStatus.key}`} role="status" data-testid="enforcement-status">
+              <span className="ot-enf-dot" aria-hidden="true" />{enfStatus.text}
+            </span>
+          )}
+          <div className="ot-head-tools">{tools}</div>
+        </div>
+  );
+
+  // ── LotLogic's screen (a platform admin at an apartment, `pageModeFor` 'lotlogic') ──
+  // Gabe, 2026-11-30: "I want the office redesign for our side as well" →
+  // "Office screen is our page". The office's Today | Vehicles (tiles, Needs
+  // an answer, the photo cards, the viewer, the actions), with LotLogic's
+  // places behind More beside the switch: Settings (rules and QR codes, no
+  // camera setup), Plate reads to check, Tow notices not sent, Requests,
+  // Parking passes, History and Send a boot request. No camera tile, count,
+  // name or status anywhere on it ("dont want cameras on there"). The app's
+  // own header, nav and bottom bar stay (App.jsx officeMode is false here).
+  // docs/property-page.md and docs/office-screen.md.
+  if (lotlogic) {
+    const onVehicles = pp.view === 'vehicles';
+    const moreItems = moreItemsFor(ppRole).map(i => ({
+      ...i,
+      count: i.id === 'requests' ? (feeds.requests?.length || 0) : i.id === 'review' ? reviewList.length : i.id === 'stuck' ? stuckList.length : 0,
+    }));
+    const atPlace = moreItems.some(i => i.id === pp.view);
+    // Before the property's place is resolved (the first draw), Today.
+    const onToday = !onVehicles && !atPlace;
+    const backToTab = () => goPpFocused({ view: LOTLOGIC_TABS.includes(lastTabRef.current) ? lastTabRef.current : 'today' });
+    return (
+      <div className="page-enter pp-office" ref={pageRef} data-testid="property-office-admin">
+        {onBack && <button onClick={onBack} style={{background:'none',border:'none',color: 'var(--accent-text)',fontSize:13,fontWeight:700,cursor:'pointer',padding:0,marginBottom:12}}>← {backLabel}</button>}
+        {officeHeadEl(onToday, <>
+          <MoreMenu items={moreItems} onPick={(id) => goPpFocused({ view: id })} className="ot-more" />
+          <div className="pq-segments ot-switch" role="group" aria-label="Show">
+            {[['today', 'Today'], ['vehicles', 'Vehicles']].map(([id, label]) => (
+              <button
+                key={id}
+                id={`pp-tab-${id}`}
+                type="button"
+                className="pq-segment"
+                aria-pressed={id === 'today' ? onToday : onVehicles}
+                onClick={() => goPp({ view: id })}
+              >{label}</button>
+            ))}
+          </div>
+        </>)}
+        {onToday && (
+          <ErrorBoundary label="today">
+            <OfficeToday
+              property={property}
+              cameras={ppCameras}
+              audience="lotlogic"
+              cameraFree
+              onStatus={setEnfStatus}
+              onOpenVehicles={() => goPp({ view: 'vehicles' })}
+              onHold={() => composeFromToday('hold')}
+              onTow={(plate) => composeFromToday('tow', plate)}
+              onOpenRequests={() => goPpFocused({ view: 'requests' })}
+            />
+          </ErrorBoundary>
+        )}
+        {onVehicles && (
+          <ErrorBoundary label="vehicles">
+            <OfficeVehicles
+              propertyId={propertyId}
+              audience="lotlogic"
+              cameraFree
+              onOpenPass={openPass}
+              onRequestTow={canRequestTow ? requestTow : undefined}
+              onHold={canRequestTow ? (plate) => composeFromToday('hold', plate) : undefined}
+              onOpenRegistrations={() => goSection('log', { focus: true })}
+              noCameraList={(
+                <ApartmentPermits
+                  property={property}
+                  title="Registered vehicles"
+                  initialSegment="approved"
+                  onRequestTow={canRequestTow ? requestTow : undefined}
+                />
+              )}
+            />
+          </ErrorBoundary>
+        )}
+        {atPlace && (
+          <section id="pp-panel" className="pp-panel" role="region" aria-label={PLACE_TITLES[pp.view]} data-testid={`pp-panel-${pp.view}`}>
+            <PlaceHead title={PLACE_TITLES[pp.view]} onBack={backToTab} />
+            {placePanel(pp.view)}
+          </section>
+        )}
+        {confirmRemove && (
+          <ConfirmDialog
+            title={`Remove the parking pass for ${confirmRemove.plate_text}?`}
+            body="The car loses its pass the moment you confirm. If it is on the property it becomes towable."
+            confirmLabel="Remove pass"
+            confirmColor="#ef4444"
+            onConfirm={() => { const id = confirmRemove.id; setConfirmRemove(null); handleRemovePlate(id); }}
+            onCancel={() => setConfirmRemove(null)}
+          />
+        )}
+      </div>
+    );
+  }
+
+  // ── The simplified page (tow companies and View as Partner at an apartment) ──
+  // Header and plate check, "Needs attention", then three tabs; every other
+  // section moved into a tab, behind "More", or behind Settings
+  // (docs/property-page.md has the table of where each one went).
+  if (simple) {
+    const tabView = TAB_IDS.includes(pp.view);
+    const towName = displayPartnerName(property.partner_name || property.tow_company_name) ? towPartnerName(property, user) : '';
+    const holds = (feeds.requests || []).filter(r => r?.kind === 'hold');
+    const noCamera = ppCameras === false || feeds.presence?.has_cameras === false;
+    const canAddPass = isPartner ? !impersonating : isOwner;
+    const moreItems = moreItemsFor(ppRole).map(i => ({
+      ...i,
+      count: i.id === 'requests' ? (feeds.requests?.length || 0) : i.id === 'review' ? reviewList.length : i.id === 'stuck' ? stuckList.length : 0,
+    }));
+    const backToTab = () => goPpFocused({ view: TAB_IDS.includes(lastTabRef.current) ? lastTabRef.current : 'now' });
+    const toPanel = () => requestAnimationFrame(() => {
+      try { document.getElementById('pp-panel')?.scrollIntoView({ block: 'start', behavior: 'smooth' }); } catch { /* old browser */ }
+    });
+    const openAttention = (target) => {
+      if (target?.nav) { onNavigate?.(target.nav); return; }
+      if (target?.view === 'passes' && target.segment) {
+        try {
+          const { pathname, search, hash } = window.location;
+          window.history.replaceState(window.history.state, '', `${pathname}${writeQueueQuery(search, { status: target.segment, q: target.q || '' })}${hash}`);
+        } catch { /* history blocked: the queue still opens, unsearched */ }
+        setPassesKey(k => k + 1);
+      }
+      // A place takes the focus; a tab (the cars, the queue) keeps it on the row's list.
+      if (TAB_IDS.includes(allowedView(target, ppRole).view)) goPp(target);
+      else goPpFocused(target);
+      toPanel();
+    };
+    const addPass = () => {
+      if (isPartner) { setRegisterOpen(true); return; }
+      goPp({ view: 'passes' });
+      setPlatesOpen(true);
+      setShowAddPlate(true);
+      requestAnimationFrame(() => {
+        const el = document.getElementById('pp-add-plate');
+        try { el?.scrollIntoView({ block: 'center' }); } catch { /* old browser */ }
+        el?.querySelector('input')?.focus();
+      });
+    };
+    const navGo = (to) => {
+      if (to.back) { onBack?.(); return; }
+      if (to.nav) { onNavigate?.(to.nav); return; }
+      goPpFocused(to);
+      toPanel();
+    };
+
+    let panel;
+    if (pp.view === 'now') {
+      panel = (
+        <>
+          <SubSwitch label="Show the cars as" items={nowViewsFor(ppRole)} value={pp.sub} onChange={(sub) => goPp({ view: 'now', sub })} />
+          {pp.sub === 'cards' && (
+            <NowCards
+              presence={feeds.presence}
+              failed={feeds.presenceFailed}
+              onRetry={feeds.loadPresence}
+              now={nowTick}
+              filter={nowFilter}
+              onFilter={setNowFilter}
+              q={nowQ}
+              onClearQ={() => setNowQ('')}
+              noCamera={noCamera}
+            />
+          )}
+          {pp.sub === 'list' && (isPartner ? (
+            <ErrorBoundary label="live view">
+              <React.Suspense fallback={<SkeletonCards />}>
+                <LiveTab propertyId={propertyId} propertyName={property.name || ''} onOpenPass={openPass} onRequestTow={canRequestTow ? requestTow : undefined} cameraFree permits={feeds.permitsRaw} onPresence={feeds.takePresence} />
+              </React.Suspense>
+            </ErrorBoundary>
+          ) : (
+            <ErrorBoundary label="passes">
+              <React.Suspense fallback={<SkeletonCards />}>
+                <PassesTab
+                  propertyId={propertyId}
+                  propertyName={property.name || ''}
+                  onOpenPass={openPass}
+                  onRequestTow={canRequestTow ? requestTow : undefined}
+                  onOpenRegistrations={() => goSection('log')}
+                  noCameraList={isOwner ? (
+                    <ApartmentPermits property={property} title="Registered vehicles" initialSegment="approved" onRequestTow={canRequestTow ? requestTow : undefined} />
+                  ) : null}
+                  cameraFree
+                  permits={feeds.permitsRaw}
+                  onPresence={feeds.takePresence}
+                />
+              </React.Suspense>
+            </ErrorBoundary>
+          ))}
+          {pp.sub === 'lotstatus' && (
+            <ErrorBoundary label="lot status">
+              <LotStatusTab propertyId={propertyId} propertyName={property.name || ''} onOpenRow={openLotRow} />
+            </ErrorBoundary>
+          )}
+        </>
+      );
+    } else if (pp.view === 'passes' || pp.view === 'history') {
+      panel = placePanel(pp.view);
+    } else if (['requests', 'review', 'stuck', 'settings'].includes(pp.view)) {
+      panel = <><PlaceHead title={PLACE_TITLES[pp.view]} onBack={backToTab} />{placePanel(pp.view)}</>;
+    }
+
+    return (
+      <div className="page-enter pp" ref={pageRef} data-testid="property-simple">
+        {onBack && <button type="button" className="pp-backlink" onClick={onBack}>← {backLabel}</button>}
+        {firstrun && !firstRunDismissed && isOwner && (
+          <FirstRunCard property={property} partnerName={property.partner_name || property.tow_company_name} user={user} onDismiss={() => setFirstRunDismissed(true)} />
+        )}
+        <PropertyHeader
+          property={property}
+          line={headerLine({ address: property.address, towName, units: property.units })}
+          status={enfStatusPp}
+          onAdd={canAddPass ? addPass : null}
+          onSettings={() => (pp.view === 'settings' ? backToTab() : goPpFocused({ view: 'settings' }))}
+          settingsOpen={pp.view === 'settings'}
+          presence={feeds.presence}
+          permitsRows={feeds.permits}
+          holds={holds}
+          canRequest={canRequestTow}
+          onTow={(plate) => composeFromToday('tow', plate)}
+        />
+        {tabView && (
+          <AttentionList rows={attention} loading={feeds.permits === null && feeds.requests === null} onOpen={openAttention} />
+        )}
+        <PropertyTabs view={pp.view} onTab={(id) => goPp({ view: id })} moreItems={moreItems} onMore={(id) => { goPpFocused({ view: id }); toPanel(); }} />
+        <section
+          id="pp-panel"
+          className="pp-panel"
+          role={tabView ? 'tabpanel' : 'region'}
+          aria-labelledby={tabView ? `pp-tab-${pp.view}` : undefined}
+          aria-label={tabView ? undefined : PLACE_TITLES[pp.view]}
+          data-testid={`pp-panel-${pp.view}`}
+        >
+          {panel}
+        </section>
+        {confirmRemove && (
+          <ConfirmDialog
+            title={`Remove the parking pass for ${confirmRemove.plate_text}?`}
+            body="The car loses its pass the moment you confirm. If it is on the property it becomes towable."
+            confirmLabel="Remove pass"
+            confirmColor="#ef4444"
+            onConfirm={() => { const id = confirmRemove.id; setConfirmRemove(null); handleRemovePlate(id); }}
+            onCancel={() => setConfirmRemove(null)}
+          />
+        )}
+        {registerOpen && <RegisterPassModal prop={property} onClose={() => { setRegisterOpen(false); passesChanged(); }} />}
+        <PropertyBottomNav
+          anchorRef={pageRef}
+          canGoBack={!!onBack}
+          appTabs={onNavigate ? appTabsList : []}
+          current={pp.view === 'requests' ? 'requests' : 'properties'}
+          badges={{ requests: requestsBadge }}
+          onGo={navGo}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div className="page-enter">
+      {/* A one-property office has no list to go back to (App.jsx officeSingle). */}
+      {onBack && <button onClick={onBack} style={{background:'none',border:'none',color: 'var(--accent-text)',fontSize:13,fontWeight:700,cursor:'pointer',padding:0,marginBottom:12}}>← {backLabel}</button>}
+
+      {officeHome ? (
+        /* The office's header (spec 2026-11-16 Part 1): the property, its tow
+           company, and the Today | Vehicles switch. On Vehicles the More menu
+           (Requests, Registrations, Settings) stays where it was. */
+        officeHeadEl(view === 'today', <>
+          {view !== 'today' && (
+            <button
+              type="button"
+              onClick={() => {
+                if (moreOpen) { setMoreOpen(false); setShowSettings(false); setSectionFilter('passes'); }
+                else setMoreOpen(true);
+              }}
+              className="pq-btn ot-more"
+              aria-expanded={moreOpen}
+            >{moreOpen ? 'Close' : 'More'}</button>
+          )}
+          <div className="pq-segments ot-switch" role="group" aria-label="Show">
+            {[['today', 'Today'], ['passes', 'Vehicles']].map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                className="pq-segment"
+                aria-pressed={id === 'today' ? view === 'today' : view !== 'today'}
+                onClick={() => { setMoreOpen(false); setShowSettings(false); setSectionFilter(id); }}
+              >{label}</button>
+            ))}
+          </div>
+        </>)
+      ) : (
+      <div style={{background:'var(--bg-card)',border:'1px solid var(--border)',borderRadius:12,padding:'16px',marginBottom:16}}>
+        <div style={{display:'flex',justifyContent:'space-between',alignItems:'flex-start',gap:12}}>
+          <div style={{minWidth:0,flex:1}}>
+            <div style={{fontSize:18,fontWeight:800,color:'var(--text-primary)'}}>{property.name}</div>
+            <div style={{fontSize:13,color:'var(--text-muted)',marginTop:2}}>{property.address || 'No address'}</div>
+            {/* The property-type tag is for LotLogic and the tow company; the
+                office knows what its own property is. */}
+            {!managerOnly && <div style={{fontSize:10,fontWeight:700,letterSpacing:'.06em',textTransform:'uppercase',padding:'2px 7px',borderRadius:20,background:isTruckPlaza?'rgba(251,146,60,.12)':'rgba(96,165,250,.12)',color:isTruckPlaza?'#fb923c':'var(--info-ink)',border:isTruckPlaza?'1px solid rgba(251,146,60,.3)':'1px solid rgba(96,165,250,.3)',display:'inline-block',marginTop:6}}>{isTruckPlaza ? 'Truck Plaza' : 'Apartment'}</div>}
+          </div>
+          {managerOnly ? (
+            <button
+              onClick={() => {
+                if (moreOpen) { setMoreOpen(false); setShowSettings(false); setSectionFilter('passes'); }
+                else setMoreOpen(true);
+              }}
+              className="pd-share-btn"
+              aria-expanded={moreOpen}
+            >{moreOpen ? 'Close' : 'More'}</button>
+          ) : (
+            <button
+              onClick={() => {
+                setSettingsDraft(settingsBaseline(property));
+                setShowSettings(!showSettings);
+              }}
+              className="pd-share-btn"
+            >{showSettings ? 'Close' : 'Settings'}</button>
+          )}
+        </div>
+      </div>
       )}
+
+      {/* Top section filter — pick what's visible below. Sticks to the top of
+          the property page. The office sees it only while "More" is open;
+          Passes is its page. */}
+      {(!managerOnly || moreOpen) && (
+      <div data-testid="pd-section-chips" style={{
+        position: 'sticky', top: 'calc(58px + env(safe-area-inset-top))', zIndex: 30,
+        display: 'flex', gap: 6, flexWrap: 'wrap',
+        padding: '10px 4px',
+        background: 'var(--bg-page, var(--bg-card))',
+        marginBottom: 12,
+        borderBottom: '1px solid var(--border-subtle, transparent)',
+      }}>
+        {(() => {
+          const chips = sectionChipsFor(property?.property_type, features, { isPartner: user?._role === 'partner', isAdmin: !!user?._platformAdmin, classic })
+            .filter(c => !c.hidden);
+          if (managerOnly) chips.push({ id: 'settings', label: 'Settings' });
+          return chips.map(c => {
+            const active = view === c.id;
+            const locked = c.locked === true;
+            return (
+              <button key={c.id}
+                onClick={() => {
+                  if (c.id === 'settings') { setSettingsDraft(settingsBaseline(property)); setShowSettings(true); return; }
+                  goSection(c.id);
+                }}
+                aria-describedby={locked ? lockedChipDescId : undefined}
+                style={{
+                  fontSize: 12, fontWeight: 800,
+                  padding: '6px 12px', borderRadius: 999,
+                  // Locked chips never take the active fill — `--accent` is
+                  // the brand blue, and blue-on-muted-grey is nowhere
+                  // near 4.5:1 (an axe scan on this exact chip caught it).
+                  // They stay visually "just open", never "selected".
+                  border: `1px solid ${(active && !locked) ? 'var(--accent)' : 'var(--border)'}`,
+                  background: (active && !locked) ? 'var(--accent)' : 'var(--bg-card)',
+                  // `--on-accent`, not #fff: the ink on the brand blue is
+                  // 1.66:1 (the Requests chip is now the default active one).
+                  color: locked ? 'var(--text-muted)' : (active ? 'var(--on-accent)' : 'var(--text-primary)'),
+                  cursor: 'pointer',
+                  letterSpacing: '.02em',
+                  whiteSpace: 'nowrap',
+                  transition: 'background .12s ease, border-color .12s ease',
+                }}
+              >{locked && <LockGlyph />}{c.label}</button>
+            );
+          });
+        })()}
+        {/* Visually hidden — the text every locked chip's aria-describedby
+            points at (spec §5.6). One node, not one per chip. */}
+        <span id={lockedChipDescId} style={{position:'absolute',width:1,height:1,padding:0,margin:-1,overflow:'hidden',clip:'rect(0,0,0,0)',whiteSpace:'nowrap'}}>Not included yet</span>
+      </div>
+      )}
+
+      {/* The You're-in card (spec §3.4 step 5) — the signup landing only
+          (`/app?property=…&section=requests&firstrun=1`), above the Requests
+          section, dismissed on tap or once the email is confirmed. `firstrun`
+          arrives as a prop through ALPRPropertiesPage from App.jsx's deep-link
+          reader and is never persisted, so a refresh (which cleans the query)
+          does not replay it. */}
+      {firstrun && !firstRunDismissed && isOwner && property && (
+        <FirstRunCard
+          property={property}
+          partnerName={property.partner_name || property.tow_company_name}
+          user={user}
+          onDismiss={() => setFirstRunDismissed(true)}
+        />
+      )}
+
+      {/* Passes (Gabe, 2026-11-11): the office's home screen — residents on the
+          property now on the left, visitors here on the right, each with its
+          entry photo, the pass's time left or the countdown to register, and
+          red when the office should act. The registration queue opens from
+          its footer. Apartments only. */}
+      {view === 'today' && officeHome && (
+        <ErrorBoundary label="today">
+          <OfficeToday
+            property={property}
+            cameras={features?.cameras ?? property?.features?.cameras}
+            onStatus={setEnfStatus}
+            onOpenVehicles={() => goSection('passes')}
+            onHold={() => composeFromToday('hold')}
+            onTow={(plate) => composeFromToday('tow', plate)}
+            onOpenRequests={() => goSection('requests')}
+          />
+        </ErrorBoundary>
+      )}
+
+      {/* Vehicles (office redesign, 2026-11-30): the office's cars grouped by
+          what they need, with a details panel beside them. Every other role
+          keeps the Passes screen below. */}
+      {view === 'passes' && officeHome && (
+        <ErrorBoundary label="vehicles">
+          <OfficeVehicles
+            propertyId={propertyId}
+            onOpenPass={openPass}
+            onRequestTow={canRequestTow ? requestTow : undefined}
+            onHold={canRequestTow ? (plate) => composeFromToday('hold', plate) : undefined}
+            onOpenRegistrations={() => goSection('log')}
+            noCameraList={(
+              <ApartmentPermits
+                property={property}
+                title="Registered vehicles"
+                initialSegment="approved"
+                onRequestTow={canRequestTow ? requestTow : undefined}
+              />
+            )}
+          />
+        </ErrorBoundary>
+      )}
+
+      {view === 'passes' && !isTruckPlaza && !officeHome && (
+        <ErrorBoundary label="passes">
+          <React.Suspense fallback={<SkeletonCards />}>
+            <PassesTab
+              propertyId={propertyId}
+              propertyName={property?.name || ''}
+              onOpenPass={openPass}
+              onRequestTow={canRequestTow ? requestTow : undefined}
+              onOpenRegistrations={() => goSection('log')}
+              // No camera (The Volaire until 2026-12-17): the property's
+              // registered vehicles, the list the office's Today tile counts.
+              // Owner sessions only (the office, an admin); never a partner.
+              noCameraList={isOwner ? (
+                <ApartmentPermits
+                  property={property}
+                  title="Registered vehicles"
+                  initialSegment="approved"
+                  onRequestTow={canRequestTow ? requestTow : undefined}
+                />
+              ) : null}
+            />
+          </React.Suspense>
+        </ErrorBoundary>
+      )}
+
+      {/* Lot status (task F7): the state of the lot for the driver at the curb
+          and the office at the desk. Apartments only; never under All. */}
+      {view === 'lotstatus' && !isTruckPlaza && (
+        <ErrorBoundary label="lot status">
+          <LotStatusTab propertyId={propertyId} propertyName={property?.name || ''} onOpenRow={openLotRow} />
+        </ErrorBoundary>
+      )}
+
+      {/* Live and Traffic (build plan F3, F5): who is on the property now and
+          when people come. Apartments only; never under All; a partner
+          session gets Live (no name/unit in its payload). "Request tow"
+          hands the page the plate exactly as a pass does. */}
+      {view === 'live' && !isTruckPlaza && (
+        <ErrorBoundary label="live view">
+          <React.Suspense fallback={<SkeletonCards />}>
+            <LiveTab
+              propertyId={propertyId}
+              propertyName={property?.name || ''}
+              onOpenPass={openPass}
+              onRequestTow={canRequestTow ? requestTow : undefined}
+            />
+          </React.Suspense>
+        </ErrorBoundary>
+      )}
+      {view === 'traffic' && !isTruckPlaza && (
+        <ErrorBoundary label="traffic">
+          <React.Suspense fallback={<SkeletonCards />}>
+            <TrafficTab propertyId={propertyId} propertyName={property?.name || ''} />
+          </React.Suspense>
+        </ErrorBoundary>
+      )}
+
+      {/* Requests — the portal's home (spec §5.2). Rendered before every
+          camera/pass surface because it is the default section. */}
+      {showSection('requests') && !isTruckPlaza && requestsEl}
+
+      {showSettings && settingsFormEl}
+
+      {/* Two QR codes — one for Temporary, one for Permanent. Owner-only.
+          Partners don't share QR codes with drivers — that's the property
+          owner's onboarding flow. */}
+      {/* The office finds the QR codes in one place, Settings (Victor, 2026-11-12).
+          A truck plaza has no office screen (no Passes, no Registrations), so a
+          plaza manager keeps the tile on every section, as before. */}
+      {isOwner && !requestsOnly && property.qr_code_id && (!managerOnly || isTruckPlaza || showSettings) && qrTilesEl}
+
+      {/* Permanent Plates (Employees) — owner-only. Partners only need to
+          see the truck parking log; the employee allowlist is internal
+          property management. */}
+      {showSection('plates') && isOwner && platesHeadEl}
+
+      {isOwner && !requestsOnly && showAddPlate && addPlateFormEl}
+
+      {/* The office reviews and lists approved passes in the Registrations
+          queue (its Approved tab); this headerless list repeated it. A truck
+          plaza has no Registrations queue, so its manager keeps the list. */}
+      {isOwner && !requestsOnly && (!managerOnly || isTruckPlaza || showSection('plates')) && platesListEl}
+
+      {/* ActivePassTracker was deleted — it duplicated what TruckParkingLog
+          already does (search, status filters, tow/no-tow per row). Per the
+          consolidation: search-first workflow is the right operator UX, and
+          owners get the same data via the Parking Log. Image preview moved
+          inline into Parking Log rows. */}
+
+      {/* Parking Log — primary surface for both operators and owners. */}
+      {showSection('log') && (isTruckPlaza ? (
+        <>
+          <div className="pd-section-head">
+            <div style={{display:'flex',alignItems:'baseline',gap:8}}>
+              <span className="pd-section-title">Parking Pass Log</span>
+              <span className="pd-section-count">{passTotalCount.toLocaleString()}</span>
+            </div>
+            <div className="pd-section-meta">
+              <span style={{width:6,height:6,borderRadius:'50%',background:'#4ade80',animation:'pulse-dot 1.5s infinite'}} />
+              Live
+            </div>
+          </div>
+          <ErrorBoundary label="truck parking log"><React.Suspense fallback={<SkeletonCards />}><TruckParkingLog propertyId={propertyId} propertyType={property?.property_type} payToParkEnabled={property?.pay_to_park_enabled === true} isOwner={isOwner} /></React.Suspense></ErrorBoundary>
+        </>
+      ) : features?.passes === false ? passesUpsellEl : permitsEl)}
+
+      {/* History — permanent, all-time record of every registration (truck
+          plazas). For the tow company / owner to audit everything, forever. */}
+      {showSection('history') && isTruckPlaza && (
+        <>
+          <div className="pd-section-head">
+            <div style={{display:'flex',alignItems:'baseline',gap:8}}>
+              <span className="pd-section-title">History</span>
+            </div>
+            <div className="pd-section-meta">All registrations · all time</div>
+          </div>
+          <ErrorBoundary label="history"><React.Suspense fallback={<SkeletonCards />}><TruckParkingLog propertyId={propertyId} propertyType={property?.property_type} payToParkEnabled={property?.pay_to_park_enabled === true} isOwner={isOwner} mode="history" /></React.Suspense></ErrorBoundary>
+        </>
+      )}
+
+      {/* QR codes — locked (spec §5.6) when this property has no QR code on
+          file yet. Not role-gated: a partner may want to ask for this too. */}
+      {showSection('qr') && features?.qr === false && (
+        <UpsellPanel feature="qr" propertyName={property.name} propertyId={propertyId} />
+      )}
+
+      {/* Cameras — owner-only. Partners don't manage hardware. Locked (spec
+          §5.6) renders the upsell instead; there is nothing to register. */}
+      {showSection('cameras') && features?.cameras === false && (
+        <UpsellPanel feature="cameras" propertyName={property.name} propertyId={propertyId} />
+      )}
+      {/* Cameras are installed and registered by LotLogic, not the office. */}
+      {(showSettings || showSection('cameras')) && isOwner && !managerOnly && features?.cameras !== false && camerasEl}
 
       {/* SC211: Possible no parking pass — brand-v2 drill-down panel, inline within property detail */}
       {isTruckPlaza && showSection('noreg') && noRegViolations.length > 0 && (() => {
@@ -1290,107 +2260,18 @@ export function ALPRPropertyDetailPage({
           retries (status='dispatch_failed'). Nobody was paged and nothing
           retries, so this is the only place they surface. Owner-only; read-only
           escalation queue. */}
-      {isOwner && !requestsOnly && stuckDispatch.length > 0 && (
-        <>
-          <div className="pd-section-head">
-            <div style={{display:'flex',alignItems:'baseline',gap:8}}>
-              <span className="pd-section-title">Stuck Tows</span>
-              <span className="pd-section-count">{stuckDispatch.length}</span>
-            </div>
-            <div className="pd-section-meta" style={{color:'#f87171'}}>Dispatch failed — partner not notified</div>
-          </div>
-          <div style={{display:'flex',flexDirection:'column',gap:6,marginBottom:16}}>
-            {stuckDispatch.slice(0, 25).map(v => {
-              const ev = Array.isArray(v.plate_events) ? v.plate_events[0] : v.plate_events;
-              const camName = ev?.alpr_cameras?.name;
-              return (
-                <div key={v.id} style={{background:'var(--bg-card)',border:'1px solid rgba(248,113,113,.3)',borderRadius:8,padding:'10px 12px',display:'flex',alignItems:'center',gap:12}}>
-                  {ev?.image_url && <img src={ev.image_url} alt="plate" loading="lazy" style={{width:60,height:46,objectFit:'cover',borderRadius:6,border:'1px solid var(--border-subtle)',flexShrink:0}} />}
-                  <div style={{minWidth:0,flex:1}}>
-                    <div style={{display:'flex',alignItems:'center',gap:8,flexWrap:'wrap'}}>
-                      <span style={{fontFamily:"'Courier New',monospace",background:'#fef3c7',color:'#1c1009',border:'1.5px solid #fbbf24',fontWeight:800,letterSpacing:'.08em',fontSize:13,padding:'3px 9px',borderRadius:4}}>{v.plate_text}</span>
-                      <span style={{fontSize:10,fontWeight:700,textTransform:'uppercase',letterSpacing:'.06em',padding:'3px 8px',borderRadius:20,background:'rgba(248,113,113,.12)',color:'#f87171',border:'1px solid rgba(248,113,113,.4)'}}>Dispatch failed</span>
-                      {typeof v.dispatch_attempts === 'number' && <span style={{fontSize:11,color:'var(--text-faint)'}}>{v.dispatch_attempts} attempts</span>}
-                    </div>
-                    <div style={{fontSize:11,color:'var(--text-muted)',marginTop:3}}>
-                      {camName ? camName + ' · ' : ''}{new Date(v.created_at).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}
-                    </div>
-                    {v.last_dispatch_error && <div style={{fontSize:10,color:'var(--text-faint)',marginTop:2,fontStyle:'italic',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{v.last_dispatch_error}</div>}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </>
-      )}
+      {isOwner && !requestsOnly && !showSettings && stuckDispatch.length > 0 && stuckEl}
 
       {/* Needs Review — match_status held for human decision before enforcement.
           Owner-only: partners don't approve flagged plate events. */}
-      {isOwner && !requestsOnly && (() => {
-        const reviewable = events.filter(e => ['low_confidence','review_needed','camera_suspended','overstay'].includes(e.match_status));
-        if (reviewable.length === 0) return null;
-        const statusLabel = {
-          low_confidence:      { label: 'Low confidence', color: '#fbbf24' },
-          review_needed:       { label: 'Ambiguous match', color: '#fbbf24' },
-          camera_suspended:    { label: 'Camera suspended', color: '#f87171' },
-          overstay:            { label: 'Overstay', color: '#f87171' },
-          partner_truck:       { label: 'Partner truck', color: '#4ade80' },
-          visitor_pass_fuzzy:  { label: 'Pass (fuzzy)', color: '#4ade80' },
-        };
-        return (
-          <>
-            <div className="pd-section-head">
-              <div style={{display:'flex',alignItems:'baseline',gap:8}}>
-                <span className="pd-section-title">Needs Review</span>
-                <span className="pd-section-count">{reviewable.length}</span>
-              </div>
-              <div className="pd-section-meta" style={{color:'#fbbf24'}}>No enforcement until cleared</div>
-            </div>
-            <div style={{display:'flex',flexDirection:'column',gap:6,marginBottom:16}}>
-              {reviewable.slice(0, 10).map(ev => {
-                const cam = cameraById[ev.camera_id];
-                const conf = typeof ev.confidence === 'number' ? Math.round(ev.confidence * (ev.confidence <= 1 ? 100 : 1)) : null;
-                const s = statusLabel[ev.match_status] || { label: ev.match_status, color: 'var(--text-faint)' };
-                return (
-                  <div key={ev.id} style={{background:'var(--bg-card)',border:'1px solid var(--border)',borderRadius:8,padding:'10px 12px',display:'flex',alignItems:'center',gap:12}}>
-                    {ev.image_url && <img src={ev.image_url} alt="plate" loading="lazy" style={{width:60,height:46,objectFit:'cover',borderRadius:6,border:'1px solid var(--border-subtle)',flexShrink:0}} />}
-                    <div style={{minWidth:0,flex:1}}>
-                      <div style={{display:'flex',alignItems:'center',gap:8,flexWrap:'wrap'}}>
-                        <span style={{fontFamily:"'Courier New',monospace",background:'#fef3c7',color:'#1c1009',border:'1.5px solid #fbbf24',fontWeight:800,letterSpacing:'.08em',fontSize:13,padding:'3px 9px',borderRadius:4}}>{ev.plate_text}</span>
-                        <span style={{fontSize:10,fontWeight:700,textTransform:'uppercase',letterSpacing:'.06em',padding:'3px 8px',borderRadius:20,background:`${s.color}20`,color:s.color,border:`1px solid ${s.color}40`}}>{s.label}</span>
-                        {conf != null && <span style={{fontSize:11,color:'var(--text-faint)'}}>{conf}%</span>}
-                      </div>
-                      <div style={{fontSize:11,color:'var(--text-muted)',marginTop:3}}>
-                        {cam ? cam.name : 'Camera'} · {new Date(ev.created_at).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}
-                      </div>
-                      {ev.match_reason && <div style={{fontSize:10,color:'var(--text-faint)',marginTop:2,fontStyle:'italic'}}>{ev.match_reason}</div>}
-                    </div>
-                    <div style={{display:'flex',gap:6,flexShrink:0}}>
-                      <button
-                        onClick={async () => {
-                          try {
-                            const fd = new FormData();
-                            fd.append('reason', 'operator review');
-                            await apiFetch(`/alpr/events/${ev.id}/dismiss`, { method: 'POST', body: fd });
-                            addToast('Event dismissed', 'success');
-                            refreshEvents();
-                          } catch (err) { addToast('Dismiss failed: ' + (err.message || ''), 'error'); }
-                        }}
-                        style={{background:'rgba(148,163,184,.12)',color:'var(--text-muted)',border:'1px solid var(--border)',borderRadius:6,padding:'4px 10px',fontSize:11,fontWeight:700,cursor:'pointer'}}>Dismiss</button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </>
-        );
-      })()}
+      {isOwner && !requestsOnly && !showSettings && reviewEl}
 
-      {/* In Lot Now / Plate Holds / Plate Detections — owner-only.
+      {/* In Lot Now / Plate Holds / Plate Detections — the classic office page
+          (Stevenson's) only, as before 2026-11-11. Owner-only.
           Partners' single function is "who's signed in / allowed to be here" —
           that's the parking log above. Operational signals below are noise
           for them. */}
-      {isOwner && !requestsOnly && (
+      {isOwner && !requestsOnly && !showSettings && classic && (
       <>
       <div className="pd-section-head">
         <div style={{display:'flex',alignItems:'baseline',gap:8}}>
@@ -1406,14 +2287,14 @@ export function ALPRPropertyDetailPage({
           const mins = Math.floor((nowTick - enteredMs) / 60000);
           const stateColor = s.state === 'registered' ? '#4ade80'
             : s.state === 'resident' ? '#60a5fa'
-            : s.state === 'grace'    ? '#fbbf24'
+            : s.state === 'grace'    ? 'var(--accent-text)'
             : s.state === 'expired'  ? '#f87171'
             : 'var(--text-faint)';
           return (
             <div key={s.id} style={{background:'var(--bg-card)',border:'1px solid var(--border)',borderRadius:8,padding:'10px 12px',display:'flex',alignItems:'center',gap:12}}>
               <div style={{minWidth:0,flex:1}}>
                 <div style={{display:'flex',alignItems:'center',gap:8,flexWrap:'wrap'}}>
-                  <span style={{fontFamily:"'Courier New',monospace",background:'#fef3c7',color:'#1c1009',border:'1.5px solid #fbbf24',fontWeight:800,letterSpacing:'.08em',fontSize:13,padding:'3px 9px',borderRadius:4}}>{s.plate_text}</span>
+                  <span style={{fontFamily:"'Courier New',monospace",background:'var(--bg-card)',color:'var(--text-primary)',border:'1.5px solid var(--border)',fontWeight:800,letterSpacing:'.08em',fontSize:13,padding:'3px 9px',borderRadius:4}}>{s.plate_text}</span>
                   {(s.plate_text || '').startsWith('DOT-') && (
                     <span title="No license plate visible — read via USDOT OCR" style={{fontSize:10,fontWeight:700,textTransform:'uppercase',letterSpacing:'.06em',padding:'3px 8px',borderRadius:20,background:'#1d4ed820',color:'#60a5fa',border:'1px solid #3b82f640'}}>USDOT</span>
                   )}
@@ -1514,9 +2395,17 @@ export function ALPRPropertyDetailPage({
           // how many frames are hidden. Click to expand inline.
           let displayRows;
           if (groupBySession) {
+            // Frames with no session (stray reads, paired-read rows) still
+            // belong to one physical car when they are seconds apart on one
+            // camera with a similar plate: bundle them so a six-frame burst
+            // is one row, the same way the plaza log does.
+            const strayKey = new Map();
+            for (const b of bundleVehicleEvents(events.filter(e => !e.session_id))) {
+              for (const id of b._bundle.plate_event_ids) strayKey.set(id, b.id);
+            }
             const groups = new Map();
             for (const ev of events) {
-              const key = ev.session_id || ev.id; // events without a session stand alone
+              const key = ev.session_id || strayKey.get(ev.id) || ev.id;
               if (!groups.has(key)) groups.set(key, []);
               groups.get(key).push(ev);
             }
@@ -1539,7 +2428,7 @@ export function ALPRPropertyDetailPage({
           const evType = ev.event_type || 'patrol';
           const evColor = evType === 'entry' ? '#4ade80' : (evType === 'exit' ? '#f59e0b' : '#60a5fa');
           const statusColor = ['matched','resident','visitor_pass','self_registered','visitor_pass_fuzzy','partner_truck'].includes(ev.match_status) ? '#4ade80'
-            : ['low_confidence','review_needed','camera_suspended','grace_window','pending','overstay'].includes(ev.match_status) ? '#fbbf24'
+            : ['low_confidence','review_needed','camera_suspended','grace_window','pending','overstay'].includes(ev.match_status) ? 'var(--accent-text)'
             : ev.match_status === 'unmatched' ? '#f87171'
             : ev.match_status === 'dedup_suppressed' ? '#94a3b8'
             : 'var(--text-faint)';
@@ -1551,7 +2440,7 @@ export function ALPRPropertyDetailPage({
               )}
               <div style={{minWidth:0,flex:1}}>
                 <div style={{display:'flex',alignItems:'center',gap:8,flexWrap:'wrap'}}>
-                  <span style={{fontFamily:"'Courier New',monospace",background:'#fef3c7',color:'#1c1009',border:'1.5px solid #fbbf24',fontWeight:800,letterSpacing:'.08em',fontSize:13,padding:'3px 9px',borderRadius:4}}>{ev.plate_text}</span>
+                  <span style={{fontFamily:"'Courier New',monospace",background:'var(--bg-card)',color:'var(--text-primary)',border:'1.5px solid var(--border)',fontWeight:800,letterSpacing:'.08em',fontSize:13,padding:'3px 9px',borderRadius:4}}>{ev.plate_text}</span>
                   {(ev.plate_text || '').startsWith('DOT-') && (
                     <span title="No license plate visible — read via USDOT OCR (ParkPow)" style={{fontSize:10,fontWeight:700,textTransform:'uppercase',letterSpacing:'.06em',padding:'3px 8px',borderRadius:20,background:'#1d4ed820',color:'#60a5fa',border:'1px solid #3b82f640'}}>USDOT</span>
                   )}
@@ -1583,6 +2472,17 @@ export function ALPRPropertyDetailPage({
         })()}
       </div>
       </>
+      )}
+
+      {confirmRemove && (
+        <ConfirmDialog
+          title={`Remove the parking pass for ${confirmRemove.plate_text}?`}
+          body="The car loses its pass the moment you confirm. If it is on the property it becomes towable."
+          confirmLabel="Remove pass"
+          confirmColor="#ef4444"
+          onConfirm={() => { const id = confirmRemove.id; setConfirmRemove(null); handleRemovePlate(id); }}
+          onCancel={() => setConfirmRemove(null)}
+        />
       )}
     </div>
   );
