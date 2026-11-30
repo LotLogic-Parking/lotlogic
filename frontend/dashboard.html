@@ -1718,6 +1718,15 @@
 
     /* ── Smooth page transitions ── */
     .page-enter { animation: cardIn .3s ease both; }
+    /* While a pop-up holds the page lock (src/ui/scrollLock.js pins <body> at
+       -scrollY), a wrapper still filled by its entrance animation is the
+       containing block of the pop-up's position: fixed overlay, so the overlay
+       moved up with the pinned page and its buttons ended off screen, out of
+       reach (partner Decline on an iPhone). Stop the finished fill while locked;
+       nothing replays when the lock lets go. */
+    body[data-scroll-locked] .page-enter,
+    body[data-scroll-locked] .page-slide,
+    body[data-scroll-locked] .card-animated { animation-fill-mode: none !important; transform: none !important; }
 
     /* ── Supabase realtime pulse ── */
     .conn-indicator.online .conn-dot.on {
@@ -4670,6 +4679,172 @@
     .header-switch-btn { min-height: 36px; gap: 6px; white-space: nowrap; }
     .header-switch-caret { font-size: 10px; opacity: .7; }
     @media (max-width: 640px) { .header-switch-btn { min-height: 44px; } }
+
+    /* ══ Sheet (form layout) + PlateInput + Register a parking pass ══════════
+       One block, appended last so a merge stays clean (feat/pass-entry-sheet).
+       src/ui/Sheet.jsx, src/ui/PlateInput.jsx, src/ui/RegisterPassModal.jsx.
+       The page behind every sheet is locked by src/ui/scrollLock.js; while the
+       phone keyboard is open, Sheet sets the backdrop's top/height inline from
+       window.visualViewport so the button bar sits right above the keyboard. */
+    .req-sheet { max-height: min(92vh, 100%); }
+    .req-sheet-title:focus, .sheet-title:focus, .pass-q:focus, .pass-done-plate:focus { outline: none; }
+
+    .sheet-backdrop {
+      position: fixed; inset: 0; z-index: 1000;
+      background: rgba(0,0,0,.55);
+      display: flex; align-items: center; justify-content: center;
+      padding: 24px;
+    }
+    .sheet-panel {
+      width: 100%; max-width: 560px; max-height: min(760px, 100%);
+      display: flex; flex-direction: column; box-sizing: border-box;
+      background: var(--bg-card); color: var(--text-primary);
+      border: 1px solid var(--border); border-radius: 16px;
+      box-shadow: 0 24px 60px rgba(0,0,0,.35);
+      outline: none; overflow: hidden;
+    }
+    .sheet-frame { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; margin: 0; }
+    .sheet-head {
+      display: flex; align-items: center; gap: 10px;
+      padding: 12px 16px; border-bottom: 1px solid var(--border);
+      flex: 0 0 auto;
+    }
+    .sheet-back {
+      flex: 0 0 auto; width: 44px; height: 44px; border-radius: 10px;
+      display: inline-flex; align-items: center; justify-content: center;
+      border: 0; background: var(--bg-inset); color: var(--text-primary);
+      font-size: 18px; line-height: 1; cursor: pointer;
+    }
+    .sheet-back:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .sheet-head-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
+    .sheet-title { margin: 0; font-size: 16px; font-weight: 800; line-height: 1.3; color: var(--text-primary); }
+    .sheet-step { font-size: 13px; color: var(--text-muted); margin-top: 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .sheet-progress { flex: 0 0 auto; height: 4px; background: var(--bg-inset); }
+    .sheet-progress > span { display: block; height: 4px; background: var(--accent); transition: width .2s ease; }
+    .sheet-body {
+      flex: 1 1 auto; min-height: 0; overflow-y: auto;
+      -webkit-overflow-scrolling: touch; overscroll-behavior: contain;
+      padding: 20px 16px 24px;
+    }
+    .sheet-foot {
+      flex: 0 0 auto; padding: 12px 16px;
+      border-top: 1px solid var(--border); background: var(--bg-card);
+    }
+    /* Phone: the whole screen. The panel fills the fixed, inset-0 backdrop
+       (the visible area), and 100dvh where it is understood. Not a bare 100vh
+       fallback: in older iOS Safari 100vh is taller than the visible area and
+       would push the button bar under the toolbar. */
+    @media (max-width: 639px) {
+      .sheet-backdrop { padding: 0; align-items: stretch; background: var(--bg-card); }
+      .sheet-panel {
+        max-width: none; max-height: none; height: 100%;
+        border: 0; border-radius: 0; box-shadow: none;
+        padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right);
+      }
+      @supports (height: 100dvh) {
+        .sheet-backdrop:not([style*="height"]) .sheet-panel { height: 100dvh; }
+      }
+      .sheet-head { padding-top: calc(12px + env(safe-area-inset-top)); }
+      .sheet-foot { padding-bottom: calc(12px + env(safe-area-inset-bottom)); }
+      /* Keyboard open: the bottom inset is behind the keyboard, not the bar. */
+      .sheet-backdrop[style*="height"] .sheet-foot { padding-bottom: 12px; }
+    }
+
+    /* ── PlateInput: the one plate box ── */
+    .plate-field { display: flex; flex-direction: column; gap: 6px; }
+    .plate-field-label { font-size: 14px; font-weight: 700; color: var(--text-primary); }
+    .plate-input {
+      width: 100%; box-sizing: border-box; min-height: 64px;
+      padding: 8px 16px; border-radius: 14px;
+      background: var(--bg-card); color: var(--text-primary);
+      border: 2px solid var(--border);
+      font-family: 'DM Mono', ui-monospace, 'Courier New', monospace;
+      font-size: 30px; font-weight: 700; letter-spacing: .12em;
+      text-transform: uppercase;
+    }
+    .plate-input::placeholder { color: var(--text-faint); font-weight: 500; letter-spacing: .08em; }
+    .plate-input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-tint, rgba(37,99,235,.18)); }
+    .plate-input[aria-invalid="true"] { border-color: var(--red); }
+    .plate-input-center { text-align: center; }
+    .plate-field-hint, .plate-field-note { font-size: 13px; color: var(--text-muted); line-height: 1.4; }
+    .plate-field-error { font-size: 13px; font-weight: 600; color: var(--red); line-height: 1.4; }
+
+    /* ── Register a parking pass ── */
+    .pass-step { display: flex; flex-direction: column; gap: 18px; }
+    .pass-q { margin: 0; font-size: 22px; font-weight: 800; line-height: 1.25; color: var(--text-primary); }
+    .pass-q label { cursor: pointer; }
+    .pass-field { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+    .pass-fieldset { border: 0; margin: 0; padding: 0; }
+    .pass-label { font-size: 14px; font-weight: 700; color: var(--text-primary); padding: 0; }
+    .pass-hint { font-size: 13px; color: var(--text-muted); }
+    .pass-input {
+      width: 100%; box-sizing: border-box; min-height: 52px; padding: 0 14px;
+      border-radius: 12px; border: 1px solid var(--border);
+      background: var(--bg-card); color: var(--text-primary);
+      font: inherit; font-size: 18px;
+    }
+    .pass-input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-tint, rgba(37,99,235,.18)); }
+    .pass-input[aria-invalid="true"] { border-color: var(--red); }
+    .pass-row2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .pass-row2 > div { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+    .pass-chips { display: grid; gap: 8px; }
+    .pass-chips-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .pass-chips-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .pass-chip {
+      min-height: 48px; padding: 0 8px; border-radius: 10px;
+      border: 1px solid var(--border); background: var(--bg-card); color: var(--text-primary);
+      font: inherit; font-size: 14px; font-weight: 600; cursor: pointer;
+    }
+    .pass-chip[aria-pressed="true"] { border: 2px solid var(--accent); background: var(--accent-tint, rgba(37,99,235,.12)); font-weight: 800; }
+    .pass-chip:focus-visible, .pass-more:focus-visible, .pass-secondary:focus-visible, .pass-primary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .pass-check {
+      display: flex; align-items: center; gap: 10px; min-height: 44px;
+      font-size: 15px; color: var(--text-primary); cursor: pointer;
+    }
+    .pass-check input { width: 22px; height: 22px; margin: 0; accent-color: var(--accent); }
+    .pass-more {
+      align-self: flex-start; min-height: 44px; padding: 0 4px;
+      border: 0; background: none; color: var(--accent-text, var(--accent));
+      font: inherit; font-size: 15px; font-weight: 700; cursor: pointer;
+    }
+    .pass-contact { display: flex; flex-direction: column; gap: 14px; }
+    .pass-summary {
+      display: flex; flex-direction: column; gap: 4px; padding: 14px;
+      border-radius: 12px; background: var(--bg-inset); border: 1px solid var(--border);
+    }
+    .pass-summary-lead { font-size: 13px; color: var(--text-muted); }
+    .pass-summary-plate, .pass-done-plate {
+      font-family: 'DM Mono', ui-monospace, 'Courier New', monospace;
+      font-weight: 700; letter-spacing: .08em; color: var(--text-primary);
+    }
+    .pass-summary-plate { font-size: 22px; }
+    .pass-summary-line { font-size: 14px; color: var(--text-secondary); }
+    .pass-error { font-size: 13px; font-weight: 600; color: var(--red); line-height: 1.4; }
+    .pass-form-error { margin-top: 16px; }
+    .pass-primary {
+      width: 100%; min-height: 56px; border-radius: 14px; border: 0;
+      background: var(--accent); color: var(--accent-ink, #fff);
+      font: inherit; font-size: 17px; font-weight: 800; cursor: pointer;
+    }
+    .pass-primary:disabled { opacity: .7; cursor: progress; }
+    .pass-done { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; }
+    .pass-badge {
+      padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 800;
+      background: rgba(74,222,128,.16); color: var(--green-text, #15803d);
+    }
+    .pass-done-plate { margin: 0; font-size: 28px; }
+    .pass-done-line { margin: 0; font-size: 15px; color: var(--text-secondary); }
+    .pass-ref { margin: 0; font-size: 13px; color: var(--text-muted); }
+    .pass-secondary {
+      min-height: 48px; padding: 0 18px; border-radius: 12px;
+      border: 1px solid var(--border); background: var(--bg-card); color: var(--text-primary);
+      font: inherit; font-size: 15px; font-weight: 700; cursor: pointer;
+    }
+    .pass-sr {
+      position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+      overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+    }
+    /* ══ end Sheet / PlateInput / Register a parking pass ══ */
 
   </style>
 </head>

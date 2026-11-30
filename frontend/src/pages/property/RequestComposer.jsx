@@ -4,6 +4,8 @@ import { requestErrorMessage } from '../../lib/requestErrors.js';
 import { towPartnerName } from '../../lib/towPartner.js';
 import { mustVerifyFirst, verifyResume } from '../../lib/requestGate.js';
 import { useNowTick } from '../../hooks.js';
+import { PlateInput } from '../../ui/PlateInput.jsx';
+import { whenScrollUnlocked } from '../../ui/scrollLock.js';
 import {
   buttonLabel,
   defaultPresetId,
@@ -154,10 +156,16 @@ export function RequestComposer({
     switchKind(KINDS.some(k => k.id === initialKind) ? initialKind : 'hold');
     setPlate(String(initialPlate ?? ''));
     setPlateError('');
-    const input = plateInputRef?.current;
-    if (!input) return;
-    try { input.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch { /* ignore */ }
-    try { input.focus({ preventScroll: true }); } catch { /* iOS without a gesture */ }
+    // A prefill can arrive while a sheet is still open (or closing) over the
+    // page, with the page locked in place (ui/scrollLock.js): scrolling then
+    // would fight the lock, and the lock's release would undo it. Wait for
+    // the page to be free.
+    whenScrollUnlocked(() => {
+      const input = plateInputRef?.current;
+      if (!input || !input.isConnected) return;
+      try { input.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch { /* ignore */ }
+      try { input.focus({ preventScroll: true }); } catch { /* iOS without a gesture */ }
+    });
   }, [prefillNonce]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function choosePhoto(e) {
@@ -321,26 +329,20 @@ export function RequestComposer({
 
       <div style={{ marginTop: 12 }}>
         <label className="req-label" htmlFor="req-plate">Plate</label>
-        <input
+        <PlateInput
           id="req-plate"
-          ref={plateInputRef}
+          inputRef={plateInputRef}
           className="req-plate-input"
           value={plate}
-          onChange={e => { setPlate(e.target.value); if (plateError) setPlateError(''); }}
+          onChange={(shown) => { setPlate(shown); if (plateError) setPlateError(''); }}
           placeholder="ABC 1234"
-          inputMode="text"
-          autoCapitalize="characters"
-          autoCorrect="off"
-          spellCheck="false"
           enterKeyHint="done"
           maxLength={16}
-          aria-invalid={plateError ? 'true' : undefined}
-          aria-describedby={plateError ? 'req-plate-error' : (normalizedNote ? 'req-plate-note' : undefined)}
+          error={plateError || null}
+          note={normalizedNote}
+          errorClassName="req-error"
+          noteClassName="req-help"
         />
-        {plateError && <div id="req-plate-error" className="req-error">{plateError}</div>}
-        {!plateError && normalizedNote && (
-          <div id="req-plate-note" className="req-help">{normalizedNote}</div>
-        )}
       </div>
 
       {kind === 'hold' && (

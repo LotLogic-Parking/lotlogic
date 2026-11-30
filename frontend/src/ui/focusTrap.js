@@ -1,4 +1,5 @@
 import React, { useEffect, useRef } from 'react';
+import { lockScroll, unlockScroll } from './scrollLock.js';
 
 // ── Focus trap for modal dialogs ─────────────────────────────
 // Minimal a11y helper for <div role="dialog">-style overlays. Responsibilities:
@@ -7,8 +8,19 @@ import React, { useEffect, useRef } from 'react';
 //   3. Keep Tab / Shift+Tab cycling inside the container
 //   4. Close on ESC (via onClose)
 //   5. Restore focus to the previously-focused element on unmount
+//   6. Lock the page behind it from scrolling while open (./scrollLock.js),
+//      so focusing a text box in the dialog cannot scroll the page underneath
+//      on iOS. Every modal dialog in the dashboard goes through this hook.
 // `containerRef` must point at the outermost modal surface. Pass `isOpen=true`
 // to activate; pass a falsy `onClose` to suppress ESC handling.
+//
+// `options.initialFocusRef`: focus this element on open instead of the first
+// focusable one (Sheet passes its title, so no keyboard pops up on a phone).
+//
+// `onClose` is read through a ref, so a caller passing a fresh arrow function
+// on every render does not re-run the trap: re-running it used to restore
+// focus to the opener and re-focus the first field mid-typing whenever the
+// page behind re-rendered.
 const FOCUSABLE_SELECTOR = [
   'a[href]', 'area[href]',
   'button:not([disabled])',
@@ -18,12 +30,16 @@ const FOCUSABLE_SELECTOR = [
   '[tabindex]:not([tabindex="-1"])',
 ].join(',');
 
-export function useFocusTrap(containerRef, isOpen, onClose) {
+export function useFocusTrap(containerRef, isOpen, onClose, options = {}) {
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const initialFocusRef = options.initialFocusRef || null;
   useEffect(() => {
     if (!isOpen) return undefined;
     const previouslyFocused = document.activeElement;
     const container = containerRef.current;
     if (!container) return undefined;
+    lockScroll();
 
     // Focus the first autofocus target, else the first focusable element,
     // else the container itself (as a non-focusable fallback we still want the
@@ -34,13 +50,13 @@ export function useFocusTrap(containerRef, isOpen, onClose) {
     }
 
     const autoEl = container.querySelector('[autofocus]');
-    const initial = autoEl || getFocusable()[0] || container;
+    const initial = (initialFocusRef && initialFocusRef.current) || autoEl || getFocusable()[0] || container;
     try { initial.focus({ preventScroll: true }); } catch {}
 
     function onKey(e) {
-      if (e.key === 'Escape' && typeof onClose === 'function') {
+      if (e.key === 'Escape' && typeof onCloseRef.current === 'function') {
         e.stopPropagation();
-        onClose();
+        onCloseRef.current();
         return;
       }
       if (e.key !== 'Tab') return;
@@ -68,6 +84,7 @@ export function useFocusTrap(containerRef, isOpen, onClose) {
     document.addEventListener('keydown', onKey, true);
     return () => {
       document.removeEventListener('keydown', onKey, true);
+      unlockScroll();
       // Restore focus to the triggering element so keyboard users land back
       // where they started. Guard against the element being unmounted
       // (focus() on a detached node silently no-ops but can still throw in
@@ -76,7 +93,7 @@ export function useFocusTrap(containerRef, isOpen, onClose) {
         try { previouslyFocused.focus({ preventScroll: true }); } catch {}
       }
     };
-  }, [containerRef, isOpen, onClose]);
+  }, [containerRef, isOpen, initialFocusRef]);
 }
 
 // Monotonically increasing counter for auto-generated DOM ids. Used by modal

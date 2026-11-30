@@ -6,6 +6,7 @@ import { useToast } from '../ui/Toast.jsx';
 import { TowTruckPlatesEditor } from './account/TowTruckPlatesEditor.jsx';
 import { TeamSection } from './property/TeamSection.jsx';
 import { AddPropertyForm } from '../ui/AddPropertyForm.jsx';
+import { Sheet } from '../ui/Sheet.jsx';
 import { SlackSection } from './account/SlackSection.jsx';
 import { PartnerTeamSection } from './account/PartnerTeamSection.jsx';
 import { isTruck } from '../lib/partnerTeam.js';
@@ -316,22 +317,16 @@ export function AccountPage({ user, isImpersonating, onLogout, autoRefresh, setA
       )}
 
       {showAddProperty && (
-        <div className="viol-modal-overlay" onClick={() => setShowAddProperty(false)}>
-          <div className="viol-modal" onClick={e => e.stopPropagation()}>
-            <div className="viol-modal-handle"></div>
-            <div className="viol-modal-body">
-              <div className="viol-modal-title">Add a property</div>
-              <AddPropertyForm
-                onCancel={() => setShowAddProperty(false)}
-                onSuccess={(property) => {
-                  setShowAddProperty(false);
-                  onPropertyAdded && onPropertyAdded(property);
-                }}
-                onJoined={() => setShowAddProperty(false)}
-              />
-            </div>
-          </div>
-        </div>
+        <Sheet layout="form" title="Add a property" onClose={() => setShowAddProperty(false)}>
+          <AddPropertyForm
+            onCancel={() => setShowAddProperty(false)}
+            onSuccess={(property) => {
+              setShowAddProperty(false);
+              onPropertyAdded && onPropertyAdded(property);
+            }}
+            onJoined={() => setShowAddProperty(false)}
+          />
+        </Sheet>
       )}
 
       {/* Partner self-service fee schedule — editable Tow Fee + Boot Fee
