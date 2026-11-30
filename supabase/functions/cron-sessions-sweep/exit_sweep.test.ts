@@ -147,7 +147,7 @@ Deno.test("quick exit: a registered, resident, dispatched or exit-hinted visit, 
   assertEquals(cases, before);
 });
 
-Deno.test("quick exit: only an exit read from an exit-facing camera, inside 90 s of entry, counts; paired reads and later reads do not", async () => {
+Deno.test("quick exit: only an exit read from an exit-facing camera, inside 90 s of entry, counts; keypad paired reads and later reads do not", async () => {
   const later = new Date(Date.parse(ENTERED) + 30 * 60_000);
   const v = graceVisit("s1", "ABC123");
   assertEquals(quickExitRead(v as never, [ev("a", "s1", "cam-entry", plus(ENTERED, 45))] as never, new Set(["cam-exit"])), null);
@@ -155,9 +155,9 @@ Deno.test("quick exit: only an exit read from an exit-facing camera, inside 90 s
   assertEquals(quickExitRead(v as never, [ev("c", "s1", "cam-exit", plus(ENTERED, -5))] as never, new Set(["cam-exit"])), null);
   assertEquals(quickExitRead(v as never, [ev("d", "other", "cam-exit", plus(ENTERED, 45))] as never, new Set(["cam-exit"])), null);
   assertEquals(quickExitRead(v as never, [ev("e", "s1", "cam-exit", plus(ENTERED, 89))] as never, new Set(["cam-exit"]))?.id, "e");
-  // A paired read (event_type 'paired_read') is not an exit read.
+  // A keypad paired read (event_type 'paired_read', under 20 s after entry) is not an exit read.
   const sessions = [graceVisit("s1", "LFP2311")];
-  const out = await quickRun({ plate_sessions: sessions, plate_events: [ev("p", "s1", "cam-exit", plus(ENTERED, 60), { event_type: "paired_read" })] }, later);
+  const out = await quickRun({ plate_sessions: sessions, plate_events: [ev("p", "s1", "cam-exit", plus(ENTERED, 10), { event_type: "paired_read" })] }, later);
   assertEquals(out, { examined: 0, closed: 0, failed: 0 });
   assertEquals(sessions[0].state, "grace");
 });
@@ -199,4 +199,22 @@ Deno.test("quick exit: the sweep runs in the tick before bootDispatch, and no ex
   const at = order.map(call => tick.indexOf(call));
   assertEquals(at.every(i => i > 0), true, JSON.stringify(at));
   assertEquals([...at].sort((a, b) => a - b), at);
+});
+
+Deno.test("quick exit (review fix): an exit-camera paired_read 60 s after entry is the car leaving and closes the visit (Mayfield f7a90a57 shape)", async () => {
+  const later = new Date(Date.parse(ENTERED) + 30 * 60_000);
+  const sessions = [graceVisit("s1", "LFP2311")];
+  const out = await quickRun({ plate_sessions: sessions, plate_events: [ev("p", "s1", "cam-exit", plus(ENTERED, 60), { event_type: "paired_read" })] }, later);
+  assertEquals(out, { examined: 1, closed: 1, failed: 0 });
+  assertEquals([sessions[0].state, sessions[0].exited_at, sessions[0].exit_plate_event_id], ["closed_clean", plus(ENTERED, 60), "p"]);
+  // From the entry camera it is not.
+  const entryCam = [graceVisit("s2", "LFP2312")];
+  assertEquals(await quickRun({ plate_sessions: entryCam, plate_events: [ev("q", "s2", "cam-entry", plus(ENTERED, 60), { event_type: "paired_read" })] }, later), { examined: 0, closed: 0, failed: 0 });
+  assertEquals(entryCam[0].state, "grace");
+});
+
+Deno.test("quick exit (review fix): the newest open grace visits are read first, so a backlog cannot crowd out the ones bootDispatch is about to act on", async () => {
+  const src = await Deno.readTextFile(new URL("./exit_sweep.ts", import.meta.url));
+  const fn = src.slice(src.indexOf("export async function sweepQuickApartmentExits("));
+  assertEquals(/\.order\("entered_at", \{ ascending: false \}\)\s*\.limit\(QUICK_EXIT_MAX_VISITS\)/.test(fn), true);
 });

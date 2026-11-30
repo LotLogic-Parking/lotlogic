@@ -8,7 +8,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { closeVisitOnExit, findLateExitVisit } from "../camera-snapshot/apartment_close.ts";
 import { candidatePlates } from "../camera-snapshot/plate_identity.ts";
-import { isExitCamera } from "./boot_dispatch.ts";
+import { countsAsExitRead, isExitCamera } from "./boot_dispatch.ts";
 
 export const EXIT_SWEEP_LOOKBACK_MINUTES_DEFAULT = 15;
 export const EXIT_SWEEP_MIN_SCORE_DEFAULT = 0.8;
@@ -125,14 +125,17 @@ const QUICK_EXIT_ID_CHUNK = 100;
 export type QuickExitVisit = {
   id: string; property_id: string; normalized_plate: string | null; entered_at: string; last_detected_at: string | null;
 };
-export type QuickExitRead = { id: string; camera_id: string | null; session_id: string | null; created_at: string };
+export type QuickExitRead = { id: string; camera_id: string | null; session_id: string | null; created_at: string; event_type?: string | null };
 
 const ms = (iso: string | null | undefined) => (iso ? Date.parse(String(iso).replace(" ", "T").replace(/([+-]\d\d)$/, "$1:00")) : NaN);
 
 /**
  * The visit's buffered exit read: an exit-camera read attached to the visit,
  * less than 90 s after its entry. The last one when there are several (one
- * pass of the car past the camera), so the burst is not "seen again".
+ * pass of the car past the camera), so the burst is not "seen again". A
+ * 'paired_read' counts only PAIRED_EXIT_MIN_SECONDS (20 s) or more after
+ * entry (boot_dispatch.ts countsAsExitRead; review fix 2026-11-30), so
+ * bootDispatch and this sweep agree on which visits were seen leaving.
  */
 export function quickExitRead(visit: QuickExitVisit, reads: QuickExitRead[], exitCameras: Set<string>): QuickExitRead | null {
   const entered = ms(visit.entered_at);
@@ -142,6 +145,7 @@ export function quickExitRead(visit: QuickExitVisit, reads: QuickExitRead[], exi
     if (r.session_id !== visit.id || !r.camera_id || !exitCameras.has(r.camera_id)) continue;
     const at = ms(r.created_at);
     if (!Number.isFinite(at) || at < entered || at - entered >= QUICK_EXIT_WINDOW_SECONDS * 1000) continue;
+    if (!countsAsExitRead(r, entered, exitCameras)) continue;
     if (!best || at > ms(best.created_at)) best = r;
   }
   return best;
@@ -177,7 +181,9 @@ export async function sweepQuickApartmentExits(deps: QuickExitDeps): Promise<{ e
       .is("violation_id", null)
       .is("exit_hinted_at", null)
       .eq("properties.property_type", "apartment")
-      .order("entered_at", { ascending: true })
+      // Newest first: the visits bootDispatch is about to act on entered in
+      // the last few minutes, and must not be crowded out by a backlog.
+      .order("entered_at", { ascending: false })
       .limit(QUICK_EXIT_MAX_VISITS);
     if (v.error) throw v.error;
     const visits = (v.data ?? []) as unknown as QuickExitVisit[];
@@ -186,8 +192,8 @@ export async function sweepQuickApartmentExits(deps: QuickExitDeps): Promise<{ e
     const reads: QuickExitRead[] = [];
     for (let i = 0; i < visits.length; i += QUICK_EXIT_ID_CHUNK) {
       const e = await db.from("plate_events")
-        .select("id,camera_id,session_id,created_at")
-        .eq("event_type", "exit")
+        .select("id,camera_id,session_id,created_at,event_type")
+        .in("event_type", ["exit", "paired_read"])
         .in("session_id", visits.slice(i, i + QUICK_EXIT_ID_CHUNK).map(s => s.id));
       if (e.error) throw e.error;
       reads.push(...((e.data ?? []) as QuickExitRead[]));

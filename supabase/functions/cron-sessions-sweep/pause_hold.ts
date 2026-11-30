@@ -44,12 +44,14 @@ export const goLiveDateOf = (r: { properties?: PropertyEmbed | PropertyEmbed[] |
 export type OverstaySession = {
   id: string; property_id: string; plate_text: string; normalized_plate: string | null;
   entry_plate_event_id: string; visitor_pass_id: string | null; exit_hinted_at: string | null;
+  /** Read for the re-entry check (staleRenewalSession) and its close; optional so older callers type-check. */
+  entered_at?: string | null; last_detected_at?: string | null;
   properties?: PropertyEmbed | PropertyEmbed[] | null;
 };
 
 /** Registered, open sessions, less any at a paused property (all apartments when the pause state is unknown). */
 export async function overstayCandidates(db: SupabaseClient, pauses: PauseRead): Promise<OverstaySession[]> {
-  const select: string = `id, property_id, plate_text, normalized_plate, entry_plate_event_id, visitor_pass_id, exit_hinted_at, ${propertyEmbed(pauses)}`;
+  const select: string = `id, property_id, plate_text, normalized_plate, entry_plate_event_id, visitor_pass_id, exit_hinted_at, entered_at, last_detected_at, ${propertyEmbed(pauses)}`;
   const { data, error } = await excludePaused(
     db.from("plate_sessions").select(select).eq("state", "registered").is("exited_at", null),
     pauses, "properties.property_type");
@@ -106,6 +108,60 @@ export async function apartmentRenewalCover(db: SupabaseClient, s: OverstaySessi
   return resident ? { kind: "resident", id: resident.id } : null;
 }
 
+const isoMs = (iso: string | null | undefined) => (iso ? Date.parse(String(iso).replace(" ", "T").replace(/([+-]\d\d)$/, "$1:00")) : NaN);
+
+/**
+ * Review fix (2026-11-30): before re-pointing a session at a renewal cover,
+ * is the session stale because the car came back? Most exits at Norman are
+ * missed, so a guest whose car left unseen on pass A (session S1), returned,
+ * and registered pass B has a second open visit S2. Re-pointing S1 to B would
+ * leave two open sessions on B; the camera side closes (and cancels the pass
+ * on) only one, and the other would email the tow company about a car that
+ * left, or both would fire for one plate.
+ *
+ * True when another open session at the property already holds the cover
+ * pass, or has exactly this plate and a later entry. "unknown" when the read
+ * failed: the caller holds the overstay this tick.
+ */
+export async function staleRenewalSession(db: SupabaseClient, s: OverstaySession, cover: Cover): Promise<boolean | "unknown"> {
+  const plate = s.normalized_plate || normPlate(s.plate_text);
+  const terms = [`normalized_plate.eq.${plate}`];
+  if (cover.kind === "pass") terms.push(`visitor_pass_id.eq.${cover.id}`);
+  const { data, error } = await db.from("plate_sessions")
+    .select("id,visitor_pass_id,normalized_plate,entered_at")
+    .eq("property_id", s.property_id)
+    .is("exited_at", null)
+    .neq("id", s.id)
+    .or(terms.join(","))
+    .limit(50);
+  if (error) { console.warn(`renewal_reentry read failed session=${s.id}: ${(error as { message?: string }).message ?? String(error)}`); return "unknown"; }
+  const mine = isoMs(s.entered_at);
+  return ((data ?? []) as Array<{ id: string; visitor_pass_id: string | null; normalized_plate: string | null; entered_at: string | null }>).some(o => {
+    if (o.id === s.id) return false;
+    if (cover.kind === "pass" && o.visitor_pass_id === cover.id) return true;
+    if (o.normalized_plate !== plate || !Number.isFinite(mine)) return false;
+    const theirs = isoMs(o.entered_at);
+    return Number.isFinite(theirs) && theirs > mine;
+  });
+}
+
+/**
+ * Close a stale renewal session (staleRenewalSession) at its last sighting,
+ * as camera-snapshot closeLeftUnseen does: closed_clean, no exit event, no
+ * pass cancellation, no hold. Guarded on state registered and still open.
+ */
+export async function closeStaleRenewalSession(db: SupabaseClient, s: OverstaySession, now: Date): Promise<boolean> {
+  const exitedAt = s.last_detected_at ?? s.entered_at ?? now.toISOString();
+  const { data, error } = await db.from("plate_sessions")
+    .update({ state: "closed_clean", exited_at: exitedAt, updated_at: now.toISOString() })
+    .eq("id", s.id)
+    .eq("state", "registered")
+    .is("exited_at", null)
+    .select("id");
+  if (error) { console.warn(`renewal_reentry close failed session=${s.id}: ${error.message}`); return false; }
+  return !!data && data.length > 0;
+}
+
 /**
  * What overstayExpiry does with a registered session whose pass ran out:
  *   • "cover": a pause held it and the car renewed (or is a resident plate)
@@ -116,20 +172,27 @@ export async function apartmentRenewalCover(db: SupabaseClient, s: OverstaySessi
  *     with exactly the session's plate exists (apartmentRenewalCover):
  *     re-point the session, no overstay. "hold" when that lookup failed: no
  *     overstay this tick, retried next tick.
+ *   • "reentered" (review fix, 2026-11-30): a renewal cover exists, but the
+ *     car came back as another open visit (staleRenewalSession). This visit
+ *     is stale: close it at its last sighting, no overstay, no re-point.
  *   • "before_go_live": the pass ran out before the property's go-live:
  *     write the overstay already closed, never sent. Keyed on the pass's end,
  *     not on today, so a pause that held it past go-live midnight cannot turn
  *     it into a tow email.
  *   • "fire": as before.
  */
-export type OverstayAction = { kind: "cover"; cover: Cover } | { kind: "renewed"; cover: Cover } | { kind: "hold"; reason: string } | { kind: "before_go_live"; goLiveDate: string } | { kind: "fire" };
+export type OverstayAction = { kind: "cover"; cover: Cover } | { kind: "renewed"; cover: Cover } | { kind: "reentered"; cover: Cover } | { kind: "hold"; reason: string } | { kind: "before_go_live"; goLiveDate: string } | { kind: "fire" };
 
 export async function overstayAction(db: SupabaseClient, pauses: PauseRead, s: OverstaySession, passValidUntil: string, now: Date): Promise<OverstayAction> {
   const cover = await heldOverstayCover(db, pauses, s, passValidUntil, now);
   if (cover) return { kind: "cover", cover };
   const renewal = await apartmentRenewalCover(db, s, now);
   if (renewal === "unknown") return { kind: "hold", reason: "renewal_lookup_failed" };
-  if (renewal) return { kind: "renewed", cover: renewal };
+  if (renewal) {
+    const stale = await staleRenewalSession(db, s, renewal);
+    if (stale === "unknown") return { kind: "hold", reason: "renewal_lookup_failed" };
+    return stale ? { kind: "reentered", cover: renewal } : { kind: "renewed", cover: renewal };
+  }
   const goLiveDate = goLiveDateOf(s);
   if (goLiveDate !== null && beforeGoLive(goLiveDate, passValidUntil)) return { kind: "before_go_live", goLiveDate };
   return { kind: "fire" };
@@ -330,6 +393,11 @@ export async function dismissBeforeGoLive(db: SupabaseClient, v: PendingViolatio
   if (!upd.data || upd.data.length === 0) return "not_pending";
   console.log(`auto_before_go_live violation=${v.id} property=${v.property_id} go_live_date=${goLiveDate} created_at=${v.created_at}`);
   return "closed";
+}
+
+/** Heartbeat error for overstays held because the renewal lookup failed this tick: null when none were. */
+export function renewalHoldHealth(held: number): string | null {
+  return held > 0 ? `renewal_lookup_failed n=${held}: apartment overstays held (no tow email) because the parking-pass lookup failed; retrying next tick` : null;
 }
 
 /** Heartbeat error for the covered-car closes this tick: null when none failed. */

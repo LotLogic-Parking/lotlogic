@@ -70,6 +70,21 @@ export function holdGraceForPause(i: { propertyType: string | null; paused: bool
 
 export const APARTMENT_RESIDENT_STALE_HOURS_DEFAULT = 48;
 
+/**
+ * Review fix (2026-11-30): this step is OFF unless APARTMENT_RESIDENT_STALE_HOURS
+ * is set to a positive number. Closing a resident visit that is still parked
+ * removes the exact match camera-snapshot's rule A needs when that car later
+ * drives out, and the read can then close a similar-plate guest visit
+ * (closed_early: pass cancelled, 24 h hold) or stand down a real boot. Turn it
+ * on only once findLateExitVisit ignores a read whose exact plate is an
+ * approved resident plate. null = off.
+ */
+export function residentStaleHours(raw: string | undefined | null): number | null {
+  if (raw == null || String(raw).trim() === "") return null;
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
 export function residentStaleDecision(i: {
   propertyType: string | null | undefined;
   enteredAt: string;
@@ -108,6 +123,8 @@ export async function closeStaleApartmentResidents(db: SupabaseClient, o: { now:
     .is("exit_hinted_at", null)
     .eq("properties.property_type", "apartment")
     .lt("entered_at", cutoff)
+    // Longest unseen first, so visits seen recently ('keep') cannot fill the 500 rows.
+    .order("last_detected_at", { ascending: true, nullsFirst: true })
     .limit(500);
   if (error) throw error;
   let closed = 0;

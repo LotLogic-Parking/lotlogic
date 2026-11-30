@@ -41,10 +41,10 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "@supabase/supabase-js";
 import { findStaleGroups, flushGroup } from "../camera-snapshot/weak_plate_reads.ts";
 import { handleSystemPaused, heartbeat, redactError } from "./heartbeat.ts";
-import { APARTMENT_GRACE_STALE_HOURS_DEFAULT, APARTMENT_RESIDENT_STALE_HOURS_DEFAULT, closeStaleApartmentResidents, graceDecision, holdGraceForPause } from "./grace_policy.ts";
+import { APARTMENT_GRACE_STALE_HOURS_DEFAULT, closeStaleApartmentResidents, graceDecision, holdGraceForPause, residentStaleHours } from "./grace_policy.ts";
 import { BOOT_CHANNEL, BOOT_MAX_AGE_MINUTES_DEFAULT, BOOT_MAX_LATE_MINUTES_DEFAULT, GRACE_DISPATCH_MINUTES_DEFAULT, BOOT_STALE_HOURS_DEFAULT, bootDispatch, bootRegistrations, bootStandDowns, exitCameraProperties, parsePhoneList, parsePropertyIdList, type BootDeps } from "./boot_dispatch.ts";
 import { EXIT_SWEEP_LOOKBACK_MINUTES_DEFAULT, EXIT_SWEEP_MIN_SCORE_DEFAULT, QUICK_EXIT_CONFIRM_MINUTES_DEFAULT, sweepQuickApartmentExits, sweepStrayApartmentExits } from "./exit_sweep.ts";
-import { beforeGoLiveFields, closeCoveredViolation, coverCloseHealth, dismissBeforeGoLive, goLiveDateOf, overstayAction, overstayCandidates, passOverstayKind, pendingDecision, pendingDispatchCandidates, repointSession } from "./pause_hold.ts";
+import { beforeGoLiveFields, closeCoveredViolation, closeStaleRenewalSession, coverCloseHealth, dismissBeforeGoLive, goLiveDateOf, overstayAction, overstayCandidates, passOverstayKind, pendingDecision, pendingDispatchCandidates, renewalHoldHealth, repointSession } from "./pause_hold.ts";
 import { pauseHealth, readPauses, type PauseRead } from "../_shared/pause.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
@@ -64,8 +64,10 @@ const GRACE_EXPIRY_MINUTES = Number(Deno.env.get("GRACE_EXPIRY_MINUTES") ?? "15"
 // the exit camera reads it leaving; this is the "nobody has seen it" cap.
 const APARTMENT_GRACE_STALE_HOURS = Number(Deno.env.get("APARTMENT_GRACE_STALE_HOURS") ?? String(APARTMENT_GRACE_STALE_HOURS_DEFAULT));
 // Apartments only: a resident visit nobody has seen for this long is closed at
-// its last sighting (grace_policy.ts). Only the office screen reads it.
-const APARTMENT_RESIDENT_STALE_HOURS = Number(Deno.env.get("APARTMENT_RESIDENT_STALE_HOURS") ?? String(APARTMENT_RESIDENT_STALE_HOURS_DEFAULT));
+// its last sighting (grace_policy.ts). Only the office screen reads it. OFF
+// unless set (review fix 2026-11-30, grace_policy.ts residentStaleHours);
+// APARTMENT_RESIDENT_STALE_HOURS_DEFAULT (48) is the suggested value.
+const APARTMENT_RESIDENT_STALE_HOURS = residentStaleHours(Deno.env.get("APARTMENT_RESIDENT_STALE_HOURS"));
 // Boot dispatch to LotLogic drivers at apartments (boot_dispatch.ts). Off
 // until BOOT_DRIVER_PHONES names at least one number.
 const BOOT_DRIVER_PHONES = parsePhoneList(Deno.env.get("BOOT_DRIVER_PHONES"));
@@ -139,7 +141,14 @@ Deno.serve(async (_req: Request) => {
     // apartment parking buffer is closed before it can be texted. It tells
     // drivers not to act, so it runs whatever the pause state. Never throws.
     const quickExits = await sweepQuickApartmentExits({ db, now: tickAt, confirmMinutes: QUICK_EXIT_CONFIRM_MINUTES });
-    const boot = await bootDispatch({ ...bootDeps(), now: tickAt, pauses });
+    // Review fix 2026-11-30: a boot failure is logged and fails the heartbeat
+    // but cannot stop the tow-email and close steps after it.
+    let bootError: string | null = null;
+    const boot = await bootDispatch({ ...bootDeps(), now: tickAt, pauses }).catch((err: unknown) => {
+      bootError = `boot_dispatch_failed: ${String((err as { message?: string })?.message ?? err)}`;
+      console.error(bootError);
+      return { dispatched: 0, failed: 1, skipped_no_exit_camera: 0, skipped_not_live: 0, skipped_too_late: 0, skipped_too_old: 0, skipped_exit_read: 0 };
+    });
     const grace = await graceExpiry(pauses);
     const overstayExpired = await overstayExpiry(pauses);
     const passOverstay = await sweepUnexitedPassesForOverstay();
@@ -158,7 +167,8 @@ Deno.serve(async (_req: Request) => {
 
     // A failed pause read, or a held car with a parking pass whose violation
     // could not be closed (left as is, retried next tick), fails the heartbeat.
-    const pauseError = pauseHealth(pauses, dispatch.pauses) ?? coverCloseHealth(dispatch.covered_close_failed);
+    const pauseError = pauseHealth(pauses, dispatch.pauses) ?? coverCloseHealth(dispatch.covered_close_failed)
+      ?? renewalHoldHealth(overstayExpired.held) ?? bootError;
     await heartbeat(db, pauseError === null, pauseError === null ? null : redactError(pauseError));
     return json(200, {
       ok: true,
@@ -177,7 +187,9 @@ Deno.serve(async (_req: Request) => {
       boot_stood_down: bootStandDown.stood_down,
       boot_stale: bootStandDown.stale,
       grace_thrown_away: grace.thrown_away,
-      overstay_expired: overstayExpired,
+      overstay_expired: overstayExpired.fired,
+      overstay_held: overstayExpired.held,
+      boot_dispatch_error: bootError !== null,
       pass_overstay_fired: passOverstay,
       weak_reads_flushed: weakReads,
       apartment_exits_swept: exitSweep.closed,
@@ -320,11 +332,13 @@ async function graceExpiry(pauses: PauseRead): Promise<{ thrown_away: number }> 
 // is now a resident plate) re-points the session instead: people renew while
 // enforcement is paused, and the session still points at the old pass
 // (contrarian P1-6). Passes the pause did not hold fire exactly as before.
-async function overstayExpiry(pauses: PauseRead): Promise<number> {
+async function overstayExpiry(pauses: PauseRead): Promise<{ fired: number; held: number }> {
   const sessions = await overstayCandidates(db, pauses);
-  if (sessions.length === 0) return 0;
+  if (sessions.length === 0) return { fired: 0, held: 0 };
 
   let n = 0;
+  // Overstays held because the renewal lookup failed; fed to the heartbeat so a lasting failure is seen.
+  let held = 0;
   const graceCutoffMs = Date.now() - OVERSTAY_GRACE_MINUTES * 60 * 1000;
   for (const s of sessions) {
     if (!s.visitor_pass_id) continue;
@@ -364,7 +378,18 @@ async function overstayExpiry(pauses: PauseRead): Promise<number> {
       }
       continue;
     }
+    // Review fix 2026-11-30: a renewal cover exists but the car came back as
+    // another open visit, so this one is stale. Close it at its last sighting
+    // (no hold, no pass cancel), never re-point it: two open visits on one
+    // pass would mean a tow email for a car that left (pause_hold.ts).
+    if (action.kind === "reentered") {
+      if (await closeStaleRenewalSession(db, s, new Date())) {
+        console.log(`overstay_skip session=${s.id} reason=reentered cover_${action.cover.kind}=${action.cover.id} closed_at_last_sighting`);
+      }
+      continue;
+    }
     if (action.kind === "hold") {
+      held++;
       console.warn(`overstay_hold session=${s.id} reason=${action.reason} (retried next tick)`);
       continue;
     }
@@ -377,7 +402,7 @@ async function overstayExpiry(pauses: PauseRead): Promise<number> {
     await createViolationAndDispatch(s.property_id, s.plate_text, s.entry_plate_event_id, s.id, "registered", "overstay");
     n++;
   }
-  return n;
+  return { fired: n, held };
 }
 
 // Close registered sessions when an exit camera sighting fires. Silence-
@@ -477,6 +502,7 @@ async function closeResident(): Promise<number> {
 // close at their last sighting, so the office screen stops showing the car as
 // here. Residents are never enforced; no hold. See grace_policy.ts.
 async function closeStaleResidents(): Promise<number> {
+  if (APARTMENT_RESIDENT_STALE_HOURS === null) return 0;
   return await closeStaleApartmentResidents(db, { now: new Date(), staleHours: APARTMENT_RESIDENT_STALE_HOURS });
 }
 

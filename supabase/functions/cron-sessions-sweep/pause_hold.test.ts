@@ -384,3 +384,94 @@ Deno.test("renewal: the sweep wires the renewed and hold outcomes in before any 
   assertEquals(renewed > 0 && hold > 0 && renewed < firstWrite && hold < firstWrite, true);
   assertEquals(/action\.kind === "renewed"\) \{\s*if \(await repointSession\(db, s\.id, "registered", action\.cover, new Date\(\)\)\)/.test(body), true);
 });
+
+// ── Review fix (2026-11-30): a renewal cover on a car that came back ──────
+// A guest's car left unseen on pass A (S1), returned and registered pass B,
+// and the entry read opened S2. Re-pointing S1 to B would leave two open
+// visits on B: the camera side closes (and cancels B on) only one, so the
+// other would email the tow company about a car that left.
+import { closeStaleRenewalSession, renewalHoldHealth, staleRenewalSession } from "./pause_hold.ts";
+
+const reSession = (id: string, pass: string, entered_at: string, last_detected_at: string | null = null, extra: Row = {}): Row => ({
+  ...regSession(id, "pa", "MFY7201", pass), entered_at, last_detected_at, properties: { property_type: "apartment", go_live_date: "2026-11-01" }, ...extra,
+});
+const OLD_END = "2026-12-02T04:10:20Z";
+
+Deno.test("renewal (re-entry): another open visit already on the found pass makes this one stale: closed at its last sighting, never re-pointed", async () => {
+  const s1 = reSession("s1", "old1", "2026-12-01T10:00:00Z", "2026-12-01T10:05:00Z");
+  const s2 = reSession("s2", "new1", "2026-12-01T20:00:00Z");
+  const passes = [livePass("old1", "MFY7201", { valid_until: OLD_END }), livePass("new1", "MFY7201")];
+  const db = fakeDb({ plate_sessions: [s1, s2], visitor_passes: passes, resident_plates: [] });
+  const action = await overstayAction(db, NO_PAUSE_HERE, s1 as unknown as OverstaySession, OLD_END, RENEW_NOW);
+  assertEquals(action, { kind: "reentered", cover: { kind: "pass", id: "new1" } });
+  assertEquals(await closeStaleRenewalSession(db, s1 as unknown as OverstaySession, RENEW_NOW), true);
+  // Closed clean at the last sighting; the old pass is not cancelled, no hold is written; S2 untouched.
+  assertEquals([s1.state, s1.exited_at, s1.visitor_pass_id], ["closed_clean", "2026-12-01T10:05:00Z", "old1"]);
+  assertEquals([s2.state, s2.exited_at, s2.visitor_pass_id], ["registered", null, "new1"]);
+  assertEquals(passes.map(p => p.cancelled_at), [null, null]);
+  // A second close is a no-op (guarded on registered and open).
+  assertEquals(await closeStaleRenewalSession(db, s1 as unknown as OverstaySession, RENEW_NOW), false);
+});
+
+Deno.test("renewal (re-entry): both visits on the old pass: the older one closes, the newer one is re-pointed, in either order", async () => {
+  for (const order of [["s1", "s2"], ["s2", "s1"]]) {
+    const s1 = reSession("s1", "old1", "2026-12-01T10:00:00Z", null);
+    const s2 = reSession("s2", "old1", "2026-12-01T20:00:00Z");
+    const db = fakeDb({ plate_sessions: [s1, s2], visitor_passes: [livePass("old1", "MFY7201", { valid_until: OLD_END }), livePass("new1", "MFY7201")], resident_plates: [] });
+    const byId: Record<string, Row> = { s1, s2 };
+    for (const id of order) {
+      const s = byId[id] as unknown as OverstaySession;
+      const a = await overstayAction(db, NO_PAUSE_HERE, s, OLD_END, RENEW_NOW);
+      if (a.kind === "reentered") await closeStaleRenewalSession(db, s, RENEW_NOW);
+      else if (a.kind === "renewed") await repointSession(db, s.id, "registered", a.cover, RENEW_NOW);
+      else throw new Error(`unexpected ${a.kind}`);
+    }
+    // One open visit on the new pass, whatever the order; the stale one closed at entry (no sighting).
+    assertEquals([s1.state, s1.exited_at], ["closed_clean", "2026-12-01T10:00:00Z"], order.join(">"));
+    assertEquals([s2.state, s2.exited_at, s2.visitor_pass_id], ["registered", null, "new1"], order.join(">"));
+  }
+});
+
+Deno.test("renewal (re-entry): a closed visit, an older one, or one at another property does not make the session stale", async () => {
+  const s1 = reSession("s1", "old1", "2026-12-01T10:00:00Z");
+  const others = [
+    reSession("closed", "new1", "2026-12-01T20:00:00Z", null, { exited_at: "2026-12-01T21:00:00Z", state: "closed_clean" }),
+    reSession("older", "old0", "2026-12-01T08:00:00Z"),
+    reSession("elsewhere", "new1", "2026-12-01T20:00:00Z", null, { property_id: "pb" }),
+    reSession("otherplate", "zzz", "2026-12-01T20:00:00Z", null, { normalized_plate: "MFY7202", plate_text: "MFY7202" }),
+  ];
+  const db = fakeDb({ plate_sessions: [s1, ...others], visitor_passes: [livePass("new1", "MFY7201")], resident_plates: [] });
+  assertEquals(await staleRenewalSession(db, s1 as unknown as OverstaySession, { kind: "pass", id: "new1" }), false);
+  assertEquals(await overstayAction(db, NO_PAUSE_HERE, s1 as unknown as OverstaySession, OLD_END, RENEW_NOW), { kind: "renewed", cover: { kind: "pass", id: "new1" } });
+});
+
+Deno.test("renewal (re-entry): a resident-plate cover with a newer open visit of the same plate is stale too; a failed read holds", async () => {
+  const s1 = reSession("s1", "old1", "2026-12-01T10:00:00Z");
+  const s2 = reSession("s2", "x", "2026-12-01T20:00:00Z", null, { state: "resident", visitor_pass_id: null });
+  const res = [{ id: "r1", property_id: "pa", plate_text: "MFY7201", back_plate: null, status: "approved", active: true }];
+  const db = fakeDb({ plate_sessions: [s1, s2], visitor_passes: [], resident_plates: res });
+  assertEquals(await overstayAction(db, NO_PAUSE_HERE, s1 as unknown as OverstaySession, OLD_END, RENEW_NOW), { kind: "reentered", cover: { kind: "resident", id: "r1" } });
+  const failing = fakeDb({ plate_sessions: [s1, s2], visitor_passes: [], resident_plates: res }, { failReads: ["plate_sessions"] });
+  assertEquals(await overstayAction(failing, NO_PAUSE_HERE, s1 as unknown as OverstaySession, OLD_END, RENEW_NOW), { kind: "hold", reason: "renewal_lookup_failed" });
+});
+
+Deno.test("renewal (review fix): held overstays turn the heartbeat red; the sweep closes a re-entered visit before any violation is written and counts holds", async () => {
+  assertEquals(renewalHoldHealth(0), null);
+  assertEquals(/^renewal_lookup_failed n=3:/.test(renewalHoldHealth(3) ?? ""), true);
+  const src = await Deno.readTextFile(new URL("./index.ts", import.meta.url));
+  const body = src.slice(src.indexOf("async function overstayExpiry("), src.indexOf("async function closeRegistered("));
+  const reentered = body.indexOf('action.kind === "reentered"');
+  assertEquals(reentered > 0 && reentered < body.indexOf("createViolationAndDispatch("), true);
+  assertEquals(/action\.kind === "reentered"\) \{\s*if \(await closeStaleRenewalSession\(db, s, new Date\(\)\)\)/.test(body), true);
+  assertEquals(/action\.kind === "hold"\) \{\s*held\+\+;/.test(body), true);
+  const tick = src.slice(src.indexOf("Deno.serve("), src.indexOf("await heartbeat(db,"));
+  assertEquals(/renewalHoldHealth\(overstayExpired\.held\)/.test(tick), true);
+  assertEquals(src.includes("overstay_held: overstayExpired.held"), true);
+});
+
+Deno.test("boot dispatch (review fix): a bootDispatch failure is caught in the tick, so the tow-email and close steps still run", async () => {
+  const src = await Deno.readTextFile(new URL("./index.ts", import.meta.url));
+  const tick = src.slice(src.indexOf("Deno.serve("), src.indexOf("await heartbeat(db,"));
+  assertEquals(/await bootDispatch\(\{ \.\.\.bootDeps\(\), now: tickAt, pauses \}\)\.catch\(/.test(tick), true);
+  assertEquals(/\?\? bootError;/.test(tick), true);
+});

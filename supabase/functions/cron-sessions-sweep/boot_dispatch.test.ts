@@ -283,7 +283,7 @@ Deno.test("boot texted before the pause: never texted again during or after it; 
 // texted. Each of those is left untouched in grace.
 
 const ZERO = { dispatched: 0, failed: 0, skipped_no_exit_camera: 0, skipped_not_live: 0, skipped_too_late: 0, skipped_too_old: 0, skipped_exit_read: 0 };
-const EXIT_CAM = (property_id: string) => ({ property_id, active: true, orientation: "exit", exit_order: 2 });
+const EXIT_CAM = (property_id: string) => ({ id: `cam-exit-${property_id}`, property_id, active: true, orientation: "exit", exit_order: 2 });
 const graceAt = (id: string, property_id: string, entered_at: string, go_live_date: string | null) => ({
   id, property_id, normalized_plate: id.toUpperCase(), plate_text: id.toUpperCase(), entered_at, entry_plate_event_id: "e", state: "grace",
   exited_at: null, exit_hinted_at: null, violation_id: null as string | null, properties: { ...APT, go_live_date },
@@ -518,8 +518,8 @@ const runWith = async (sessions: ReturnType<typeof graceAt>[], now: Date, extra:
 const isoPlus = (iso: string, seconds: number) => new Date(Date.parse(iso) + seconds * 1000).toISOString();
 const exitRead = (id: string, session_id: string, created_at: string): Row => ({ id, session_id, created_at, event_type: "exit", camera_id: "cam-exit" });
 
-Deno.test("opt-in: BOOT_PROPERTY_IDS parses to trimmed, lower-case, de-duplicated ids; unset is empty", () => {
-  assertEquals(parsePropertyIdList(" 16EB1E60-8cea-4e1a-aed4-a92bf8200cb8 , p2,,16eb1e60-8CEA-4e1a-aed4-a92bf8200cb8"), ["16eb1e60-8cea-4e1a-aed4-a92bf8200cb8", "p2"]);
+Deno.test("opt-in: BOOT_PROPERTY_IDS parses to trimmed, lower-case, de-duplicated uuids; unset is empty", () => {
+  assertEquals(parsePropertyIdList(" 16EB1E60-8cea-4e1a-aed4-a92bf8200cb8 , a1b2c3d4-0000-4000-8000-00000000000f,,16eb1e60-8CEA-4e1a-aed4-a92bf8200cb8"), ["16eb1e60-8cea-4e1a-aed4-a92bf8200cb8", "a1b2c3d4-0000-4000-8000-00000000000f"]);
   assertEquals(parsePropertyIdList(undefined), []);
   assertEquals(parsePropertyIdList(""), []);
 });
@@ -629,6 +629,33 @@ Deno.test("exit read: 55 newer visits with exit reads cannot fill the tick ahead
 Deno.test("exit read: a failed exit-read lookup fails closed (nothing texted this tick, the visit stays grace)", async () => {
   const sessions = [graceAt("due1", "p1", "2026-11-11T20:10:00Z", "2026-11-01")];
   const { out, sent } = await runWith(sessions, NOW, { failReads: ["plate_events"] });
+  assertEquals(out, { ...ZERO, skipped_exit_read: 1 });
+  assertEquals([sessions[0].state, sent.length], ["grace", 0]);
+});
+
+// ── Review fixes (2026-11-30) ─────────────────────────────────────────────
+
+Deno.test("opt-in: a non-uuid BOOT_PROPERTY_IDS entry is dropped (it would make PostgREST reject the read and stop the sweep)", () => {
+  const id = "16eb1e60-8cea-4e1a-aed4-a92bf8200cb8";
+  // A quoted value, a property name, a trailing comment, a short id: all dropped, the real uuid kept.
+  assertEquals(parsePropertyIdList(`"${id}"`), []);
+  assertEquals(parsePropertyIdList(`Norman Lofts, ${id} # norman`), []);
+  assertEquals(parsePropertyIdList(`Norman Lofts, ${id}, p2`), [id]);
+});
+
+Deno.test("exit read: an exit-camera paired_read 60 s after entry counts as seen leaving (Norman ce293bc9 shape); a keypad paired_read at 10 s does not", async () => {
+  const pairedAt = (id: string, session_id: string, created_at: string, camera_id = "cam-exit"): Row => ({ id, session_id, created_at, event_type: "paired_read", camera_id });
+  const cams: Row[] = [{ id: "cam-exit", property_id: "p1", orientation: "exit", exit_order: 2, active: true }, { id: "cam-entry", property_id: "p1", orientation: "entry", exit_order: 1, active: true }];
+  const visit = [{ id: "s1", entered_at: "2026-11-11T20:10:00Z" }];
+  assertEquals(await visitsWithExitRead(fakeDb({ alpr_cameras: cams, plate_events: [pairedAt("e", "s1", "2026-11-11T20:11:00Z")] }), visit), new Set(["s1"]));
+  assertEquals(await visitsWithExitRead(fakeDb({ alpr_cameras: cams, plate_events: [pairedAt("e", "s1", "2026-11-11T20:10:10Z")] }), visit), new Set());
+  // A paired read from the entry camera is not the car leaving.
+  assertEquals(await visitsWithExitRead(fakeDb({ alpr_cameras: cams, plate_events: [pairedAt("e", "s1", "2026-11-11T20:11:00Z", "cam-entry")] }), visit), new Set());
+  // A failed camera read fails closed.
+  assertEquals(await visitsWithExitRead(fakeDb({ alpr_cameras: cams, plate_events: [pairedAt("e", "s1", "2026-11-11T20:11:00Z")] }, { failReads: ["alpr_cameras"] }), visit), new Set(["s1"]));
+  // End to end: the boot is not texted.
+  const sessions = [graceAt("ce293bc9", "p1", "2026-11-11T20:10:00Z", "2026-11-01")];
+  const { out, sent } = await runWith(sessions, NOW, { events: [pairedAt("e1", "ce293bc9", "2026-11-11T20:11:00Z", "cam-exit-p1")] });
   assertEquals(out, { ...ZERO, skipped_exit_read: 1 });
   assertEquals([sessions[0].state, sent.length], ["grace", 0]);
 });

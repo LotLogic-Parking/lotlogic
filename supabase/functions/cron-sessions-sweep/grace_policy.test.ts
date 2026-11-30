@@ -92,3 +92,25 @@ Deno.test("resident stale: a visit that moved out of resident between the read a
   assertEquals(await closeStaleApartmentResidents(db as never, { now, staleHours: 48 }), 0);
   assertEquals(sessions[0].exited_at, hrs(1));
 });
+
+// ── Review fix (2026-11-30): the resident stale close is off unless set ──
+import { residentStaleHours } from "./grace_policy.ts";
+
+Deno.test("resident stale (review fix): off unless APARTMENT_RESIDENT_STALE_HOURS is a positive number; the sweep skips it when off", async () => {
+  assertEquals(residentStaleHours(undefined), null);
+  assertEquals(residentStaleHours(""), null);
+  assertEquals(residentStaleHours("abc"), null);
+  assertEquals(residentStaleHours("0"), null);
+  assertEquals(residentStaleHours("-5"), null);
+  assertEquals(residentStaleHours("48"), 48);
+  const src = await Deno.readTextFile(new URL("./index.ts", import.meta.url));
+  assertEquals(src.includes('residentStaleHours(Deno.env.get("APARTMENT_RESIDENT_STALE_HOURS"))'), true);
+  const fn = src.slice(src.indexOf("async function closeStaleResidents("));
+  assertEquals(/^async function closeStaleResidents\(\): Promise<number> \{\s*if \(APARTMENT_RESIDENT_STALE_HOURS === null\) return 0;/.test(fn), true);
+});
+
+Deno.test("resident stale (review fix): the longest-unseen visits are read first, so recently seen ones cannot fill the 500 rows", async () => {
+  const src = await Deno.readTextFile(new URL("./grace_policy.ts", import.meta.url));
+  const fn = src.slice(src.indexOf("export async function closeStaleApartmentResidents("));
+  assertEquals(/\.order\("last_detected_at", \{ ascending: true, nullsFirst: true \}\)\s*\.limit\(500\)/.test(fn), true);
+});

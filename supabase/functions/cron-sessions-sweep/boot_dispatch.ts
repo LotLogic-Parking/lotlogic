@@ -124,12 +124,22 @@ export function parsePhoneList(env: string | undefined | null): string[] {
   return out;
 }
 
-/** BOOT_PROPERTY_IDS=" id1, ID2 ,,id1" → ["id1", "id2"] (lower-case, trimmed, de-duplicated). */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * BOOT_PROPERTY_IDS=" ID1 ,,id1" → ["id1"] (lower-case, trimmed, de-duplicated).
+ * Only uuids are kept: plate_sessions.property_id is a uuid, and one junk
+ * entry (a quoted value, a property name, a trailing comment) would make
+ * PostgREST reject bootDispatch's read (22P02) every tick. Each dropped
+ * entry is logged.
+ */
 export function parsePropertyIdList(env: string | undefined | null): string[] {
   const out: string[] = [];
   for (const part of String(env ?? "").split(",")) {
     const id = part.trim().toLowerCase();
-    if (id && !out.includes(id)) out.push(id);
+    if (!id) continue;
+    if (!UUID_RE.test(id)) { console.error(`BOOT_PROPERTY_IDS: dropped "${part.trim()}" (not a property uuid)`); continue; }
+    if (!out.includes(id)) out.push(id);
   }
   return out;
 }
@@ -331,27 +341,61 @@ const BOOT_PAGE_ROWS = 50;
 const BOOT_SCAN_MAX_ROWS = 500;
 
 /**
+ * A buffered exit-camera read stored as event_type 'paired_read' (the entry
+ * camera read the same car within camera-snapshot's 10 s direction window)
+ * counts as the car leaving only this long after entry: the keypad
+ * paired_reads in production data come 3-20 s after entry, departures 60 s+.
+ */
+export const PAIRED_EXIT_MIN_SECONDS = 20;
+
+/**
+ * Does one read attached to a visit count as the car seen leaving? An 'exit'
+ * read at or after entry (as before), or (review fix, 2026-11-30) a
+ * 'paired_read' from an exit camera at least PAIRED_EXIT_MIN_SECONDS after
+ * entry. A row without event_type is an exit read (older callers).
+ */
+export function countsAsExitRead(r: { event_type?: string | null; camera_id?: string | null; created_at: string }, enteredMs: number, exitCameras: Set<string>): boolean {
+  const at = isoMs(r.created_at);
+  if (!Number.isFinite(at)) return false;
+  const type = r.event_type ?? "exit";
+  if (type === "exit") return !Number.isFinite(enteredMs) || at >= enteredMs;
+  if (type !== "paired_read") return false;
+  return !!r.camera_id && exitCameras.has(r.camera_id) && Number.isFinite(enteredMs) && at - enteredMs >= PAIRED_EXIT_MIN_SECONDS * 1000;
+}
+
+/**
  * The visits among `rows` that have an exit read attached at or after their
  * entry: camera-snapshot's apartment parking buffer stores such a read on the
- * visit without closing it. A failed read fails closed: every visit asked
- * about counts as seen at the exit this tick (no text goes out for it).
+ * visit without closing it, as 'exit' or, when the entry camera read the car
+ * just before, as 'paired_read' (countsAsExitRead). A failed read fails
+ * closed: every visit asked about counts as seen at the exit this tick (no
+ * text goes out for it).
  */
 export async function visitsWithExitRead(db: SupabaseClient, rows: Array<{ id: string; entered_at: string }>): Promise<Set<string>> {
   const out = new Set<string>();
   if (rows.length === 0) return out;
   const entered = new Map(rows.map(r => [r.id, isoMs(r.entered_at)]));
-  const { data, error } = await db.from("plate_events")
-    .select("session_id,created_at")
-    .eq("event_type", "exit")
-    .in("session_id", [...entered.keys()]);
-  if (error) {
-    console.error(`boot_dispatch exit-read lookup failed: ${(error as { message?: string }).message ?? String(error)}; holding ${rows.length} visits this tick`);
+  const failClosed = (error: unknown) => {
+    console.error(`boot_dispatch exit-read lookup failed: ${(error as { message?: string })?.message ?? String(error)}; holding ${rows.length} visits this tick`);
     for (const r of rows) out.add(r.id);
     return out;
+  };
+  const { data, error } = await db.from("plate_events")
+    .select("session_id,created_at,event_type,camera_id")
+    .in("event_type", ["exit", "paired_read"])
+    .in("session_id", [...entered.keys()]);
+  if (error) return failClosed(error);
+  const events = (data ?? []) as Array<{ session_id: string | null; created_at: string; event_type?: string | null; camera_id?: string | null }>;
+  const pairedCams = [...new Set(events.filter(e => e.event_type === "paired_read" && e.camera_id).map(e => e.camera_id as string))];
+  const exitCameras = new Set<string>();
+  if (pairedCams.length > 0) {
+    const c = await db.from("alpr_cameras").select("id,orientation,exit_order").in("id", pairedCams);
+    if (c.error) return failClosed(c.error);
+    for (const cam of (c.data ?? []) as Array<{ id: string; orientation: string | null; exit_order: number | null }>) if (isExitCamera(cam)) exitCameras.add(cam.id);
   }
-  for (const e of (data ?? []) as Array<{ session_id: string | null; created_at: string }>) {
-    const at = isoMs(e.created_at), from = entered.get(e.session_id ?? "");
-    if (e.session_id && from !== undefined && Number.isFinite(at) && (!Number.isFinite(from) || at >= from)) out.add(e.session_id);
+  for (const e of events) {
+    const from = entered.get(e.session_id ?? "");
+    if (e.session_id && from !== undefined && countsAsExitRead(e, from, exitCameras)) out.add(e.session_id);
   }
   return out;
 }
