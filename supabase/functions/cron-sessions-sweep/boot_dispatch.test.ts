@@ -1,8 +1,8 @@
 import { assertEquals, assertMatch } from "https://deno.land/std@0.224.0/assert/mod.ts";
 import { excludePaused, heldThroughPause, pausesFromRows, type PauseRead } from "../_shared/pause.ts";
 import {
-  BOOT_MAX_LATE_MINUTES_DEFAULT, bootDispatch, bootMessage, heldByPause, bootRegistrations, bootStandDowns, findCoveringPass, liveForSession, normalizePhone, parsePhoneList,
-  pastDispatchWindow, shortId, standDownMessage, startOfDayET, todayET,
+  BOOT_MAX_AGE_MINUTES_DEFAULT, BOOT_MAX_LATE_MINUTES_DEFAULT, bootDispatch, bootMessage, heldByPause, bootRegistrations, bootStandDowns, findCoveringPass, liveForSession, normalizePhone, parsePhoneList, parsePropertyIdList,
+  pastDispatchWindow, shortId, standDownMessage, startOfDayET, todayET, visitsWithExitRead,
 } from "./boot_dispatch.ts";
 
 Deno.test("phones: normalised to E.164, de-duplicated, junk dropped", () => {
@@ -57,7 +57,7 @@ Deno.test("bootDispatch: a grace session past 10 min at an apartment is claimed,
   const sent: Array<{ to: string; body: string; media: string[] }> = [];
   const out = await bootDispatch({ db: fakeDb(tables), phones: ["+19712957521", "+17045550100"], twilio: null, now: NOW,
     send: async (to, body, media) => { sent.push({ to, body, media }); return { ok: true, status: 201 }; } });
-  assertEquals(out, { dispatched: 1, failed: 0, skipped_no_exit_camera: 0, skipped_not_live: 0, skipped_too_late: 0 });
+  assertEquals(out, { dispatched: 1, failed: 0, skipped_no_exit_camera: 0, skipped_not_live: 0, skipped_too_late: 0, skipped_too_old: 0, skipped_exit_read: 0 });
   assertEquals(sessions[0].state, "expired");
   assertEquals(sessions[1].state, "grace");
   assertEquals(sessions[2].state, "grace");
@@ -74,11 +74,11 @@ Deno.test("bootDispatch: a grace session past 10 min at an apartment is claimed,
 Deno.test("bootDispatch: no phones configured means nothing happens; a failed text marks dispatch_failed, never the partner path", async () => {
   const sessions = [{ id: "s1", property_id: "p1", normalized_plate: "ABC1234", plate_text: "ABC1234", entered_at: "2026-11-11T20:00:00Z", entry_plate_event_id: "e1", state: "grace", exited_at: null, exit_hinted_at: null, violation_id: null, properties: APT }];
   const off = await bootDispatch({ db: fakeDb({ plate_sessions: sessions, alpr_violations: [], plate_events: [], alpr_cameras: [] }), phones: [], twilio: null, now: NOW });
-  assertEquals(off, { dispatched: 0, failed: 0, skipped_no_exit_camera: 0, skipped_not_live: 0, skipped_too_late: 0 });
+  assertEquals(off, { dispatched: 0, failed: 0, skipped_no_exit_camera: 0, skipped_not_live: 0, skipped_too_late: 0, skipped_too_old: 0, skipped_exit_read: 0 });
   assertEquals(sessions[0].state, "grace");
   const tables = { plate_sessions: sessions, alpr_violations: [] as Row[], plate_events: [] as Row[], alpr_cameras: [{ property_id: "p1", active: true, orientation: "exit", exit_order: null }] };
   const out = await bootDispatch({ db: fakeDb(tables), phones: ["+19712957521"], twilio: null, now: NOW, send: async () => ({ ok: false, status: 401, error: "auth" }) });
-  assertEquals(out, { dispatched: 0, failed: 1, skipped_no_exit_camera: 0, skipped_not_live: 0, skipped_too_late: 0 });
+  assertEquals(out, { dispatched: 0, failed: 1, skipped_no_exit_camera: 0, skipped_not_live: 0, skipped_too_late: 0, skipped_too_old: 0, skipped_exit_read: 0 });
   assertEquals(tables.alpr_violations[0].status, "dispatch_failed");
   assertEquals(typeof tables.alpr_violations[0].dispatched_at, "string"); // still never NULL: dispatchPendingViolations skips it
 });
@@ -120,7 +120,7 @@ Deno.test("bootStandDowns: a dispatched car seen leaving (either exit path) gets
 Deno.test("bootDispatch: a property with no exit-facing camera never dispatches (the car could leave unseen)", async () => {
   const sessions = [{ id: "s1", property_id: "p1", normalized_plate: "ABC1234", plate_text: "ABC1234", entered_at: "2026-11-11T20:00:00Z", entry_plate_event_id: "e1", state: "grace", exited_at: null, exit_hinted_at: null, violation_id: null, properties: APT }];
   const out = await bootDispatch({ db: fakeDb({ plate_sessions: sessions, alpr_violations: [], plate_events: [], alpr_cameras: [{ property_id: "p1", active: true, orientation: "entry", exit_order: null }] }), phones: ["+19712957521"], twilio: null, now: NOW, send: async () => ({ ok: true, status: 201 }) });
-  assertEquals(out, { dispatched: 0, failed: 0, skipped_no_exit_camera: 1, skipped_not_live: 0, skipped_too_late: 0 });
+  assertEquals(out, { dispatched: 0, failed: 0, skipped_no_exit_camera: 1, skipped_not_live: 0, skipped_too_late: 0, skipped_too_old: 0, skipped_exit_read: 0 });
   assertEquals(sessions[0].state, "grace");
 });
 
@@ -157,7 +157,7 @@ Deno.test("bootDispatch during a pause: the paused property is left out in SQL (
   const sent: string[] = [];
   const out = await bootDispatch({ db: fakeDb(tables), phones: ["+19712957521"], twilio: null, now: NOW, pauses: pausedAt(NOW, [PAUSE_P1]),
     send: async (_to, body) => { sent.push(body); return { ok: true, status: 201 }; } });
-  assertEquals(out, { dispatched: 1, failed: 0, skipped_no_exit_camera: 0, skipped_not_live: 0, skipped_too_late: 0 });
+  assertEquals(out, { dispatched: 1, failed: 0, skipped_no_exit_camera: 0, skipped_not_live: 0, skipped_too_late: 0, skipped_too_old: 0, skipped_exit_read: 0 });
   assertEquals(sessions.filter(s => s.state === "expired").map(s => s.id), ["due1"]);
   assertEquals(sessions.filter(s => s.property_id === "p1").every(s => s.state === "grace" && s.violation_id === null), true);
   assertEquals(tables.alpr_violations.length, 1);
@@ -170,11 +170,11 @@ Deno.test("bootDispatch after a pause: the held car is picked up on the first ru
   const sent: string[] = [];
   const send = async (_to: string, body: string) => { sent.push(body); return { ok: true, status: 201 }; };
   const during = new Date("2026-11-11T20:59:59Z");
-  assertEquals(await bootDispatch({ db: fakeDb(tables), phones: ["+19712957521"], twilio: null, now: during, pauses: pausedAt(during, [PAUSE_P1]), send }), { dispatched: 0, failed: 0, skipped_no_exit_camera: 0, skipped_not_live: 0, skipped_too_late: 0 });
+  assertEquals(await bootDispatch({ db: fakeDb(tables), phones: ["+19712957521"], twilio: null, now: during, pauses: pausedAt(during, [PAUSE_P1]), send }), { dispatched: 0, failed: 0, skipped_no_exit_camera: 0, skipped_not_live: 0, skipped_too_late: 0, skipped_too_old: 0, skipped_exit_read: 0 });
   assertEquals(sessions[0].state, "grace");
   const after = new Date("2026-11-11T21:00:00Z"); // at == ends_at: enforcement is back
-  assertEquals(await bootDispatch({ db: fakeDb(tables), phones: ["+19712957521"], twilio: null, now: after, pauses: pausedAt(after, [PAUSE_P1]), send }), { dispatched: 1, failed: 0, skipped_no_exit_camera: 0, skipped_not_live: 0, skipped_too_late: 0 });
-  assertEquals(await bootDispatch({ db: fakeDb(tables), phones: ["+19712957521"], twilio: null, now: after, pauses: pausedAt(after, [PAUSE_P1]), send }), { dispatched: 0, failed: 0, skipped_no_exit_camera: 0, skipped_not_live: 0, skipped_too_late: 0 });
+  assertEquals(await bootDispatch({ db: fakeDb(tables), phones: ["+19712957521"], twilio: null, now: after, pauses: pausedAt(after, [PAUSE_P1]), send }), { dispatched: 1, failed: 0, skipped_no_exit_camera: 0, skipped_not_live: 0, skipped_too_late: 0, skipped_too_old: 0, skipped_exit_read: 0 });
+  assertEquals(await bootDispatch({ db: fakeDb(tables), phones: ["+19712957521"], twilio: null, now: after, pauses: pausedAt(after, [PAUSE_P1]), send }), { dispatched: 0, failed: 0, skipped_no_exit_camera: 0, skipped_not_live: 0, skipped_too_late: 0, skipped_too_old: 0, skipped_exit_read: 0 });
   assertEquals(sent.length, 1);
   assertEquals(tables.alpr_violations.length, 1);
 });
@@ -183,7 +183,7 @@ Deno.test("bootDispatch with an unknown pause state: nothing is claimed or sent 
   const sessions = [{ id: "s1", property_id: "p2", normalized_plate: "ABC1234", plate_text: "ABC1234", entered_at: "2026-11-11T20:00:00Z", entry_plate_event_id: "e1", state: "grace", exited_at: null, exit_hinted_at: null, violation_id: null, properties: APT }];
   const tables = { plate_sessions: sessions, alpr_violations: [] as Row[], plate_events: [] as Row[], alpr_cameras: [{ property_id: "p2", active: true, orientation: "exit", exit_order: 2 }] };
   const out = await bootDispatch({ db: fakeDb(tables), phones: ["+19712957521"], twilio: null, now: NOW, pauses: { ok: false, error: "timeout" }, send: async () => ({ ok: true, status: 201 }) });
-  assertEquals(out, { dispatched: 0, failed: 0, skipped_no_exit_camera: 0, skipped_not_live: 0, skipped_too_late: 0 });
+  assertEquals(out, { dispatched: 0, failed: 0, skipped_no_exit_camera: 0, skipped_not_live: 0, skipped_too_late: 0, skipped_too_old: 0, skipped_exit_read: 0 });
   assertEquals(sessions[0].state, "grace");
   assertEquals(tables.alpr_violations.length, 0);
 });
@@ -263,7 +263,7 @@ Deno.test("boot texted before the pause: never texted again during or after it; 
   const during = new Date("2026-11-11T19:30:00Z");
   const deps = (at: Date) => ({ db: fakeDb(tables), phones: ["+19712957521"], twilio: null, now: at, pauses: pausedAt(at, [PAUSE_P1]), send });
   // During the pause: nothing re-dispatched; the car that registered and the car that left are stood down.
-  assertEquals(await bootDispatch(deps(during)), { dispatched: 0, failed: 0, skipped_no_exit_camera: 0, skipped_not_live: 0, skipped_too_late: 0 });
+  assertEquals(await bootDispatch(deps(during)), { dispatched: 0, failed: 0, skipped_no_exit_camera: 0, skipped_not_live: 0, skipped_too_late: 0, skipped_too_old: 0, skipped_exit_read: 0 });
   assertEquals(await bootRegistrations(deps(during)), 1);
   assertEquals(await bootStandDowns(deps(during)), { stood_down: 1, stale: 0 });
   assertEquals(sent.length, 2);
@@ -271,7 +271,7 @@ Deno.test("boot texted before the pause: never texted again during or after it; 
   assertMatch(sent[1], /\[STAND DOWN\] Mayfield\nPlate XYZ789 was seen leaving/);
   // After the pause: still never texted again.
   const after = new Date("2026-11-11T21:01:00Z");
-  assertEquals(await bootDispatch(deps(after)), { dispatched: 0, failed: 0, skipped_no_exit_camera: 0, skipped_not_live: 0, skipped_too_late: 0 });
+  assertEquals(await bootDispatch(deps(after)), { dispatched: 0, failed: 0, skipped_no_exit_camera: 0, skipped_not_live: 0, skipped_too_late: 0, skipped_too_old: 0, skipped_exit_read: 0 });
   assertEquals(sent.length, 2);
   assertEquals(violations.length, 2);
 });
@@ -282,8 +282,8 @@ Deno.test("boot texted before the pause: never texted again during or after it; 
 // live, a car that entered before go-live, or a dispatch far past due is never
 // texted. Each of those is left untouched in grace.
 
-const ZERO = { dispatched: 0, failed: 0, skipped_no_exit_camera: 0, skipped_not_live: 0, skipped_too_late: 0 };
-const EXIT_CAM = (property_id: string) => ({ property_id, active: true, orientation: "exit", exit_order: 2 });
+const ZERO = { dispatched: 0, failed: 0, skipped_no_exit_camera: 0, skipped_not_live: 0, skipped_too_late: 0, skipped_too_old: 0, skipped_exit_read: 0 };
+const EXIT_CAM = (property_id: string) => ({ id: `cam-exit-${property_id}`, property_id, active: true, orientation: "exit", exit_order: 2 });
 const graceAt = (id: string, property_id: string, entered_at: string, go_live_date: string | null) => ({
   id, property_id, normalized_plate: id.toUpperCase(), plate_text: id.toUpperCase(), entered_at, entry_plate_event_id: "e", state: "grace",
   exited_at: null, exit_hinted_at: null, violation_id: null as string | null, properties: { ...APT, go_live_date },
@@ -497,4 +497,165 @@ Deno.test("pause hold: cars from before go-live, held through a pause over go-li
   assertEquals(out, { ...ZERO, dispatched: 2, skipped_not_live: 10 });
   assertEquals(sessions.filter(s => s.state === "expired").map(s => s.id).sort(), ["fresh1", "live1"]);
   assertEquals(sessions.filter(s => s.id.startsWith("pre")).every(s => s.state === "grace" && s.violation_id === null), true);
+});
+
+// ── Norman Lofts go-live guards (2026-11-30) ──────────────────────────────
+// Norman's exit camera reads about 12% of departing cars, so a visit still
+// open is usually a car that left unseen. Three guards, each additive: the
+// property must be named in BOOT_PROPERTY_IDS, the car must have entered
+// within BOOT_MAX_AGE_MINUTES (unless a pause held it), and a visit with an
+// exit read attached is never texted.
+
+const runWith = async (sessions: ReturnType<typeof graceAt>[], now: Date, extra: { pauses?: PauseRead; events?: Row[]; propertyIds?: string[]; maxAgeMinutes?: number; maxLateMinutes?: number; failReads?: string[] } = {}) => {
+  const propertyIds = [...new Set(sessions.map(s => s.property_id))];
+  const tables = { plate_sessions: sessions, alpr_violations: [] as Row[], plate_events: extra.events ?? [], alpr_cameras: propertyIds.map(EXIT_CAM) };
+  const sent: string[] = [];
+  const out = await bootDispatch({ db: fakeDb(tables, { failReads: extra.failReads }), phones: ["+19712957521"], twilio: null, now, pauses: extra.pauses,
+    propertyIds: extra.propertyIds, maxAgeMinutes: extra.maxAgeMinutes, maxLateMinutes: extra.maxLateMinutes,
+    send: (_to, body) => { sent.push(body); return Promise.resolve({ ok: true, status: 201 }); } });
+  return { out, sent, violations: tables.alpr_violations };
+};
+const isoPlus = (iso: string, seconds: number) => new Date(Date.parse(iso) + seconds * 1000).toISOString();
+const exitRead = (id: string, session_id: string, created_at: string): Row => ({ id, session_id, created_at, event_type: "exit", camera_id: "cam-exit" });
+
+Deno.test("opt-in: BOOT_PROPERTY_IDS parses to trimmed, lower-case, de-duplicated uuids; unset is empty", () => {
+  assertEquals(parsePropertyIdList(" 16EB1E60-8cea-4e1a-aed4-a92bf8200cb8 , a1b2c3d4-0000-4000-8000-00000000000f,,16eb1e60-8CEA-4e1a-aed4-a92bf8200cb8"), ["16eb1e60-8cea-4e1a-aed4-a92bf8200cb8", "a1b2c3d4-0000-4000-8000-00000000000f"]);
+  assertEquals(parsePropertyIdList(undefined), []);
+  assertEquals(parsePropertyIdList(""), []);
+});
+
+Deno.test("opt-in: an empty BOOT_PROPERTY_IDS dispatches nothing, even with drivers configured", async () => {
+  const sessions = [graceAt("due1", "p1", "2026-11-11T20:10:00Z", "2026-11-01")];
+  const { out, sent, violations } = await runWith(sessions, NOW, { propertyIds: [] });
+  assertEquals(out, ZERO);
+  assertEquals([sessions[0].state, sessions[0].violation_id, violations.length, sent.length], ["grace", null, 0, 0]);
+});
+
+Deno.test("opt-in: only a listed property dispatches; an unlisted one is left out in the query and stays grace", async () => {
+  // Twelve cars at the unlisted property would fill the 10-row tick if filtered after the read.
+  const sessions = [
+    ...Array.from({ length: 12 }, (_, i) => graceAt(`norman${i}`, "pnorman", `2026-11-11T20:0${i % 10}:${10 + i}Z`, "2026-11-01")),
+    graceAt("mayfield1", "pmay", "2026-11-11T20:00:00Z", "2026-11-01"),
+  ];
+  const { out, sent } = await runWith(sessions, NOW, { propertyIds: ["PMAY"] });
+  assertEquals(out, { ...ZERO, dispatched: 1 });
+  assertEquals(sessions.filter(s => s.state === "expired").map(s => s.id), ["mayfield1"]);
+  assertEquals(sessions.filter(s => s.property_id === "pnorman").every(s => s.state === "grace" && s.violation_id === null), true);
+  assertMatch(sent[0], /Plate MAYFIELD1/);
+});
+
+Deno.test("age cap: the default is 60 minutes; a car older than maxAgeMinutes is not dispatched even when the lateness ceiling would allow it", async () => {
+  assertEquals(BOOT_MAX_AGE_MINUTES_DEFAULT, 60);
+  // Entered 19:38Z (45 min before NOW), due 19:48Z: 35 min late, inside a 60 min lateness ceiling, but over a 30 min age cap.
+  const sessions = [graceAt("old1", "p1", "2026-11-11T19:38:00Z", "2026-11-01")];
+  const { out, sent, violations } = await runWith(sessions, NOW, { maxLateMinutes: 60, maxAgeMinutes: 30 });
+  assertEquals(out, { ...ZERO, skipped_too_old: 1 });
+  assertEquals([sessions[0].state, sessions[0].violation_id, violations.length, sent.length], ["grace", null, 0, 0]);
+  // Same car under the age cap: it goes out.
+  const again = [graceAt("old1", "p1", "2026-11-11T19:38:00Z", "2026-11-01")];
+  assertEquals((await runWith(again, NOW, { maxLateMinutes: 60, maxAgeMinutes: 50 })).out, { ...ZERO, dispatched: 1 });
+});
+
+Deno.test("age cap: the backlog when drivers are first set up (a day of open grace visits) is not texted; only the last hour is", async () => {
+  // 25 visits, one an hour back from NOW, plus one 15 min old. A generous lateness ceiling isolates the age cap.
+  const sessions = [
+    ...Array.from({ length: 25 }, (_, i) => graceAt(`back${i}`, "p1", new Date(NOW.getTime() - (i + 2) * 3_600_000).toISOString(), "2026-11-01")),
+    graceAt("fresh1", "p1", new Date(NOW.getTime() - 15 * 60_000).toISOString(), "2026-11-01"),
+  ];
+  const { out, sent } = await runWith(sessions, NOW, { maxLateMinutes: 10_000 });
+  // The tally read is capped at 50 rows and sees all 26; the dispatch read never sees the 25.
+  assertEquals(out, { ...ZERO, dispatched: 1, skipped_too_old: 25 });
+  assertEquals(sessions.filter(s => s.state === "expired").map(s => s.id), ["fresh1"]);
+  assertEquals(sent.length, 1);
+});
+
+Deno.test("age cap: a car an enforcement pause held is still dispatched once, with the pause line, however old it is", async () => {
+  // Entered 16:00Z (4 h before), due 16:10Z inside the pause 15:00Z -> 20:00Z; swept at 20:01Z with a 30 min age cap.
+  const at = new Date("2026-11-11T20:01:00Z");
+  const pauses = pausedAt(at, [{ property_id: "p1", starts_at: "2026-11-11T15:00:00Z", ends_at: "2026-11-11T20:00:00Z" }]);
+  const sessions = [graceAt("held1", "p1", "2026-11-11T16:00:00Z", "2026-11-01")];
+  const { out, sent } = await runWith(sessions, at, { pauses, maxAgeMinutes: 30 });
+  assertEquals(out, { ...ZERO, dispatched: 1 });
+  assertMatch(sent[0], /Plate HELD1\n.*\nHeld by an enforcement pause that ended at 3:00 PM\. It may have left unseen\./);
+  // Not held (a pause that began after it was due): the age cap applies.
+  const notHeld = [graceAt("old1", "p1", "2026-11-11T19:20:00Z", "2026-11-01")];
+  const late = pausedAt(at, [{ property_id: "p1", starts_at: "2026-11-11T19:40:00Z", ends_at: "2026-11-11T20:00:00Z" }]);
+  assertEquals((await runWith(notHeld, at, { pauses: late, maxAgeMinutes: 30, maxLateMinutes: 600 })).out, { ...ZERO, skipped_too_old: 1 });
+});
+
+Deno.test("age cap: an unreadable maxAgeMinutes (a junk BOOT_MAX_AGE_MINUTES) falls back to 60, never to no cap", async () => {
+  const sessions = [graceAt("old1", "p1", new Date(NOW.getTime() - 61 * 60_000).toISOString(), "2026-11-01")];
+  const { out } = await runWith(sessions, NOW, { maxAgeMinutes: Number("abc"), maxLateMinutes: 600 });
+  assertEquals(out, { ...ZERO, skipped_too_old: 1 });
+  assertEquals(sessions[0].state, "grace");
+});
+
+Deno.test("exit read: a visit the exit camera read 45 s after entry (parking buffer) is not dispatched and stays grace", async () => {
+  // Norman RKJ5297 / TZ1196 shape: the read is attached to the visit, the visit is left open.
+  const sessions = [graceAt("rkj5297", "p1", "2026-11-11T20:10:00Z", "2026-11-01")];
+  const events = [exitRead("ev1", "rkj5297", "2026-11-11T20:10:45Z")];
+  const { out, sent, violations } = await runWith(sessions, NOW, { events });
+  assertEquals(out, { ...ZERO, skipped_exit_read: 1 });
+  assertEquals([sessions[0].state, sessions[0].violation_id, violations.length, sent.length], ["grace", null, 0, 0]);
+});
+
+Deno.test("exit read: only an exit read on this visit at or after its entry counts; an entry read or another visit's exit does not", async () => {
+  const sessions = [graceAt("abc1234", "p1", "2026-11-11T20:10:00Z", "2026-11-01")];
+  const events = [
+    { id: "ev1", session_id: "abc1234", created_at: "2026-11-11T20:10:00Z", event_type: "entry" },
+    exitRead("ev2", "other", "2026-11-11T20:11:00Z"),
+    exitRead("ev3", "abc1234", "2026-11-11T20:09:00Z"), // before this visit began
+  ];
+  const { out } = await runWith(sessions, NOW, { events });
+  assertEquals(out, { ...ZERO, dispatched: 1 });
+  assertEquals(await visitsWithExitRead(fakeDb({ plate_events: events }), [{ id: "abc1234", entered_at: "2026-11-11T20:10:00Z" }]), new Set());
+  assertEquals(await visitsWithExitRead(fakeDb({ plate_events: [exitRead("e", "abc1234", "2026-11-11T20:10:00Z")] }), [{ id: "abc1234", entered_at: "2026-11-11T20:10:00Z" }]), new Set(["abc1234"]));
+});
+
+Deno.test("exit read: 55 newer visits with exit reads cannot fill the tick ahead of one that can go out (the read is paged)", async () => {
+  const start = "2026-11-11T19:50:00.000Z";
+  const sessions = [
+    graceAt("clean1", "p1", "2026-11-11T19:49:00.000Z", "2026-11-01"),
+    ...Array.from({ length: 55 }, (_, i) => graceAt(`seen${i}`, "p1", isoPlus(start, i * 20), "2026-11-01")),
+  ];
+  const events = sessions.filter(s => s.id.startsWith("seen")).map((s, i) => exitRead(`ev${i}`, s.id, isoPlus(s.entered_at, 45)));
+  const { out, sent } = await runWith(sessions, NOW, { events });
+  // The tally read is capped at 50 rows (the 50 newest, all seen at the exit).
+  assertEquals(out, { ...ZERO, dispatched: 1, skipped_exit_read: 50 });
+  assertEquals(sessions.filter(s => s.state === "expired").map(s => s.id), ["clean1"]);
+  assertMatch(sent[0], /Plate CLEAN1/);
+});
+
+Deno.test("exit read: a failed exit-read lookup fails closed (nothing texted this tick, the visit stays grace)", async () => {
+  const sessions = [graceAt("due1", "p1", "2026-11-11T20:10:00Z", "2026-11-01")];
+  const { out, sent } = await runWith(sessions, NOW, { failReads: ["plate_events"] });
+  assertEquals(out, { ...ZERO, skipped_exit_read: 1 });
+  assertEquals([sessions[0].state, sent.length], ["grace", 0]);
+});
+
+// ── Review fixes (2026-11-30) ─────────────────────────────────────────────
+
+Deno.test("opt-in: a non-uuid BOOT_PROPERTY_IDS entry is dropped (it would make PostgREST reject the read and stop the sweep)", () => {
+  const id = "16eb1e60-8cea-4e1a-aed4-a92bf8200cb8";
+  // A quoted value, a property name, a trailing comment, a short id: all dropped, the real uuid kept.
+  assertEquals(parsePropertyIdList(`"${id}"`), []);
+  assertEquals(parsePropertyIdList(`Norman Lofts, ${id} # norman`), []);
+  assertEquals(parsePropertyIdList(`Norman Lofts, ${id}, p2`), [id]);
+});
+
+Deno.test("exit read: an exit-camera paired_read 60 s after entry counts as seen leaving (Norman ce293bc9 shape); a keypad paired_read at 10 s does not", async () => {
+  const pairedAt = (id: string, session_id: string, created_at: string, camera_id = "cam-exit"): Row => ({ id, session_id, created_at, event_type: "paired_read", camera_id });
+  const cams: Row[] = [{ id: "cam-exit", property_id: "p1", orientation: "exit", exit_order: 2, active: true }, { id: "cam-entry", property_id: "p1", orientation: "entry", exit_order: 1, active: true }];
+  const visit = [{ id: "s1", entered_at: "2026-11-11T20:10:00Z" }];
+  assertEquals(await visitsWithExitRead(fakeDb({ alpr_cameras: cams, plate_events: [pairedAt("e", "s1", "2026-11-11T20:11:00Z")] }), visit), new Set(["s1"]));
+  assertEquals(await visitsWithExitRead(fakeDb({ alpr_cameras: cams, plate_events: [pairedAt("e", "s1", "2026-11-11T20:10:10Z")] }), visit), new Set());
+  // A paired read from the entry camera is not the car leaving.
+  assertEquals(await visitsWithExitRead(fakeDb({ alpr_cameras: cams, plate_events: [pairedAt("e", "s1", "2026-11-11T20:11:00Z", "cam-entry")] }), visit), new Set());
+  // A failed camera read fails closed.
+  assertEquals(await visitsWithExitRead(fakeDb({ alpr_cameras: cams, plate_events: [pairedAt("e", "s1", "2026-11-11T20:11:00Z")] }, { failReads: ["alpr_cameras"] }), visit), new Set(["s1"]));
+  // End to end: the boot is not texted.
+  const sessions = [graceAt("ce293bc9", "p1", "2026-11-11T20:10:00Z", "2026-11-01")];
+  const { out, sent } = await runWith(sessions, NOW, { events: [pairedAt("e1", "ce293bc9", "2026-11-11T20:11:00Z", "cam-exit-p1")] });
+  assertEquals(out, { ...ZERO, skipped_exit_read: 1 });
+  assertEquals([sessions[0].state, sent.length], ["grace", 0]);
 });
