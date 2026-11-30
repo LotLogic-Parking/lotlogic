@@ -25,10 +25,11 @@ export { lockedChips, upsellCopy, upsellTitle, upsellFeatureName };
  * @param {'passes'|'qr'|'cameras'} props.feature
  * @param {string} props.propertyName
  * @param {string} [props.propertyId]
+ * @param {string} [props.title] the card's title in place of the chip label (LotLogic's screen: "Parking passes")
  */
-export function UpsellPanel({ feature, propertyName, propertyId }) {
+export function UpsellPanel({ feature, propertyName, propertyId, title: titleOverride }) {
   const [asking, setAsking] = useState(false);
-  const title = upsellTitle(feature);
+  const title = titleOverride || upsellTitle(feature);
   const sentence = upsellCopy(feature);
   const prefill = `${propertyName} is interested in ${upsellFeatureName(feature)}.`;
 

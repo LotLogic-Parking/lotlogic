@@ -1424,7 +1424,8 @@ export function ALPRPropertyDetailPage({
         // switched on, so there is no roster to show — the chip itself
         // read as locked "Visitor passes" above. Same upsell card the locked
         // "QR codes" and "Cameras" chips render.
-        <UpsellPanel feature="passes" propertyName={property.name} propertyId={propertyId} />
+        // LotLogic's screen says "parking pass" only: the place's own name, not the chip's "Visitor passes".
+        <UpsellPanel feature="passes" propertyName={property.name} propertyId={propertyId} title={lotlogic ? 'Parking passes' : undefined} />
 
   );
   const permitsEl = (
