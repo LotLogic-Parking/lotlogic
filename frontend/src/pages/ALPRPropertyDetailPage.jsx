@@ -1075,7 +1075,6 @@ export function ALPRPropertyDetailPage({
           <OfficeToday
             property={property}
             cameras={features?.cameras ?? property?.features?.cameras}
-            cameraList={cameras}
             onStatus={setEnfStatus}
             onOpenVehicles={() => goSection('passes')}
             onHold={() => composeFromToday('hold')}

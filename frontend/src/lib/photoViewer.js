@@ -3,7 +3,7 @@
 // ui/PhotoViewer.jsx shows a list of photos one at a time: arrows, swipe and
 // the keyboard move through them, Esc or the close button leaves. What it
 // decides without a DOM lives here; `scripts/photoViewer.test.mjs` covers it.
-// A photo is `{key, url, plate, camera, at, status?: {text, tone}}`.
+// A photo is `{key, url, plate, at, label?, status?: {text, tone}}`.
 
 import { fmtETStamp } from './holdTime.js';
 
@@ -34,11 +34,16 @@ export function keyAction(key) {
   return null;
 }
 
-/** "Entrance camera · Sun Nov 29, 2:58 PM": where and when the photo was taken. */
+/**
+ * "Seen Sun Nov 29, 2:58 PM": when the car was seen. Never which camera
+ * (dashboards don't show cameras, decision 2026-11-30); a photo someone
+ * took carries its own `label` ("Photo from our boot team · …").
+ */
 export function captionLine(photo) {
-  const where = String(photo?.camera ?? '').trim();
+  const label = String(photo?.label ?? '').trim();
   const when = photo?.at ? fmtETStamp(photo.at) : '';
-  return [where, when].filter(Boolean).join(' · ');
+  if (label) return [label, when].filter(Boolean).join(' · ');
+  return when ? `Seen ${when}` : '';
 }
 
 /** "Photo 2 of 4", or '' for a single photo. */

@@ -104,11 +104,12 @@ test('seenLabel: the clock today, Yesterday, else the day', () => {
   assert.equal(seenLabel(null, NOW), '');
 });
 
-test('carPhoto(s): the entry photo with its camera and time; no photo, nothing', () => {
+test('carPhoto(s): the entry photo and when it was seen, never the camera; no photo, nothing', () => {
   const p = carPhoto(rows[2], NOW);
   assert.equal(p.url, 'https://photos.test/PNX4821.jpg');
   assert.equal(p.plate, 'PNX4821');
-  assert.equal(p.camera, 'Entrance camera');
+  assert.equal(p.camera, undefined);
+  assert.equal(p.at, rows[2].entered_at);
   assert.equal(p.status.text, 'No parking pass');
   assert.equal(carPhoto({ plate: 'X', entry_photo_url: '' }, NOW), null);
   assert.equal(carPhotos([...rows, { plate: 'NOPHOTO' }], NOW).length, rows.length);

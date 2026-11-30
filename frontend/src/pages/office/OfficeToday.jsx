@@ -215,7 +215,7 @@ function PlateCheck({ property, presence, holds, canRequest, onTow }) {
   );
 }
 
-export default function OfficeToday({ property, cameras, cameraList = null, onHold, onTow, onOpenRequests, onOpenVehicles, onStatus }) {
+export default function OfficeToday({ property, cameras, onHold, onTow, onOpenRequests, onOpenVehicles, onStatus }) {
   const propertyId = property?.id;
   const canRequest = ['admin', 'manager'].includes(property?.role);
   const canPause = property?.role === 'admin' && property?.property_type !== 'truck_plaza';
@@ -351,7 +351,7 @@ export default function OfficeToday({ property, cameras, cameraList = null, onHo
   }, [propertyId]);
 
   const bootsWaiting = Array.isArray(boots) ? boots.filter(r => !isPastDeadline(r, now)).length : null;
-  const tiles = todayTiles({ presence, counts, summary, cameras, goLiveDate: property?.go_live_date, boots: bootsWaiting, cameraList, now });
+  const tiles = todayTiles({ presence, counts, summary, cameras, goLiveDate: property?.go_live_date, boots: bootsWaiting, now });
   const holds = (requests || []).filter(r => r?.kind === 'hold');
   const open = requests ? requests.length : null;
   const banners = pauseBanners(pauses, now);

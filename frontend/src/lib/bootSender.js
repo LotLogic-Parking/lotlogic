@@ -115,7 +115,7 @@ export function candidatePhoto(c, now = Date.now()) {
   const plate = candidatePlate(c);
   return {
     key: `cand:${normalizePlate(c.normalized_plate || c.plate)}`, url, plate,
-    camera: 'Camera photo', at: c.last_seen_at ?? null, status: candidateStatus(c, now),
+    at: c.last_seen_at ?? null, status: candidateStatus(c, now),
   };
 }
 

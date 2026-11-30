@@ -52,7 +52,7 @@ function CarPanel({ row, now, propertyId, permitsRow, onZoom, onOpenPass, onRequ
   // The car's photos: the entry photo, then every visit's camera photo.
   const photos = useMemo(() => {
     const entry = carPhoto(row, now);
-    const seen = (events || []).filter(e => e?.photo_url).map(e => ({ key: e.photo_url, url: e.photo_url, plate, camera: 'Camera photo', at: e.at ?? null }));
+    const seen = (events || []).filter(e => e?.photo_url).map(e => ({ key: e.photo_url, url: e.photo_url, plate, at: e.at ?? null }));
     const all = entry ? [entry, ...seen] : seen;
     const urls = new Set();
     return all.filter(p => (urls.has(p.url) ? false : (urls.add(p.url), true)));

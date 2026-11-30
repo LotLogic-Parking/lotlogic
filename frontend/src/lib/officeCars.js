@@ -204,7 +204,6 @@ export function carPhoto(row, now = Date.now()) {
     key: `car:${row?.session_id ?? ''}:${row?.plate ?? ''}`,
     url,
     plate: str(row?.plate),
-    camera: str(row?.camera_name ?? row?.camera),
     at: row?.entered_at ?? null,
     status: carStatus(row, now),
   };

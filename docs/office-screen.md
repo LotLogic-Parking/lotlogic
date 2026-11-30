@@ -288,7 +288,7 @@ good". The redesign ships with the boot requests (lotlogic-backend spec 2026-11-
 | # | Change | Why |
 |---|---|---|
 | 1 | Header: address · Towing by, and on Today the enforcement status (on / paused until / starts). | The first thing the office needs to know is whether cars are being enforced. |
-| 2 | Tiles: Cars here now (with and without a parking pass), Waiting for you (boot requests + registrations), Booted or towed this week, and Cameras where the page already has them. The rules stay: "—" for a number that did not load, Registered vehicles with no camera, no fees. | The mockup's four tiles; the cameras tile only from data the office page already reads (`alpr_cameras.last_seen_at`). |
+| 2 | Tiles: Cars here now (with and without a parking pass), Waiting for you (boot requests + registrations), Booted or towed this week. No cameras tile and no camera names anywhere: photo captions say when the car was seen (Gabe, 2026-11-30: "dont show cameras"). The rules stay: "—" for a number that did not load, Registered vehicles with no camera, no fees. | The mockup's tiles minus Cameras; camera health stays LotLogic-internal. |
 | 3 | "Needs your answer": boot requests first, then the registrations (the old "Approve these registrations" card, same rows and actions, each tagged Registration). | One place for everything waiting on the office; a boot request has a deadline. |
 | 4 | Today lists the cars on the property as photo cards with status tags, filters and a plate / unit search. | "Who is here" was only on Vehicles, in two text columns. |
 | 5 | Vehicles is grouped by what needs action (no parking pass, ends within 2 hours, waiting, parking pass) with a details panel beside the list; Cards or List. Every Passes action stays. Other roles keep Passes. | The two columns sorted by kind of pass, not by what the office should do. |
@@ -310,8 +310,6 @@ viewer with keys, arrows and a swipe, Vehicles and its panel, 390 px, axe in bot
   Passes screen says Resident and Visitor (Gabe, 2026-11-11). Since 2026-11-30 the office's own
   screens (Today, Vehicles) follow the naming rule; the Passes screen, which only platform
   admins see now, still uses the old words. Decide whether it changes too.
-- The cameras tile calls a camera "not reporting" after 60 minutes without a post. Confirm that
-  threshold with how often the cameras post on a quiet night.
 - The office's Vehicles does not read boot requests (only Today does), so its cards do not say
   when a car has one waiting. Add it there if the office asks.
 

@@ -11,7 +11,7 @@ import {
 // Every office photo opens here (Gabe approved the mockup 2026-11-29): the
 // cars on Today and Vehicles, a boot request's photos, the details panel's
 // entry and visit photos. One photo at a time on a dark screen; the plate,
-// its status, the camera and the time across the top; ‹ › beside it, swipe on
+// its status, and when it was seen across the top; ‹ › beside it, swipe on
 // a phone, Left / Right on a keyboard; Esc or ✕ closes and focus goes back to
 // the photo that opened it (useFocusTrap). The counter and a strip of
 // thumbnails along the bottom when there is more than one. Photos load

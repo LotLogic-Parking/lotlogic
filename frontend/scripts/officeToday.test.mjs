@@ -1,7 +1,7 @@
 // Tests for frontend/src/lib/officeToday.js - the office's Today screen, pure half.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DASH, cameraTile, etDateKey, findPlate, goLiveLabel, plateVerdict, todayTiles } from '../src/lib/officeToday.js';
+import { DASH, etDateKey, findPlate, goLiveLabel, plateVerdict, todayTiles } from '../src/lib/officeToday.js';
 import { queueRows } from '../src/lib/permitsQueue.js';
 
 const NOW = Date.parse('2026-11-16T19:30:00Z'); // Mon 2:30 PM in Charlotte
@@ -157,27 +157,8 @@ test('waiting: boot requests join the registrations, boot requests first', () =>
   assert.equal(tile(todayTiles({ presence: null, counts: null, summary: null, boots: 2, now: NOW }), 'waiting').value, '2');
 });
 
-test('cameras: a tile only when the page has the property\'s active cameras', () => {
-  const seen = (min) => new Date(NOW - min * 60000).toISOString();
-  const cams = [
-    { name: 'Entrance', active: true, last_seen_at: seen(2) },
-    { name: 'Exit', active: true, last_seen_at: seen(10) },
-    { name: 'Dumpster', active: true, last_seen_at: seen(83) },
-    { name: 'Old', active: false, last_seen_at: null },
-  ];
-  const t = tile(todayTiles({ presence: presence(1, 0), counts, summary, cameraList: cams, now: NOW }), 'cameras');
-  assert.equal(t.label, 'Cameras');
-  assert.equal(t.value, '2');
-  assert.equal(t.of, 3);
-  assert.equal(t.sub, 'Dumpster not reporting since 1:07 PM');
-  assert.equal(t.tone, 'warn');
-  assert.equal(cameraTile(cams.slice(0, 2), NOW).sub, 'All reporting');
-  assert.equal(cameraTile(cams.slice(0, 2), NOW).tone, 'plain');
-  assert.equal(cameraTile([{ name: 'A', active: true, last_seen_at: null }, { name: 'B', active: true, last_seen_at: seen(400) }], NOW).sub, '2 cameras not reporting');
-  assert.equal(cameraTile([{ name: 'New', active: true, last_seen_at: null }], NOW).sub, 'New has not reported yet');
-  // No list (or only disabled cameras), no tile; a property with no camera never gets one.
-  assert.equal(cameraTile(null, NOW), null);
-  assert.equal(cameraTile([{ active: false }], NOW), null);
-  assert.equal(todayTiles({ presence: null, counts, summary, cameraList: [], now: NOW }).length, 3);
-  assert.equal(todayTiles({ presence: presence(0, 0, false), counts, summary, cameraList: cams, now: NOW }).length, 3);
+test('no cameras tile: dashboards never show cameras (decision 2026-11-30)', () => {
+  const tiles = todayTiles({ presence: presence(1, 0), counts, summary, now: NOW });
+  assert.deepEqual(tiles.map(t => t.id), ['onsite', 'waiting', 'enforced']);
+  assert.ok(tiles.every(t => !/camera/i.test(`${t.label} ${t.sub}`)));
 });

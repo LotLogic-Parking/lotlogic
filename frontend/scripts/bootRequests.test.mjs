@@ -49,7 +49,7 @@ test('sentLine: who sent it and when, and when the camera last saw the car', () 
 test('photos: ours first, then the camera\'s, all through the backend route', () => {
   const photos = bootPhotos(req());
   assert.deepEqual(photos.map(p => p.url), ['/boot-approvals/r1/photos/0', '/boot-approvals/r1/photos/1', '/boot-approvals/r1/photos/camera']);
-  assert.deepEqual(photos.map(p => p.camera), ['Photo from our boot team', 'Photo from our boot team', 'Camera photo']);
+  assert.deepEqual(photos.map(p => p.label), ['Photo from our boot team', 'Photo from our boot team', undefined]);
   assert.equal(photos[0].plate, 'PNX4821');
   assert.deepEqual(bootPhotos(req({ photo_count: 0, has_camera_photo: false })), []);
   assert.equal(bootPhotos(req({ photo_count: 50, has_camera_photo: false })).length, 8);

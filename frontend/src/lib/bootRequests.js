@@ -83,10 +83,10 @@ export function bootPhotos(req) {
   const plate = str(req.plate);
   const out = [];
   for (let i = 0; i < n; i++) {
-    out.push({ key: `boot:${req.id}:${i}`, url: bootPhotoPath(req.id, i), plate, camera: 'Photo from our boot team', at: req.requested_at ?? null });
+    out.push({ key: `boot:${req.id}:${i}`, url: bootPhotoPath(req.id, i), plate, label: 'Photo from our boot team', at: req.requested_at ?? null });
   }
   if (req.has_camera_photo) {
-    out.push({ key: `boot:${req.id}:camera`, url: bootPhotoPath(req.id, 'camera'), plate, camera: 'Camera photo', at: req.last_seen_at ?? null });
+    out.push({ key: `boot:${req.id}:camera`, url: bootPhotoPath(req.id, 'camera'), plate, at: req.last_seen_at ?? null });
   }
   return out;
 }

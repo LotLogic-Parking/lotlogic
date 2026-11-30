@@ -217,7 +217,7 @@ test('detailSections: labelled groups, empty values and empty groups left out', 
     Filed: 'Sat Nov 7, 8:55 AM ET',
     Approved: 'Sat Nov 7, 8:56 AM ET',
   });
-  assert.deepEqual(by.presence, { Entered: 'Sat Nov 7, 9:48 AM ET (1h ago)', Camera: 'Front gate', Here: '1 h 12 m' });
+  assert.deepEqual(by.presence, { Entered: 'Sat Nov 7, 9:48 AM ET (1h ago)', Here: '1 h 12 m' });
   assert.deepEqual(by.documents, { 'Plate photo': 'Not provided', 'Photo ID': 'Provided' });
   assert.ok(groups.every(g => g.label && g.items.every(i => i.label && i.value)));
 });
@@ -243,6 +243,6 @@ test('detailSections: no pass on file, no permits row, a partner payload - fewer
   const gone = detailSections({ ...PEOPLE[1], exited_at: '2026-11-07T15:30:00Z', minutes_stayed: 42 }, { list: 'recent_exits', now: NOW });
   const presence = gone.find(g => g.key === 'presence');
   assert.equal(presence.label, 'Visit');
-  assert.deepEqual(presence.items.map(i => i.label), ['Entered', 'Camera', 'Left', 'Stayed']);
-  assert.equal(presence.items[3].value, '42 m');
+  assert.deepEqual(presence.items.map(i => i.label), ['Entered', 'Left', 'Stayed']);
+  assert.equal(presence.items[2].value, '42 m');
 });

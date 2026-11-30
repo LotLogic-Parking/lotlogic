@@ -29,8 +29,10 @@ test('keyAction: Left, Right and Esc', () => {
 });
 
 test('captionLine and counterText', () => {
-  assert.equal(captionLine({ camera: 'Entrance camera', at: '2026-11-29T19:58:00Z' }), 'Entrance camera · Sun Nov 29, 2:58 PM');
-  assert.equal(captionLine({ camera: '', at: null }), '');
+  // When the car was seen, never which camera (decision 2026-11-30).
+  assert.equal(captionLine({ camera: 'Entrance camera', at: '2026-11-29T19:58:00Z' }), 'Seen Sun Nov 29, 2:58 PM');
+  assert.equal(captionLine({ label: 'Photo from our boot team', at: '2026-11-29T19:58:00Z' }), 'Photo from our boot team · Sun Nov 29, 2:58 PM');
+  assert.equal(captionLine({ at: null }), '');
   assert.equal(counterText(0, 4), 'Photo 1 of 4');
   assert.equal(counterText(5, 4), 'Photo 2 of 4');
   assert.equal(counterText(0, 1), '');

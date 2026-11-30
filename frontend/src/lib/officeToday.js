@@ -15,11 +15,10 @@
 // Copy (2026-11-30, office redesign): "parking pass" only, never the old
 // two-kind words (CLAUDE.md naming rule). The tiles follow the approved
 // mockup: Cars here now, Waiting for you (boot requests and registrations),
-// Booted or towed this week, and Cameras where the office's page already
-// reads its cameras.
+// Booted or towed this week. No cameras tile (dashboards don't show cameras).
 
 import { fmtETStamp } from './holdTime.js';
-import { passSplitLine, seenLabel } from './officeCars.js';
+import { passSplitLine } from './officeCars.js';
 import { isLongTerm, normalizePlate, segmentCounts, segmentOf, unitText, vehicleLine } from './permitsQueue.js';
 
 /** What a tile shows when its number did not load. */
@@ -51,8 +50,8 @@ const num = (v) => (Number.isFinite(v) ? v : null);
 
 /**
  * The tiles, in order: on the property (or registered), waiting for the
- * office, booted or towed this week, and the cameras (only when the page has
- * the property's cameras).
+ * office, booted or towed this week. Never a cameras tile: dashboards don't
+ * show cameras (decision 2026-11-30).
  *
  * @param {object} p
  * @param {object|null} p.presence  `GET /apartment/passes/presence`, null while loading or after a failure
@@ -64,11 +63,10 @@ const num = (v) => (Number.isFinite(v) ? v : null);
  *                                  still shows when the summary failed
  * @param {number|null} [p.boots]   boot requests waiting for an answer; null when the office has none to show
  *                                  (not loaded, or the route is not there): the tile then counts registrations only
- * @param {Array|null} [p.cameraList] the property's `alpr_cameras` rows the page already reads; no tile without them
  * @param {number} [p.now]
- * @returns {Array<{id: 'onsite'|'waiting'|'enforced'|'cameras', label: string, value: string, sub: string, tone: 'plain'|'attention'|'warn', of?: number}>}
+ * @returns {Array<{id: 'onsite'|'waiting'|'enforced', label: string, value: string, sub: string, tone: 'plain'|'attention'|'warn', of?: number}>}
  */
-export function todayTiles({ presence, counts = null, permitsRows = null, summary, cameras, goLiveDate = null, boots = null, cameraList = null, now = Date.now() }) {
+export function todayTiles({ presence, counts = null, permitsRows = null, summary, cameras, goLiveDate = null, boots = null, now = Date.now() }) {
   const queue = counts || (Array.isArray(permitsRows) ? segmentCounts(permitsRows, '', now) : null);
 
   const hasCameras = typeof presence?.has_cameras === 'boolean' ? presence.has_cameras : cameras !== false;
@@ -105,39 +103,7 @@ export function todayTiles({ presence, counts = null, permitsRows = null, summar
     tone: 'plain',
   };
 
-  const tiles = [onsite, waiting, enforced];
-  const cams = hasCameras ? cameraTile(cameraList, now) : null;
-  if (cams) tiles.push(cams);
-  return tiles;
-}
-
-/** A camera that has not posted for this long is "not reporting" (the admin list's "Stale"). */
-export const CAMERA_QUIET_MINUTES = 60;
-
-/**
- * The cameras tile, from the `alpr_cameras` rows the property page already
- * reads: `last_seen_at` is stamped by camera-snapshot on every accepted post,
- * empty-pavement frames included. Disabled cameras are not counted. Null with
- * no active camera (or no list), so the tile is left out rather than guessed.
- */
-export function cameraTile(cameraList, now = Date.now()) {
-  const list = (Array.isArray(cameraList) ? cameraList : []).filter(c => c && typeof c === 'object' && c.active !== false);
-  if (list.length === 0) return null;
-  const quiet = list.filter(c => {
-    const t = Date.parse(c.last_seen_at ?? '');
-    return !Number.isFinite(t) || now - t > CAMERA_QUIET_MINUTES * 60000;
-  });
-  const up = list.length - quiet.length;
-  let sub = 'All reporting';
-  if (quiet.length === 1) {
-    const c = quiet[0];
-    const name = String(c.name ?? '').trim() || 'One camera';
-    const t = Date.parse(c.last_seen_at ?? '');
-    sub = Number.isFinite(t) ? `${name} not reporting since ${seenLabel(t, now)}` : `${name} has not reported yet`;
-  } else if (quiet.length > 1) {
-    sub = `${quiet.length} cameras not reporting`;
-  }
-  return { id: 'cameras', label: 'Cameras', value: String(up), of: list.length, sub, tone: quiet.length ? 'warn' : 'plain' };
+  return [onsite, waiting, enforced];
 }
 
 // ── Check a plate ─────────────────────────────────────────────

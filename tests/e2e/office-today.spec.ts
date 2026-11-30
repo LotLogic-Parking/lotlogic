@@ -121,7 +121,8 @@ test.describe('Office › Today @desktop-only', () => {
         await expect(tile(page, 'waiting')).toContainText('1 boot request · 1 registration');
         await expect(tile(page, 'enforced').locator('.ot-tile-n')).toHaveText('2');            // one tow, one boot since Monday
         await expect(tile(page, 'enforced')).toContainText('Since Monday 12:00 AM');
-        await expect(tile(page, 'cameras')).toContainText('All reporting');                     // both Mayfield cameras posted minutes ago
+        await expect(tile(page, 'cameras')).toHaveCount(0);                                     // dashboards never show cameras (2026-11-30)
+        await expect(page.locator('.ot-tiles')).not.toContainText(/camera/i);
         await expect(page.getByTestId('enforcement-status')).toHaveText('Enforcement on');
         // Boot requests first, then the registration; the cars on the property below.
         await expect(needs(page).getByTestId('boot-request')).toHaveCount(1);
@@ -452,7 +453,8 @@ test.describe('Office › redesign @desktop-only', () => {
       await expect(page.getByTestId('photo-viewer-count')).toContainText('Photo 2 of 3');
       await viewer(page).getByRole('button', { name: 'Next photo' }).click();
       await expect(page.getByTestId('photo-viewer-count')).toContainText('Photo 3 of 3');
-      await expect(viewer(page)).toContainText('Camera photo');
+      await expect(viewer(page)).toContainText('Seen ');
+      await expect(viewer(page)).not.toContainText(/camera/i);                                 // when it was seen, never which camera
       await page.keyboard.press('ArrowRight');                                                // round to the first
       await expect(page.getByTestId('photo-viewer-count')).toContainText('Photo 1 of 3');
       await page.keyboard.press('ArrowLeft');
@@ -564,7 +566,8 @@ test.describe('Office › redesign @desktop-only', () => {
       await expect(viewer(page)).toBeVisible();
       await expect(viewer(page).getByRole('heading', { name: 'HBT2290' })).toBeVisible();
       await expect(page.getByTestId('photo-viewer-count')).toContainText('of 9');
-      await expect(viewer(page)).toContainText('Mayfield Entrance');
+      await expect(viewer(page)).toContainText('Seen ');
+      await expect(viewer(page)).not.toContainText('Mayfield Entrance');                    // never which camera
       await viewer(page).getByRole('button', { name: 'Close' }).click();
       await expect(viewer(page)).toHaveCount(0);
       await expect(cars.getByRole('button', { name: 'Open the photo of HBT2290 full screen' })).toBeFocused();
