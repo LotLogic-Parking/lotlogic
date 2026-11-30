@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { getPlateTimeline } from '../../lib/requestsApi.js';
 import { fmtET } from '../../lib/holdTime.js';
 import { EMPTY_COPY, timelineKindLabel } from '../../lib/lotStatus.js';
-import { cameraOf, isHumanRef, visitHistory } from '../../lib/visitHistory.js';
+import { isHumanRef, visitHistory } from '../../lib/visitHistory.js';
 import { Tag } from '../permits/parts.jsx';
 import { PhotoFrame } from './Photo.jsx';
 
@@ -24,7 +24,7 @@ import { PhotoFrame } from './Photo.jsx';
 
 const photoList = (items, plate) => items
   .filter(e => e && e.photo_url)
-  .map(e => ({ key: e.photo_url, url: e.photo_url, plate, camera: e.camera_name || cameraOf(e.detail ?? '') || 'Camera photo', at: e.at ?? null }));
+  .map(e => ({ key: e.photo_url, url: e.photo_url, plate, at: e.at ?? null }));
 
 export function PlateTimeline({ propertyId, plate, title = 'Timeline', blue = false, onOpenPhoto = null, onEvents = null }) {
   const [events, setEvents] = useState(null); // null = loading
@@ -76,7 +76,7 @@ export function PlateTimeline({ propertyId, plate, title = 'Timeline', blue = fa
           {lines.map(line => (
             <li key={line.key} className={`ls-event ls-event--${line.kind}`}>
               {line.photo_url
-                ? <PhotoFrame url={line.photo_url} plate={plate} alt={`Camera photo, ${line.title}`} onOpen={open(line.photo_url)} openLabel={`Open the camera photo, ${line.title}, full screen`} />
+                ? <PhotoFrame url={line.photo_url} plate={plate} alt={`Photo of the car, ${line.title}`} onOpen={open(line.photo_url)} openLabel={`Open the photo, ${line.title}, full screen`} />
                 : line.kind === 'visit' ? <PhotoFrame url={null} plate={plate} alt="" /> : null}
               <span className="ls-event-body">
                 <span className="ls-event-top">
@@ -108,7 +108,7 @@ export function PlateTimeline({ propertyId, plate, title = 'Timeline', blue = fa
               <li key={`${e.at}:${e.kind}:${i}`} className="ls-event">
                 {e.photo_url ? (
                   <>
-                    <PhotoFrame url={e.photo_url} plate={plate} alt={`Camera photo, ${kind.label.toLowerCase()}`} onOpen={open(e.photo_url)} openLabel={`Open the camera photo, ${kind.label.toLowerCase()}, full screen`} />
+                    <PhotoFrame url={e.photo_url} plate={plate} alt={`Photo of the car, ${kind.label.toLowerCase()}`} onOpen={open(e.photo_url)} openLabel={`Open the photo, ${kind.label.toLowerCase()}, full screen`} />
                     <span className="ls-event-body">{body}</span>
                   </>
                 ) : body}

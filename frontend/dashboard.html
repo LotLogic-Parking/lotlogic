@@ -4674,7 +4674,7 @@
        camera, no fee. */
     .pp { display: flex; flex-direction: column; gap: 16px; }
     @media (min-width: 1024px) { .page-content:has(.pp) { max-width: 1200px; } }
-    .pp-backlink { align-self: flex-start; background: none; border: 0; padding: 0; min-height: 32px; color: var(--accent-text); font-size: 13px; font-weight: 700; cursor: pointer; font-family: inherit; }
+    .pp-backlink { align-self: flex-start; background: none; border: 0; padding: 0; min-height: 44px; color: var(--accent-text); font-size: 13px; font-weight: 700; cursor: pointer; font-family: inherit; }
     .pp-head {
       display: flex; flex-direction: column; gap: 14px; padding: 18px 20px;
       background: var(--bg-card); border: 1px solid var(--border); border-radius: 14px;
@@ -4734,7 +4734,8 @@
     .pp-head-status.is-paused { color: var(--accent-text); }
     .pp-head-status.is-starts { color: var(--text-muted); }
     .pp-more { position: relative; flex: 0 0 auto; margin-bottom: 6px; }
-    .pp-more-btn { min-height: 40px; }
+    .pp-more-btn { min-height: 44px; }
+    .pp .oc-filter { min-height: 44px; }
     .pp-more-btn[aria-expanded="true"] { border-color: var(--accent); color: var(--accent-text); }
     .pp-more-menu {
       position: absolute; right: 0; top: calc(100% + 6px); z-index: 40; list-style: none; margin: 0; padding: 6px; min-width: 240px;
@@ -4743,7 +4744,7 @@
     .pp-more-item { width: 100%; min-height: 44px; padding: 0 12px; border: 0; border-radius: 8px; background: none; text-align: left; font: inherit; font-size: 14px; font-weight: 600; color: var(--text-primary); cursor: pointer; }
     .pp-more-item:hover, .pp-more-item:focus-visible { background: var(--bg-inset); }
     .pp-more-n { color: var(--text-muted); }
-    .pp-panel { display: flex; flex-direction: column; gap: 14px; min-width: 0; scroll-margin-top: 72px; }
+    .pp-panel { display: flex; flex-direction: column; gap: 14px; min-width: 0; scroll-margin-top: calc(72px + env(safe-area-inset-top)); }
     .pp-sub { align-self: flex-start; }
     .pp-now { display: flex; flex-direction: column; gap: 12px; }
     .pp-grid { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 14px; }
@@ -4751,7 +4752,7 @@
     .pp-q { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 14px; color: var(--text-secondary); }
     .pp-empty { margin: 0; padding: 16px; background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px; }
     .pp-place-head { display: flex; align-items: center; gap: 12px; }
-    .pp-back { min-height: 40px; padding: 0 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-card); color: var(--text-primary); font: inherit; font-size: 14px; font-weight: 700; cursor: pointer; }
+    .pp-back { min-height: 44px; padding: 0 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-card); color: var(--text-primary); font: inherit; font-size: 14px; font-weight: 700; cursor: pointer; }
 
     /* History: when · plate · what. */
     .pp-history { list-style: none; margin: 0; padding: 0; }
@@ -4776,7 +4777,13 @@
       .pp-head-row { flex-wrap: nowrap; gap: 10px; }
       .pp-head-id { flex: 1 1 auto; }
       .pp-head-name { font-size: 20px; }
-      .pp-head-sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .pp-head-sub { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+      /* Phone order (PropertyPhone mockup): Now / Passes / History right under
+         the plate check, then Needs attention, then the tab's content. */
+      .pp > .pp-tabbar { order: 1; }
+      .pp > .pp-att { order: 2; }
+      .pp > .pp-panel { order: 3; }
+      .pp > .pp-nav { order: 4; }
       .pp-head-row .pp-enf { display: none; }
       .pp-head-status { display: block; }
       .pp-head-tools .pq-btn { padding-inline: 12px; }

@@ -1512,7 +1512,7 @@ export function ALPRPropertyDetailPage({
           <PlaceHead title={PLACE_TITLES.settings} onBack={backToTab} />
           {settingsFormEl}
           {isOwner && property.qr_code_id && qrTilesEl}
-          {features?.qr === false && <UpsellPanel feature="qr" propertyName={property.name} propertyId={propertyId} />}
+          {isOwner && features?.qr === false && <UpsellPanel feature="qr" propertyName={property.name} propertyId={propertyId} />}
           {/* Camera setup is LotLogic's: platform admins only, and only here. */}
           {isOwner && platformAdmin && features?.cameras !== false && camerasEl}
           {isOwner && platformAdmin && features?.cameras === false && <UpsellPanel feature="cameras" propertyName={property.name} propertyId={propertyId} />}
