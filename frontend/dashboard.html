@@ -1718,6 +1718,15 @@
 
     /* ── Smooth page transitions ── */
     .page-enter { animation: cardIn .3s ease both; }
+    /* While a pop-up holds the page lock (src/ui/scrollLock.js pins <body> at
+       -scrollY), a wrapper still filled by its entrance animation is the
+       containing block of the pop-up's position: fixed overlay, so the overlay
+       moved up with the pinned page and its buttons ended off screen, out of
+       reach (partner Decline on an iPhone). Stop the finished fill while locked;
+       nothing replays when the lock lets go. */
+    body[data-scroll-locked] .page-enter,
+    body[data-scroll-locked] .page-slide,
+    body[data-scroll-locked] .card-animated { animation-fill-mode: none !important; transform: none !important; }
 
     /* ── Supabase realtime pulse ── */
     .conn-indicator.online .conn-dot.on {

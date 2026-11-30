@@ -62,7 +62,7 @@ test.beforeEach(({ browserName }) => {
   test.skip(browserName !== 'webkit', 'iOS WebKit behaviour: runs in the mobile-safari project');
 });
 
-async function open(page: Page, opts: { fakeKeyboard?: boolean } = {}) {
+async function open(page: Page, opts: { fakeKeyboard?: boolean; pop?: string } = {}) {
   if (opts.fakeKeyboard) {
     // A stand-in visualViewport the test can shrink like the keyboard does.
     await page.addInitScript(() => {
@@ -78,7 +78,7 @@ async function open(page: Page, opts: { fakeKeyboard?: boolean } = {}) {
     return route.fulfill({ contentType: 'text/html', body: html });
   });
   await page.route(/fonts\.(googleapis|gstatic)\.com/, (r) => r.abort());
-  await page.goto(`${ORIGIN}/app`);
+  await page.goto(`${ORIGIN}/app${opts.pop ? `?pop=${opts.pop}` : ''}`);
   await expect(page.locator('#open')).toBeVisible();
   SCROLLED_TO = await page.evaluate(() => Math.round(document.getElementById('open')!.getBoundingClientRect().top + window.scrollY - 300));
   expect(SCROLLED_TO).toBeGreaterThan(1000);
@@ -376,4 +376,27 @@ test('with a sheet open, a downward drag it cannot scroll is cancelled (no pull-
   await page.keyboard.press('Escape');
   await expect(sheet(page)).toHaveCount(0);
   expect(await drag('[data-row="40"]', 40)).toBe(false);
+});
+
+test('a pop-up drawn inside an animated page stays on screen while the page is locked', async ({ page }) => {
+  // partner-requests "Decline needs a reason" on iPhone: the page wrapper's
+  // filled entrance animation made it the containing block of the dialog's
+  // fixed overlay, so pinning the body at -scrollY carried the overlay (and
+  // its "Decline request" button) above the top of the screen, where nothing
+  // could scroll to it.
+  await open(page, { pop: 'decline' });
+  await page.locator('#open').click();
+  const dialog = page.getByRole('dialog', { name: /Decline this request/ });
+  await expect(dialog).toBeVisible();
+  const vh = await page.evaluate(() => window.innerHeight);
+  for (const name of ['Cancel', 'Decline request']) {
+    const box = await dialog.getByRole('button', { name }).boundingBox();
+    expect(box, name).not.toBeNull();
+    expect(box!.y, `${name} top`).toBeGreaterThanOrEqual(0);
+    expect(box!.y + box!.height, `${name} bottom`).toBeLessThanOrEqual(vh);
+  }
+  await dialog.getByRole('textbox').fill('Wrong car');
+  await dialog.getByRole('button', { name: 'Decline request' }).click();
+  await expect(dialog).toBeHidden();
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(SCROLLED_TO);
 });

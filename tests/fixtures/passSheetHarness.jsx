@@ -6,6 +6,7 @@ import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ToastProvider } from '../../frontend/src/ui/Toast.jsx';
 import { RegisterPassModal } from '../../frontend/src/ui/RegisterPassModal.jsx';
+import { ConfirmActionModal } from '../../frontend/src/ui/Dialog.jsx';
 
 function Rows({ from, to }) {
   const rows = [];
@@ -15,15 +16,26 @@ function Rows({ from, to }) {
   return rows;
 }
 
+// ?pop=decline: the tow company's "Decline this request" dialog
+// (ConfirmActionModal), drawn inside a .page-enter wrapper as the dashboard's
+// tabs are, whose filled entrance animation makes it the containing block of
+// a position: fixed child.
+const POP = new URLSearchParams(window.location.search).get('pop');
+
 function Page() {
   const [open, setOpen] = useState(false);
+  const pop = POP === 'decline'
+    ? <ConfirmActionModal plate="PNX4821" actionLabel="Decline this request" description="Tell the office why." confirmLabel="Decline request" confirmColor="#dc2626" requireReason reasonPlaceholder="Reason" onConfirm={() => setOpen(false)} onCancel={() => setOpen(false)} />
+    : <RegisterPassModal prop={{ id: 'prop-norman', name: 'Norman Lofts' }} onClose={() => setOpen(false)} />;
   return (
     <ToastProvider>
       <div className="app theme-light" id="page">
-        <Rows from={0} to={30} />
-        <button id="open" type="button" onClick={() => setOpen(true)} style={{ margin: 16, minHeight: 44 }}>Register a parking pass</button>
-        <Rows from={30} to={80} />
-        {open && <RegisterPassModal prop={{ id: 'prop-norman', name: 'Norman Lofts' }} onClose={() => setOpen(false)} />}
+        <div className={POP ? 'page-enter' : undefined}>
+          <Rows from={0} to={30} />
+          <button id="open" type="button" onClick={() => setOpen(true)} style={{ margin: 16, minHeight: 44 }}>{POP ? 'Decline' : 'Register a parking pass'}</button>
+          <Rows from={30} to={80} />
+          {open && pop}
+        </div>
       </div>
     </ToastProvider>
   );
