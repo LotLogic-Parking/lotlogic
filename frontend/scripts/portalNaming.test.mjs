@@ -71,6 +71,9 @@ const TARGET_FILES = [
   // Boot requests, the sending side (2026-11-30): the Enforcement tab's
   // section lives in src/pages/enforcement below; this is its pure half.
   'src/lib/bootSender.js',
+  // The simplified property page for LotLogic and the tow company (2026-11-30):
+  // its pure half. Its parts are src/pages/property/SimpleProperty.jsx (below).
+  'src/lib/propertyPage.js',
 ];
 const TARGET_DIRS = ['src/pages/property', 'src/pages/permits', 'src/pages/lot', 'src/pages/office', 'src/pages/enforcement'];
 
