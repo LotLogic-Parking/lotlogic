@@ -357,7 +357,7 @@ const PERSON_KEYS = new Set([
   'approved_by', 'has_id', 'has_lease', 'has_plate_photo', 'has_vehicle_photo', 'has_registration',
 ]);
 /** `services.manager_activity.redact`: the tow company's view of an office payload. */
-function redact(node: any): any {
+export function redact(node: any): any {
   if (Array.isArray(node)) return node.map(redact);
   if (node && typeof node === 'object') return Object.fromEntries(Object.entries(node).filter(([k]) => !PERSON_KEYS.has(k)).map(([k, v]) => [k, redact(v)]));
   return node;

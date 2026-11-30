@@ -478,3 +478,98 @@ test.describe('Property page on an iPhone', () => {
     expectClean(world);
   });
 });
+
+// ── The tow company's version (N Style Towing, signed in as its admin): Mayfield has cameras, Fort Mill none ──
+const FORT_MILL = PROPERTIES.fortMill;
+const NO_MONEY = /\$\s?\d|\bfees?\b|\brevenue\b|\bearnings\b|\bbilling\b|\binvoices?\b/i;
+
+async function openAsTowCompany(page: Page, p = MAYFIELD) {
+  const world = await enter(page, server.origin, 'partner', { path: `/app?property=${p.id}` });
+  await expect(simple(page)).toBeVisible({ timeout: 30_000 });
+  return world;
+}
+
+test.describe('Property page, simplified, as the tow company @desktop-only', () => {
+  test.describe('1280 px', () => {
+    test.use({ viewport: DESKTOP });
+
+    for (const p of [MAYFIELD, FORT_MILL]) {
+      test(`${p.name}: the simplified page, and no camera, fee or revenue on Now › Cards, Now › List, History or Requests`, async ({ page }) => {
+        const world = await openAsTowCompany(page, p);
+        await expect(page.getByRole('heading', { level: 1, name: p.name })).toBeVisible();
+        await expectTabs(page, ['On the property now', 'Parking passes', 'History']);
+        const words = async (where: string) => {
+          await settle(page, world);
+          const text = await page.locator('#main-content').innerText();
+          expect(text, where).not.toMatch(/\b(residents?|visitors?|guests?|permanent|temporary|drivers?)\b/i);
+          expect(text, where).not.toMatch(/\bcameras?\b/i);
+          expect(text, where).not.toMatch(NO_MONEY);
+          for (const name of cameraNames(world)) expect(text, where).not.toContain(name);
+        };
+        await words('Now › Cards');
+        if (p === FORT_MILL) await expect(page.getByTestId('pp-now-empty')).toBeVisible();
+        else await expect(panel(page).getByTestId('car-card').first()).toBeVisible();
+
+        // Now › List is the tow company's Live list.
+        await panel(page).getByRole('group', { name: 'Show the cars as' }).getByRole('button', { name: 'List' }).click();
+        if (p === FORT_MILL) {
+          await expect(page.getByTestId('live-no-camera')).toContainText('Cars on the property show here once LotLogic finishes setup.', { timeout: 30_000 });
+        } else {
+          await expect(page.getByTestId('live-tab')).toBeVisible({ timeout: 30_000 });
+        }
+        await words('Now › List');
+
+        await tab(page, 'History').click();
+        await expect(panel(page)).toBeVisible();
+        await words('History');
+
+        // More holds only Requests for the tow company (the plate reads and tow notices are LotLogic's).
+        await page.getByRole('button', { name: 'More', exact: true }).click();
+        await expect(page.getByTestId('pp-more-menu').getByRole('button')).toHaveText([/^Requests/]);
+        await page.getByTestId('pp-more-menu').getByRole('button', { name: /^Requests/ }).click();
+        await expect(page.getByTestId('pp-panel-requests')).toBeVisible();
+        await words('Requests');
+        expectClean(world);
+      });
+    }
+
+    test('Settings: no QR codes and no upsell, no camera setup, no fees', async ({ page }) => {
+      const world = await openAsTowCompany(page, FORT_MILL);
+      await page.getByRole('button', { name: 'Settings', exact: true }).click();
+      const settings = page.getByTestId('pp-panel-settings');
+      await expect(settings).toBeVisible();
+      await settle(page, world);
+      await expect(settings.locator('.pd-qr-tile')).toHaveCount(0);
+      await expect(settings.getByTestId('upsell-panel')).toHaveCount(0);
+      await expect(settings).not.toContainText(/\bQR\b/);
+      await expect(settings).not.toContainText(/\bcameras?\b/i);
+      await expect(settings).not.toContainText(NO_MONEY);
+      expectClean(world);
+    });
+  });
+
+});
+
+// Runs on the iPhone project too (WebKit, the engine of the app's WebView).
+test.describe('Property page on a phone, as the tow company', () => {
+  test.describe('390 px', () => {
+    test('the phone bar replaces the app\'s and keeps its Requests badge, counted across every property', async ({ page }) => {
+      await page.setViewportSize(PHONE);
+      const world = await openAsTowCompany(page, MAYFIELD);
+      const bar = page.getByTestId('pp-bottom-nav');
+      await expect(bar).toBeVisible();
+      await expect(page.locator('.bottom-nav')).toBeHidden();
+      await expect(bar.getByRole('button')).toHaveText(['Properties', /^Requests/, 'Account']);
+      // Fort Mill's open tow (T-2049) is the one thing waiting: the app's badge says 1, and so does the bar.
+      const requests = bar.getByRole('button', { name: /^Requests/ });
+      await expect(requests.locator('.pp-nav-badge')).toHaveText('1', { timeout: 30_000 });
+      await expect(requests).toHaveAccessibleName('Requests, 1 pending');
+      await expectNoSideScroll(page);
+      await settle(page, world);
+      const text = `${await page.locator('#main-content').innerText()} ${await bar.innerText()}`;
+      expect(text).not.toMatch(NO_MONEY);
+      expect(text).not.toMatch(/\bcameras?\b/i);
+      expectClean(world);
+    });
+  });
+});
