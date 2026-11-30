@@ -66,8 +66,19 @@ const TARGET_FILES = [
   'src/ui/RegisterPassModal.jsx',
   'src/lib/plateEntry.js',
   'src/lib/passEntry.js',
+  // The office dashboard redesign (2026-11-30): Today's and Vehicles' pure
+  // halves, the boot requests, and the full-screen photo viewer. The office's
+  // own screens are the src/pages/office directory below.
+  'src/lib/officeToday.js',
+  'src/lib/officeCars.js',
+  'src/lib/bootRequests.js',
+  'src/lib/photoViewer.js',
+  'src/ui/PhotoViewer.jsx',
+  // Boot requests, the sending side (2026-11-30): the Enforcement tab's
+  // section lives in src/pages/enforcement below; this is its pure half.
+  'src/lib/bootSender.js',
 ];
-const TARGET_DIRS = ['src/pages/property', 'src/pages/permits', 'src/pages/lot'];
+const TARGET_DIRS = ['src/pages/property', 'src/pages/permits', 'src/pages/lot', 'src/pages/office', 'src/pages/enforcement'];
 
 function exists(abs) {
   try { statSync(abs); return true; } catch { return false; }

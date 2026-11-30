@@ -485,7 +485,9 @@ test.describe('partner Team section', () => {
   test("an owner's Account has no company Team section, and never asks for one", async ({ page }) => {
     const seen = await stub(page, { account: 'owner' });
     await signIn(page, 'office@springlake.test');
-    await expect(page.locator('.header-name')).toHaveText('Spring Lake Apartments');
+    // A one-property office carries its name on Today's header card, not in the
+    // top bar (App.jsx officeSingle, PR #307; native-bridge.spec checks the bar).
+    await expect(page.locator('.ot-head-name')).toHaveText('Spring Lake Apartments');
     await openAccount(page);
 
     // The office's own per-property Team is unchanged …

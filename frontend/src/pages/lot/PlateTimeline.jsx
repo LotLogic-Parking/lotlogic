@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { getPlateTimeline } from '../../lib/requestsApi.js';
 import { fmtET } from '../../lib/holdTime.js';
 import { EMPTY_COPY, timelineKindLabel } from '../../lib/lotStatus.js';
-import { isHumanRef, visitHistory } from '../../lib/visitHistory.js';
+import { cameraOf, isHumanRef, visitHistory } from '../../lib/visitHistory.js';
 import { Tag } from '../permits/parts.jsx';
 import { PhotoFrame } from './Photo.jsx';
 
@@ -16,11 +16,22 @@ import { PhotoFrame } from './Photo.jsx';
 // session events (build plan B5), each with an optional `photo_url`; those
 // render a thumbnail beside the line. The pass detail mounts this as "Visits"
 // (`title`, `blue`).
+//
+// `onOpenPhoto(photos, url)` (office redesign, 2026-11-30): each photo is a
+// button that opens the full-screen viewer over the timeline's photos.
+// `onEvents(events)` hears the loaded events (the Vehicles panel builds the
+// car's photo strip from them without asking for the timeline twice).
 
-export function PlateTimeline({ propertyId, plate, title = 'Timeline', blue = false }) {
+const photoList = (items, plate) => items
+  .filter(e => e && e.photo_url)
+  .map(e => ({ key: e.photo_url, url: e.photo_url, plate, camera: e.camera_name || cameraOf(e.detail ?? '') || 'Camera photo', at: e.at ?? null }));
+
+export function PlateTimeline({ propertyId, plate, title = 'Timeline', blue = false, onOpenPhoto = null, onEvents = null }) {
   const [events, setEvents] = useState(null); // null = loading
   const [err, setErr] = useState(false);
   const token = useRef(0);
+  const onEventsRef = useRef(onEvents);
+  onEventsRef.current = onEvents;
 
   const load = useCallback(async () => {
     if (!propertyId || !plate) return;
@@ -30,7 +41,9 @@ export function PlateTimeline({ propertyId, plate, title = 'Timeline', blue = fa
     try {
       const res = await getPlateTimeline(propertyId, plate);
       if (mine !== token.current) return;
-      setEvents(Array.isArray(res?.events) ? res.events : []);
+      const list = Array.isArray(res?.events) ? res.events : [];
+      setEvents(list);
+      onEventsRef.current?.(list);
     } catch {
       if (mine === token.current) setErr(true);
     }
@@ -44,6 +57,8 @@ export function PlateTimeline({ propertyId, plate, title = 'Timeline', blue = fa
   // session id (visitHistory.js).
   const lines = blue && events ? visitHistory(events) : null;
   const count = lines ? lines.length : events ? events.length : 0;
+  const photos = onOpenPhoto ? photoList(lines || events || [], plate) : [];
+  const open = (url) => (onOpenPhoto && url ? () => onOpenPhoto(photos, url) : null);
   return (
     <section className={`ls-timeline${blue ? ' ls-blue' : ''}`} aria-labelledby={titleId} data-testid="plate-timeline">
       <h3 id={titleId} className="ls-timeline-title">{title}{count > 0 ? ` · ${count}` : ''}</h3>
@@ -61,7 +76,7 @@ export function PlateTimeline({ propertyId, plate, title = 'Timeline', blue = fa
           {lines.map(line => (
             <li key={line.key} className={`ls-event ls-event--${line.kind}`}>
               {line.photo_url
-                ? <PhotoFrame url={line.photo_url} plate={plate} alt={`Camera photo, ${line.title}`} />
+                ? <PhotoFrame url={line.photo_url} plate={plate} alt={`Camera photo, ${line.title}`} onOpen={open(line.photo_url)} openLabel={`Open the camera photo, ${line.title}, full screen`} />
                 : line.kind === 'visit' ? <PhotoFrame url={null} plate={plate} alt="" /> : null}
               <span className="ls-event-body">
                 <span className="ls-event-top">
@@ -93,7 +108,7 @@ export function PlateTimeline({ propertyId, plate, title = 'Timeline', blue = fa
               <li key={`${e.at}:${e.kind}:${i}`} className="ls-event">
                 {e.photo_url ? (
                   <>
-                    <PhotoFrame url={e.photo_url} plate={plate} alt={`Camera photo, ${kind.label.toLowerCase()}`} />
+                    <PhotoFrame url={e.photo_url} plate={plate} alt={`Camera photo, ${kind.label.toLowerCase()}`} onOpen={open(e.photo_url)} openLabel={`Open the camera photo, ${kind.label.toLowerCase()}, full screen`} />
                     <span className="ls-event-body">{body}</span>
                   </>
                 ) : body}

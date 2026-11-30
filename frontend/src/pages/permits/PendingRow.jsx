@@ -42,6 +42,8 @@ export function PendingRow({ row, now, overLimit, cap, saving, onOpen, onApprove
           {overLimit && <Tag tone="red">Over {cap}-vehicle limit</Tag>}
         </div>
       </div>
+      {/* Today's "Needs your answer" holds boot requests too: say what this row is. */}
+      <span className="ot-reg-kind"><span className="oc-chip is-wait">Registration</span></span>
       <div className="ot-reg-acts">
         {overLimit ? (
           <>

@@ -31,6 +31,7 @@ import { isClassicOffice } from '../lib/features.js';
 import { plateText, writeQueueQuery } from '../lib/permitsQueue.js';
 import { displayPartnerName, towPartnerName } from '../lib/towPartner.js';
 import OfficeToday from './office/OfficeToday.jsx';
+import { OfficeVehicles } from './office/OfficeVehicles.jsx';
 
 // Heavy — lazy-loaded so opening a property doesn't pull in the full
 // parking-log bundle before the operator ever scrolls to it.
@@ -414,6 +415,9 @@ export function ALPRPropertyDetailPage({
   // while it is open. Opens on its own when the page lands on a section
   // other than Passes (a deep link, or "Request tow" from a row).
   const [moreOpen, setMoreOpen] = useState(false);
+  // The enforcement status Today reports for the header (on / paused / starts);
+  // null until Today has read the pauses, and on every other section.
+  const [enfStatus, setEnfStatus] = useState(null);
   const [settingsDraft, setSettingsDraft] = useState(null);
   // What the Requests composer opens pre-filled with (`{kind, plate, nonce}`),
   // set by "Request tow" on a parking pass. The nonce makes the same plate
@@ -920,11 +924,22 @@ export function ALPRPropertyDetailPage({
         <div className="ot-head">
           <div className="ot-head-id">
             <h1 className="ot-head-name">{property.name}</h1>
-            {/* No name known: no line ("Towing by your tow company" says nothing). */}
-            {displayPartnerName(property.partner_name || property.tow_company_name) && (
-              <div className="ot-head-sub">Towing by {towPartnerName(property, user)}</div>
+            {/* The address, then the tow company. No name known: no "Towing by"
+                ("Towing by your tow company" says nothing). */}
+            {(property.address || displayPartnerName(property.partner_name || property.tow_company_name)) && (
+              <div className="ot-head-sub">
+                {[
+                  property.address || null,
+                  displayPartnerName(property.partner_name || property.tow_company_name) ? `Towing by ${towPartnerName(property, user)}` : null,
+                ].filter(Boolean).join(' · ')}
+              </div>
             )}
           </div>
+          {view === 'today' && enfStatus && (
+            <span className={`ot-enf is-${enfStatus.key}`} role="status" data-testid="enforcement-status">
+              <span className="ot-enf-dot" aria-hidden="true" />{enfStatus.text}
+            </span>
+          )}
           <div className="ot-head-tools">
             {view !== 'today' && (
               <button
@@ -1060,6 +1075,7 @@ export function ALPRPropertyDetailPage({
           <OfficeToday
             property={property}
             cameras={features?.cameras ?? property?.features?.cameras}
+            onStatus={setEnfStatus}
             onOpenVehicles={() => goSection('passes')}
             onHold={() => composeFromToday('hold')}
             onTow={(plate) => composeFromToday('tow', plate)}
@@ -1068,7 +1084,30 @@ export function ALPRPropertyDetailPage({
         </ErrorBoundary>
       )}
 
-      {view === 'passes' && !isTruckPlaza && (
+      {/* Vehicles (office redesign, 2026-11-30): the office's cars grouped by
+          what they need, with a details panel beside them. Every other role
+          keeps the Passes screen below. */}
+      {view === 'passes' && officeHome && (
+        <ErrorBoundary label="vehicles">
+          <OfficeVehicles
+            propertyId={propertyId}
+            onOpenPass={openPass}
+            onRequestTow={canRequestTow ? requestTow : undefined}
+            onHold={canRequestTow ? (plate) => composeFromToday('hold', plate) : undefined}
+            onOpenRegistrations={() => goSection('log')}
+            noCameraList={(
+              <ApartmentPermits
+                property={property}
+                title="Registered vehicles"
+                initialSegment="approved"
+                onRequestTow={canRequestTow ? requestTow : undefined}
+              />
+            )}
+          />
+        </ErrorBoundary>
+      )}
+
+      {view === 'passes' && !isTruckPlaza && !officeHome && (
         <ErrorBoundary label="passes">
           <React.Suspense fallback={<SkeletonCards />}>
             <PassesTab
