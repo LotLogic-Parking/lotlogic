@@ -7,6 +7,7 @@ import { useToast } from '../ui/Toast.jsx';
 import { SkeletonCards } from '../ui/Skeletons.jsx';
 import { RegisterPassModal } from '../ui/RegisterPassModal.jsx';
 import { AddPropertyForm } from '../ui/AddPropertyForm.jsx';
+import { Sheet } from '../ui/Sheet.jsx';
 import { RejectedPropertyNotice } from '../ui/RejectedPropertyNotice.jsx';
 import { RegisteredDrill } from './RegisteredDrill.jsx';
 import { lazyPage } from '../lib/lazyPage.js';
@@ -267,19 +268,13 @@ export function ALPRPropertiesPage({
       </div>
 
       {showAddProperty && (
-        <div className="viol-modal-overlay" onClick={() => setShowAddProperty(false)}>
-          <div className="viol-modal" onClick={e => e.stopPropagation()}>
-            <div className="viol-modal-handle"></div>
-            <div className="viol-modal-body">
-              <div className="viol-modal-title">Add a property</div>
-              <AddPropertyForm
-                onCancel={() => setShowAddProperty(false)}
-                onSuccess={handlePropertyAdded}
-                onJoined={handleJoinedPending}
-              />
-            </div>
-          </div>
-        </div>
+        <Sheet layout="form" title="Add a property" onClose={() => setShowAddProperty(false)}>
+          <AddPropertyForm
+            onCancel={() => setShowAddProperty(false)}
+            onSuccess={handlePropertyAdded}
+            onJoined={handleJoinedPending}
+          />
+        </Sheet>
       )}
 
       {properties.length === 0 ? (

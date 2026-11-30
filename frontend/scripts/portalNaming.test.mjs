@@ -60,6 +60,12 @@ const TARGET_FILES = [
   // which isNotCopy() lets through; what is read is "Truck".
   'src/pages/account/PartnerTeamSection.jsx',
   'src/lib/partnerTeam.js',
+  // The pass entry sheet (feat/pass-entry-sheet): the plate box, the
+  // "Register a parking pass" sheet and their pure halves.
+  'src/ui/PlateInput.jsx',
+  'src/ui/RegisterPassModal.jsx',
+  'src/lib/plateEntry.js',
+  'src/lib/passEntry.js',
   // The office dashboard redesign (2026-11-30): Today's and Vehicles' pure
   // halves, the boot requests, and the full-screen photo viewer. The office's
   // own screens are the src/pages/office directory below.

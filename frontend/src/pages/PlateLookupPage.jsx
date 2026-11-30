@@ -3,6 +3,7 @@ import { db } from '../lib/db.js';
 import { apiFetch } from '../lib/api.js';
 import { scopePropsToPartner } from '../shared/scope.js';
 import { PlateTimeline } from './lot/PlateTimeline.jsx';
+import { PlateInput } from '../ui/PlateInput.jsx';
 import { verdictPresentation, resolveAllScopeResult, scopeOptions, scopeCountLine, lookupSuggestions } from '../lib/verdicts.js';
 import { isTruck } from '../lib/partnerTeam.js';
 
@@ -296,9 +297,8 @@ export function PlateLookupPage({ user, plate: deepPlate = null, property: deepP
             <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 6 }}>All-properties check is coming soon — pick a property.</div>
           )}
           <label style={labelStyle} htmlFor="lookup-plate">License plate</label>
-          <input id="lookup-plate" value={plate} onChange={e => setPlate(e.target.value.toUpperCase())} onKeyDown={e => { if (e.key === 'Enter') run(); }}
-            autoCapitalize="characters" autoCorrect="off" spellCheck="false" enterKeyHint="done" autoComplete="off" placeholder="ABC1234"
-            style={{ width: '100%', padding: '16px 14px', background: 'var(--bg-card)', color: 'var(--text-primary)', border: '2px solid var(--border)', borderRadius: 10, fontSize: 32, fontWeight: 700, textAlign: 'center', letterSpacing: '.1em', fontFamily: "'DM Mono', ui-monospace, monospace", outlineColor: 'var(--accent)' }} />
+          <PlateInput id="lookup-plate" value={plate} onChange={(shown) => setPlate(shown)} onEnter={() => run()}
+            enterKeyHint="done" placeholder="ABC1234" centered />
           <button onClick={() => run()} disabled={busy} style={{ width: '100%', marginTop: 18, padding: '15px', background: 'var(--text-primary)', color: 'var(--bg-primary)', border: 'none', borderRadius: 999, fontWeight: 700, fontSize: 16, cursor: busy ? 'not-allowed' : 'pointer', opacity: busy ? 0.5 : 1 }}>
             {busy ? 'Checking…' : 'Check'}
           </button>
