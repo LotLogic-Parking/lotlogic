@@ -81,7 +81,9 @@ the old sweep is the one deployed, the next unregistered car is texted to our
 boot team with no approval. So the setting goes on only after proof that the
 new sweep is live.
 
-1. Apply the migration.
+1. Apply the migration, then run `NOTIFY pgrst, 'reload schema';` so the
+   API sees the new column and table. (A schema-cache error on the setting
+   holds boot texts rather than skipping approval; it never fails open.)
 2. Merge the backend PR (Railway deploys it).
 3. Merge `fix/boot-dispatch-go-live` into `main` first (this branch is stacked
    on it and it is not in `main`), then merge this PR into `main`, not into
@@ -91,7 +93,11 @@ new sweep is live.
 5. Prove the new sweep is live: read the next tick's JSON (call the function,
    or read its last response in the edge logs) and check that the
    `boot_approval_requested` key is present. No key = old sweep: stop.
-6. Only then:
+6. Check the edge-function secrets: `EMAIL_OVERRIDE_TO` must be unset (it
+   reroutes every email, these included) and `DISPATCH_EMAILS_DISABLED` off,
+   and `BOOT_DRIVER_PHONES` set (without it nothing is requested or texted).
+   No `boot_approval_config_read_failed` lines in the sweep logs.
+7. Only then:
    `update properties set boot_approval_emails = '{kromondt@rpmexpert.com}' where id = '16eb1e60-8cea-4e1a-aed4-a92bf8200cb8';`
 
 ## Rollback
@@ -100,4 +106,4 @@ this change, first run
 `update properties set boot_approval_emails = null where boot_approval_emails is not null;`
 (the office then gets no more requests, and that property dispatches as it
 did before). Approved requests left unlinked are then never acted on; tell
-the office. Turn the setting back on only after step 5 above passes again.
+the office. Turn the setting back on only after steps 5 and 6 above pass again.

@@ -2,7 +2,7 @@ import { assert, assertEquals, assertMatch } from "https://deno.land/std@0.224.0
 import { pausesFromRows, type PauseRead } from "../_shared/pause.ts";
 import { bootDispatch } from "./boot_dispatch.ts";
 import {
-  approvalEmail, approvalHours, approvalLinks, approvalRecipients, type EmailMessage, isMissingSchema, mootReason, newApprovalCounters, sha256Hex,
+  approvalEmail, approvalHours, approvalLinks, approvalRecipients, type EmailMessage, isMissingApprovalColumn, isMissingSchema, readApprovalState, mootReason, newApprovalCounters, sha256Hex,
 } from "./boot_approval.ts";
 import { fakeDb, type Row } from "./fake_db.ts";
 
@@ -437,4 +437,38 @@ Deno.test("approved, but this tick the approval setting cannot be read: held (no
   assertEquals([r.sent.length, t.boot_approval_requests[0].status, t.plate_sessions[0].state], [0, "approved", "grace"]);
   const next = await tick(t, at("2026-11-11T20:32:00Z"));
   assertEquals([next.sent.length, next.counters.sent_after_ok], [1, 1]);
+});
+
+Deno.test("approval setting read fails open only on a real missing column; a schema-cache error holds texts", () => {
+  assertEquals(isMissingApprovalColumn({ code: "42703", message: "column properties.boot_approval_emails does not exist" }), true);
+  assertEquals(isMissingApprovalColumn({ code: "PGRST204", message: "Could not find the 'boot_approval_emails' column of 'properties' in the schema cache" }), false);
+  assertEquals(isMissingApprovalColumn({ code: "PGRST205", message: "boot_approval" }), false);
+  assertEquals(isMissingApprovalColumn({ code: "42703", message: "column properties.other does not exist" }), false);
+  assertEquals(isMissingApprovalColumn({ code: "57014", message: "boot_approval_emails timeout" }), false);
+});
+
+Deno.test("a schema-cache error on the approval setting holds boot texts at every bootable property", async () => {
+  const base = fakeDb({ properties: [], boot_approval_requests: [] });
+  const db = { from(t: string) {
+    if (t !== "properties") return base.from(t);
+    const err = { data: null, error: { code: "PGRST204", message: "Could not find the 'boot_approval_emails' column of 'properties' in the schema cache" } };
+    const q: Record<string, unknown> = {};
+    for (const m of ["select", "in", "eq"]) q[m] = () => q;
+    q.then = (res: (v: unknown) => unknown) => Promise.resolve(err).then(res);
+    return q;
+  } };
+  // deno-lint-ignore no-explicit-any
+  const st = await readApprovalState(db as any, ["p1", "p2"], "2026-12-01T00:00:00Z");
+  assertEquals([...st.held].sort(), ["p1", "p2"]);
+  const db2 = { from(t: string) {
+    if (t !== "properties") return base.from(t);
+    const err = { data: null, error: { code: "42703", message: "column properties.boot_approval_emails does not exist" } };
+    const q: Record<string, unknown> = {};
+    for (const m of ["select", "in", "eq"]) q[m] = () => q;
+    q.then = (res: (v: unknown) => unknown) => Promise.resolve(err).then(res);
+    return q;
+  } };
+  // deno-lint-ignore no-explicit-any
+  const st2 = await readApprovalState(db2 as any, ["p1"], "2026-12-01T00:00:00Z");
+  assertEquals(st2.held.size, 0, "before the migration: no approval properties, dispatch as before");
 });

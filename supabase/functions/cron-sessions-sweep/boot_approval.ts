@@ -168,6 +168,19 @@ export function isMissingSchema(e: unknown): boolean {
   return ["42703", "42P01", "PGRST204", "PGRST205"].includes(String(o.code ?? "")) || /boot_approval/i.test(String(o.message ?? ""));
 }
 
+/**
+ * The settings read may fail open (no approval properties, dispatch as before)
+ * ONLY when Postgres itself says the column does not exist: before the
+ * migration nobody can have set boot_approval_emails. A PostgREST schema-cache
+ * error (PGRST2xx) can also happen just AFTER the migration, when the setting
+ * may already be on, so it holds boot texts like any other failed read.
+ */
+export function isMissingApprovalColumn(e: unknown): boolean {
+  if (!e || typeof e !== "object") return false;
+  const o = e as { code?: string; message?: string };
+  return String(o.code ?? "") === "42703" && /boot_approval_emails/.test(String(o.message ?? ""));
+}
+
 const errText = (e: unknown) => {
   const o = (e ?? {}) as { code?: string; message?: string };
   return [o.code, o.message].filter(Boolean).join(" ").slice(0, 200) || String(e).slice(0, 200);
@@ -203,7 +216,7 @@ export async function readApprovalState(db: SupabaseClient, bootable: string[], 
   if (bootable.length > 0) {
     const cfg = await db.from("properties").select("id,boot_approval_emails").in("id", bootable);
     if (cfg.error) {
-      if (isMissingSchema(cfg.error)) notes.push(`boot_approval_setup_missing (properties.boot_approval_emails: ${errText(cfg.error)}); no approval properties`);
+      if (isMissingApprovalColumn(cfg.error)) notes.push(`boot_approval_setup_missing (properties.boot_approval_emails: ${errText(cfg.error)}); no approval properties`);
       else {
         for (const p of bootable) st.held.add(p);
         notes.push(`boot_approval_config_read_failed err=${errText(cfg.error)}; holding boot texts at ${bootable.length} properties`);
