@@ -2,8 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  CAR_STATUS, ENDS_SOON_MINUTES, carCounts, carKind, carLine, carPhoto, carPhotos, filterCars, filterChips,
-  groupCars, matchesCar, orderedCars, passMinutesLeft, passSplitLine, seenLabel,
+  CAR_STATUS, ENDS_SOON_MINUTES, FILTER_LABELS, GROUP_TITLES, carCounts, carKind, carLine, carPhoto, carPhotos, carStatus, filterCars, filterChips,
+  groupCars, groupTitle, matchesCar, orderedCars, passMinutesLeft, passSplitLine, seenLabel,
 } from '../src/lib/officeCars.js';
 
 const NOW = Date.parse('2026-11-29T20:45:00Z'); // Sun 3:45 PM in Charlotte
@@ -113,4 +113,38 @@ test('carPhoto(s): the entry photo and when it was seen, never the camera; no ph
   assert.equal(p.status.text, 'No parking pass');
   assert.equal(carPhoto({ plate: 'X', entry_photo_url: '' }, NOW), null);
   assert.equal(carPhotos([...rows, { plate: 'NOPHOTO' }], NOW).length, rows.length);
+});
+
+test('audience "lotlogic" (LotLogic\'s own Today / Vehicles): the waiting words are not "for you"', () => {
+  const L = { audience: 'lotlogic' };
+  const wait = car('KJR2210', 90, longTerm('214', 'pending'));
+  const none = car('PNX4821', 47, null);
+  assert.equal(carStatus(wait, NOW, L).text, 'Waiting for approval');
+  assert.equal(carStatus(wait, NOW, L).key, 'wait');
+  assert.equal(carStatus(none, NOW, L).text, 'No parking pass');
+  assert.equal(carLine(wait, NOW, L), 'Unit 214 · waiting for approval');
+  assert.equal(carLine(none, NOW, { ...L, bootRequest: { id: 'b1' } }), 'Here 47 m · boot request waiting on the office');
+  assert.equal(carLine(none, NOW, L), carLine(none, NOW));
+  assert.equal(filterChips({ all: 1, none: 0, soon: 0, wait: 1, pass: 0 }, L).find(c => c.key === 'wait').label, 'Waiting for approval');
+  assert.equal(groupTitle('wait', L), 'Waiting for approval');
+  assert.equal(groupTitle('none', L), GROUP_TITLES.none);
+  assert.equal(carPhoto(wait, NOW, L).status.text, 'Waiting for approval');
+  assert.equal(carPhotos([wait], NOW, L)[0].status.text, 'Waiting for approval');
+  for (const text of [carLine(wait, NOW, L), carLine(none, NOW, { ...L, bootRequest: { id: 'b1' } }), groupTitle('wait', L)]) {
+    assert.doesNotMatch(text, /\byou\b/i);
+  }
+});
+
+test('the office\'s words do not change (audience left out, or "office")', () => {
+  const wait = car('KJR2210', 90, longTerm('214', 'pending'));
+  const none = car('PNX4821', 47, null);
+  for (const o of [undefined, { audience: 'office' }]) {
+    assert.equal(carStatus(wait, NOW, o).text, 'Waiting for you');
+    assert.equal(carStatus(wait, NOW, o), CAR_STATUS.wait);
+    assert.equal(carLine(wait, NOW, o), 'Unit 214 · registration waiting for you');
+    assert.equal(carLine(none, NOW, { ...(o || {}), bootRequest: { id: 'b1' } }), 'Here 47 m · boot request waiting for you');
+    assert.equal(filterChips({ all: 1, none: 0, soon: 0, wait: 1, pass: 0 }, o).find(c => c.key === 'wait').label, FILTER_LABELS.wait);
+    assert.equal(groupTitle('wait', o), 'Waiting for you');
+    assert.equal(carPhoto(wait, NOW, o).status.text, 'Waiting for you');
+  }
 });

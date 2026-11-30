@@ -43,6 +43,16 @@ export const GROUP_TITLES = Object.freeze({
   pass: 'Parking pass',
 });
 
+/**
+ * Who reads the words. 'office' (the default) is the leasing office: a car
+ * waiting on a registration is "Waiting for you". 'lotlogic' is LotLogic's own
+ * Today / Vehicles (a platform admin, `pageModeFor` 'lotlogic'): the office
+ * answers registrations and boot requests, so those say "Waiting for approval"
+ * and "waiting on the office". Only the waiting words differ.
+ */
+const LOTLOGIC_WORDS = Object.freeze({ wait: 'Waiting for approval', boot: 'boot request waiting on the office', registration: 'waiting for approval' });
+const forLotLogic = (audience) => audience === 'lotlogic';
+
 const str = (v) => String(v ?? '').trim();
 const passOf = (row) => (row?.pass && typeof row.pass === 'object' ? row.pass : null);
 
@@ -69,8 +79,14 @@ export function carKind(row, now = Date.now()) {
   return 'pass';
 }
 
-export function carStatus(row, now = Date.now()) {
-  return CAR_STATUS[carKind(row, now)];
+export function carStatus(row, now = Date.now(), { audience = 'office' } = {}) {
+  const status = CAR_STATUS[carKind(row, now)];
+  return forLotLogic(audience) && status.key === 'wait' ? { ...status, text: LOTLOGIC_WORDS.wait } : status;
+}
+
+/** A Vehicles group's title ("Waiting for you" for the office, "Waiting for approval" for LotLogic). */
+export function groupTitle(kind, { audience = 'office' } = {}) {
+  return forLotLogic(audience) && kind === 'wait' ? LOTLOGIC_WORDS.wait : GROUP_TITLES[kind];
 }
 
 /** "2:58 PM" today, "Yesterday", else "Mon Nov 23": when the camera saw the car come in. */
@@ -106,7 +122,8 @@ const passEnd = (pass, now) => {
  * The card's one line under the plate. `bootRequest` is the open boot request
  * for this plate, when the office has one waiting.
  */
-export function carLine(row, now = Date.now(), { bootRequest = null } = {}) {
+export function carLine(row, now = Date.now(), { bootRequest = null, audience = 'office' } = {}) {
+  const lotlogic = forLotLogic(audience);
   const kind = carKind(row, now);
   const pass = passOf(row);
   const join = (...parts) => {
@@ -115,7 +132,7 @@ export function carLine(row, now = Date.now(), { bootRequest = null } = {}) {
   };
   if (kind === 'none') {
     let why;
-    if (bootRequest) why = 'boot request waiting for you';
+    if (bootRequest) why = lotlogic ? LOTLOGIC_WORDS.boot : 'boot request waiting for you';
     else if (isDispatched(row)) why = 'our boot team was sent';
     else if (!pass && registerMinutesLeft(row) > 0) why = `${registerMinutesLeft(row)} m to register`;
     else if (pass) why = 'parking pass ended';
@@ -123,7 +140,7 @@ export function carLine(row, now = Date.now(), { bootRequest = null } = {}) {
     return join(hereShort(row), why);
   }
   if (kind === 'soon') return join(`Pass ends ${passEnd(pass, now)}`, unitPart(row));
-  if (kind === 'wait') return join(unitPart(row), 'registration waiting for you');
+  if (kind === 'wait') return join(unitPart(row), lotlogic ? LOTLOGIC_WORDS.registration : 'registration waiting for you');
   if (pass?.kind !== 'long_term') {
     const end = passEnd(pass, now);
     return join(unitPart(row), end ? `pass ends ${end}` : 'parking pass');
@@ -166,11 +183,11 @@ export function carCounts(rows, now = Date.now()) {
  * The filter chips: All, No pass, Pass ends soon, Waiting for you (only when
  * there is one), Parking pass.
  */
-export function filterChips(counts) {
+export function filterChips(counts, { audience = 'office' } = {}) {
   const c = counts || { all: 0, none: 0, soon: 0, wait: 0, pass: 0 };
   return ['all', 'none', 'soon', 'wait', 'pass']
     .filter(k => k !== 'wait' || c.wait > 0)
-    .map(k => ({ key: k, label: FILTER_LABELS[k], count: c[k] ?? 0 }));
+    .map(k => ({ key: k, label: k === 'wait' && forLotLogic(audience) ? LOTLOGIC_WORDS.wait : FILTER_LABELS[k], count: c[k] ?? 0 }));
 }
 
 /** The search: plate, unit or name (presence.js `matchesSearch`), or the car ("white Honda"). */
@@ -197,7 +214,7 @@ export function passSplitLine(rows, now = Date.now()) {
  * One photo in the viewer's list, for a car: its entry photo, captioned with
  * the camera and the time. Null when the car has no photo.
  */
-export function carPhoto(row, now = Date.now()) {
+export function carPhoto(row, now = Date.now(), { audience = 'office' } = {}) {
   const url = str(row?.entry_photo_url);
   if (!url) return null;
   return {
@@ -205,11 +222,11 @@ export function carPhoto(row, now = Date.now()) {
     url,
     plate: str(row?.plate),
     at: row?.entered_at ?? null,
-    status: carStatus(row, now),
+    status: carStatus(row, now, { audience }),
   };
 }
 
 /** Every car's photo, in the order given (cars without a photo are skipped). */
-export function carPhotos(rows, now = Date.now()) {
-  return (Array.isArray(rows) ? rows : []).map(r => carPhoto(r, now)).filter(Boolean);
+export function carPhotos(rows, now = Date.now(), opts = {}) {
+  return (Array.isArray(rows) ? rows : []).map(r => carPhoto(r, now, opts)).filter(Boolean);
 }

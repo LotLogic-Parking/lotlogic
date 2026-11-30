@@ -14,7 +14,7 @@
 // when the car was seen, never which camera saw it.
 
 import { fmtETClock } from './holdTime.js';
-import { carKind, carLine, groupCars, passMinutesLeft } from './officeCars.js';
+import { carLine, groupCars, passMinutesLeft } from './officeCars.js';
 import { spanPhrase } from './presence.js';
 import { isDispatched, registerMinutesLeft } from './passes.js';
 import { isLongTerm, leftServiceMs, segmentOf, unitText } from './permitsQueue.js';
@@ -216,11 +216,7 @@ export const CAR_STATUS_TEXT = Object.freeze({
 
 /** The card's line: the office's words, with "waiting for approval" in place of "waiting for you". */
 export function carLineFor(row, now = Date.now()) {
-  if (carKind(row, now) === 'wait') {
-    const unit = str(row?.pass?.unit);
-    return [unit && `Unit ${unit}`, 'waiting for approval'].filter(Boolean).join(' · ').replace(/^./, c => c.toUpperCase());
-  }
-  return carLine(row, now);
+  return carLine(row, now, { audience: 'lotlogic' });
 }
 
 /** The filter chips over the cards: All, No pass, Ends soon, Waiting for approval (when any), Parking pass. */
