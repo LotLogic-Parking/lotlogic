@@ -1,0 +1,279 @@
+/**
+ * The property page, simplified (mockup approved 2026-11-30: Property.dc.html, PropertyPhone.dc.html),
+ * as a platform admin sees it: the header with the plate check, ONE "Needs attention" list, the three
+ * tabs (On the property now · Parking passes · History), "More" and Settings, and on a phone the
+ * segmented Now / Passes / History row, the cards two across and its own bottom bar.
+ * docs/property-page.md says who gets this page and where every old section went.
+ *
+ * Self-contained like office-today.spec.ts: builds and serves THIS branch's frontend, starts signed in
+ * from a stored session (tests/fixtures/dashboardWorld.ts) and answers every call from the mock world.
+ * No backend, no logins, no production data. Screenshots land in tests/test-results/dash-screens/.
+ */
+import path from 'node:path';
+import { test, expect, type Page } from '@playwright/test';
+import AxeBuilder from '@axe-core/playwright';
+import { buildAndServeFrontend } from '../fixtures/buildAndServeFrontend';
+import {
+  DESKTOP, OPEN_REQUESTS, PENDING, PHONE, PROPERTIES, WORLD_USE,
+  enter, problems, setTheme, settle, shoot, type World,
+} from '../fixtures/dashboardWorld';
+
+const FRONTEND_DIR = path.resolve(__dirname, '../../frontend');
+
+let server: Awaited<ReturnType<typeof buildAndServeFrontend>>;
+test.beforeAll(async () => { server = await buildAndServeFrontend(FRONTEND_DIR); });
+test.afterAll(async () => { await server.close(); });
+test.use(WORLD_USE);
+
+const MAYFIELD = PROPERTIES.mayfield;   // cameras, N Style Towing, cars on the property
+const VOLAIRE = PROPERTIES.volaire;     // no camera, three registrations waiting, an open hold and tow
+
+const simple = (page: Page) => page.getByTestId('property-simple');
+const attention = (page: Page) => page.getByTestId('needs-attention');
+const tab = (page: Page, name: string) => page.getByRole('tablist', { name: 'Property' }).getByRole('tab', { name, exact: true });
+const panel = (page: Page) => page.locator('#pp-panel');
+/** The tabs as drawn (a laptop shows the long names, a phone the short ones; the other set is display: none). */
+async function expectTabs(page: Page, names: string[]) {
+  const tabs = page.getByRole('tablist', { name: 'Property' }).getByRole('tab');
+  await expect(tabs).toHaveCount(names.length);
+  await expect.poll(async () => (await tabs.allInnerTexts()).map((t) => t.trim())).toEqual(names);
+}
+
+function expectClean(world: World, allow: Array<RegExp | string> = []) {
+  expect(problems(world, allow)).toEqual({ unhandled: [], consoleErrors: [] });
+}
+
+/** Never a camera's name, status or count on the page (decision 2026-11-30); the words "camera(s)" only inside Settings. */
+async function expectNoCameras(page: Page, world: World) {
+  const text = await page.locator('#main-content').innerText();
+  expect(text).not.toMatch(/\bcameras?\b/i);
+  for (const name of cameraNames(world)) expect(text).not.toContain(name);
+}
+function cameraNames(world: World): string[] {
+  const rows = (world.tables.alpr_cameras ?? []) as Array<{ name?: string }>;
+  return rows.map((c) => c.name ?? '').filter((n) => n.length > 3);
+}
+
+/** The phone never scrolls sideways. */
+async function expectNoSideScroll(page: Page) {
+  const over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(over).toBeLessThanOrEqual(0);
+}
+
+/** Opens one property the way a platform admin does from a link (Admin › Today "Open property", an email). */
+async function openAsAdmin(page: Page, p = MAYFIELD, query = '') {
+  const world = await enter(page, server.origin, 'admin', { path: `/app?property=${p.id}${query}` });
+  await expect(simple(page)).toBeVisible({ timeout: 30_000 });
+  return world;
+}
+
+test.describe('Property page, simplified @desktop-only', () => {
+  test.describe('1280 px', () => {
+    test.use({ viewport: DESKTOP });
+
+    test('an admin opens a property: header, Needs attention, the three tabs, no cameras', async ({ page }) => {
+      const world = await openAsAdmin(page);
+      await expect(page.getByRole('heading', { level: 1, name: MAYFIELD.name })).toBeVisible();
+      await expect(page.getByTestId('pp-head')).toContainText(`${MAYFIELD.address} · N Style Towing · ${MAYFIELD.units} units`);
+      await expect(page.getByTestId('enforcement-status')).toHaveText('Enforcement on');
+      await expect(page.getByTestId('pp-head').getByRole('button', { name: /Parking pass/ })).toBeVisible();
+      await expect(page.getByRole('search', { name: 'Check a plate' })).toBeVisible();
+
+      // One list of what needs a person, each row a dot, the plate, one phrase and the way to it.
+      await expect(attention(page).getByRole('heading', { name: /^Needs attention/ })).toBeVisible();
+      const rows = attention(page).getByTestId('attention-row');
+      await expect(rows.first()).toBeVisible();
+      expect(await rows.count()).toBeLessThanOrEqual(4);
+      await expect(attention(page).getByRole('button', { name: /^See all \d+$/ })).toBeVisible();
+      await attention(page).getByRole('button', { name: /^See all \d+$/ }).click();
+      expect(await rows.count()).toBeGreaterThan(4);
+      await expect(attention(page).locator('[data-kind="nopass"]').first()).toBeVisible();
+
+      // The three tabs; Now opens on the cars as photo cards with their filters.
+      await expectTabs(page, ['On the property now', 'Parking passes', 'History']);
+      await expect(tab(page, 'On the property now')).toHaveAttribute('aria-selected', 'true');
+      await expect(panel(page).getByTestId('car-card').first()).toBeVisible();
+      await expect(panel(page).getByRole('group', { name: 'Filter' }).getByRole('button')).toHaveText([/^All \d+/, /^No pass \d+/, /^Ends soon \d+/, /^Parking pass \d+/]);
+      await expectNoCameras(page, world);
+      await expect(page.locator('#main-content')).not.toContainText(/\b(residents?|visitors?|guests?|drivers?)\b/i);
+      await shoot(page, 'property-simple-admin', { world });
+      expectClean(world);
+    });
+
+    test('every old section is reachable: Passes list, Traffic, Requests, the queue, the plate list, reads, stuck tows, Settings', async ({ page }) => {
+      const world = await openAsAdmin(page);
+      // Now › List is the old Passes screen (rows, details, actions).
+      await panel(page).getByRole('group', { name: 'Show the cars as' }).getByRole('button', { name: 'List' }).click();
+      await expect(page.getByTestId('passes-tab')).toBeVisible({ timeout: 30_000 });
+
+      // Parking passes: the approval queue, and the plate list with + Add, Approve, Remove.
+      await tab(page, 'Parking passes').click();
+      await expect(panel(page).getByRole('button', { name: /^Needs review/ })).toBeVisible({ timeout: 30_000 });
+      await panel(page).getByTestId('pp-plates').locator('summary').click();
+      await expect(panel(page).getByRole('button', { name: '+ Add' })).toBeVisible();
+
+      // History: what happened, then the visits and busy hours (the old Traffic).
+      await tab(page, 'History').click();
+      await expect(page.getByTestId('pp-history')).toBeVisible();
+      await panel(page).getByRole('group', { name: 'Show' }).getByRole('button', { name: 'Visits and busy hours' }).click();
+      await expect(panel(page).getByRole('group', { name: 'Show' }).getByRole('button', { name: 'Visits and busy hours' })).toHaveAttribute('aria-pressed', 'true');
+
+      // More: Requests, the plate reads to check, the tow notices not sent.
+      const more = page.getByRole('button', { name: 'More', exact: true });
+      await more.click();
+      await expect(page.getByTestId('pp-more-menu').getByRole('button')).toHaveText([/^Requests/, /^Plate reads to check/, /^Tow notices not sent/]);
+      await page.getByTestId('pp-more-menu').getByRole('button', { name: /^Requests/ }).click();
+      await expect(page.getByTestId('pp-panel-requests')).toBeVisible();
+      await expect(page.getByTestId('needs-attention')).toHaveCount(0);           // a place opens at the top
+      await page.getByRole('button', { name: 'Back', exact: true }).click();
+      await expect(tab(page, 'History')).toHaveAttribute('aria-selected', 'true');
+      await more.click();
+      await page.getByTestId('pp-more-menu').getByRole('button', { name: /^Plate reads to check/ }).click();
+      await expect(page.getByTestId('pp-panel-review')).toBeVisible();
+      await more.click();
+      await page.getByTestId('pp-more-menu').getByRole('button', { name: /^Tow notices not sent/ }).click();
+      await expect(page.getByTestId('pp-panel-stuck')).toBeVisible();
+
+      // Settings: the rules, the two QR codes, and (platform admins only) camera setup.
+      await page.getByRole('button', { name: 'Settings', exact: true }).click();
+      await expect(page.getByTestId('pp-panel-settings')).toBeVisible();
+      await expect(page.getByTestId('pp-panel-settings').getByText('Parking rules')).toBeVisible();
+      await expect(page.getByTestId('pp-panel-settings').locator('.pd-qr-tile')).toHaveCount(2);
+      await expect(page.getByTestId('pp-panel-settings').getByText('ALPR Cameras')).toBeVisible();
+      await settle(page, world);
+      expectClean(world);
+    });
+
+    test('a Needs attention row opens its thing: a registration opens the queue on it, a request opens Requests', async ({ page }) => {
+      const world = await openAsAdmin(page, VOLAIRE);
+      await expect(attention(page).locator('[data-kind="registration"]').first()).toBeVisible({ timeout: 30_000 });
+      // No camera at The Volaire: the Now tab says so without the word, and lists no cards.
+      await expect(page.getByTestId('pp-now-empty')).toBeVisible();
+      await attention(page).getByRole('button', { name: /^See all/ }).click().catch(() => undefined);
+      await expect(attention(page).locator('[data-kind="registration"]')).toHaveCount(PENDING.length);
+      await expect(attention(page).locator('[data-kind="tow"]')).toContainText(OPEN_REQUESTS.tow.ref);
+      await expect(attention(page).locator('[data-kind="hold"]')).toContainText(OPEN_REQUESTS.hold.ref);
+
+      await attention(page).locator('[data-kind="registration"]').first().getByRole('button').click();
+      await expect(tab(page, 'Parking passes')).toHaveAttribute('aria-selected', 'true');
+      await expect(panel(page).getByRole('button', { name: /^Needs review/ })).toHaveAttribute('aria-pressed', 'true', { timeout: 30_000 });
+
+      await attention(page).locator('[data-kind="tow"]').getByRole('button').click();
+      await expect(page.getByTestId('pp-panel-requests')).toBeVisible();
+      await expect(page.getByTestId('pp-panel-requests')).toContainText(OPEN_REQUESTS.tow.ref);
+      await expectNoCameras(page, world);
+      await settle(page, world);
+      expectClean(world);
+    });
+
+    test('Check a plate answers in words, and "+ Parking pass" opens the existing pass form', async ({ page }) => {
+      const world = await openAsAdmin(page, VOLAIRE);
+      const search = page.getByRole('search', { name: 'Check a plate' });
+      await search.getByRole('textbox').fill(PENDING[0].plate);
+      await search.getByRole('button', { name: 'Check' }).click();
+      await expect(page.getByTestId('plate-result')).toContainText('Waiting for approval');
+      await expect(page.getByTestId('plate-result')).not.toContainText('above');
+      await search.getByRole('textbox').fill('ZZZ9999');
+      await search.getByRole('button', { name: 'Check' }).click();
+      await expect(page.getByTestId('plate-result')).toContainText('Not registered');
+
+      await page.getByTestId('pp-head').getByRole('button', { name: /Parking pass/ }).click();
+      await expect(tab(page, 'Parking passes')).toHaveAttribute('aria-selected', 'true');
+      await expect(page.locator('#pp-add-plate').getByPlaceholder('Plate (e.g. ABC1234)')).toBeFocused();
+      await settle(page, world);
+      expectClean(world);
+    });
+
+    test('a card photo opens the full-screen viewer, which says when the car was seen; no serious accessibility problems, both themes', async ({ page }) => {
+      const world = await openAsAdmin(page);
+      await panel(page).getByTestId('car-card').first().getByRole('button', { name: /full screen/ }).click();
+      const viewer = page.getByTestId('photo-viewer');
+      await expect(viewer).toBeVisible();
+      await expect(viewer).toContainText(/Seen /);
+      await expect(viewer).not.toContainText(/camera|Entrance/i);
+      await page.keyboard.press('Escape');
+      await expect(viewer).toHaveCount(0);
+
+      for (const theme of ['light', 'dark'] as const) {
+        await setTheme(page, theme);
+        await settle(page, world);
+        const { violations } = await new AxeBuilder({ page }).include('#main-content')
+          .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
+        const blocking = violations.filter((v) => v.impact === 'serious' || v.impact === 'critical')
+          .map((v) => ({ id: v.id, nodes: v.nodes.map((n) => n.target.join(' ')) }));
+        expect(blocking, theme).toEqual([]);
+      }
+      expectClean(world);
+    });
+
+    test('a deep link to an old section lands in its new place', async ({ page }) => {
+      const world = await openAsAdmin(page, VOLAIRE, '&section=requests');
+      await expect(page.getByTestId('pp-panel-requests')).toBeVisible();
+      await expect(page.getByText(OPEN_REQUESTS.hold.ref).first()).toBeVisible({ timeout: 30_000 });
+      await settle(page, world);
+      expectClean(world);
+    });
+  });
+
+  test.describe('390 px', () => {
+    test.use({ viewport: PHONE });
+
+    test('the phone: compact header, Now / Passes / History, cards two across, its own bottom bar, no side scroll', async ({ page }) => {
+      const world = await openAsAdmin(page);
+      await expectTabs(page, ['Now', 'Passes', 'History']);
+      await expect(attention(page).getByTestId('attention-row')).toHaveCount(2);
+      await expect(attention(page).getByRole('button', { name: /^See all \d+$/ })).toBeVisible();
+
+      const cards = panel(page).getByTestId('car-card');
+      await expect(cards.nth(1)).toBeVisible();
+      const [a, b] = await Promise.all([cards.nth(0).boundingBox(), cards.nth(1).boundingBox()]);
+      expect(Math.abs(a!.y - b!.y)).toBeLessThan(2);                  // side by side
+      expect(a!.width).toBeLessThan(200);
+
+      // The property's bar replaces the app's: Properties · Requests · Boots · Account (this login has Enforcement).
+      const bar = page.getByTestId('pp-bottom-nav');
+      await expect(bar).toBeVisible();
+      await expect(bar.getByRole('button')).toHaveText(['Properties', 'Requests', 'Boots', 'Account']);
+      await expect(bar.getByRole('button', { name: 'Properties' })).toHaveAttribute('aria-current', 'page');
+      await expect(page.locator('.bottom-nav')).toBeHidden();
+      const barBox = await bar.boundingBox();
+      expect(Math.round(barBox!.y + barBox!.height)).toBe(PHONE.height);
+      await expectNoSideScroll(page);
+      await expectNoCameras(page, world);
+      await shoot(page, 'property-simple-admin', { world });
+
+      await tab(page, 'Passes').click();
+      await expectNoSideScroll(page);
+      await tab(page, 'History').click();
+      await expectNoSideScroll(page);
+
+      await bar.getByRole('button', { name: 'Requests' }).click();
+      await expect(page.getByTestId('pp-panel-requests')).toBeVisible();
+      await expect(bar.getByRole('button', { name: 'Requests' })).toHaveAttribute('aria-current', 'page');
+      await expectNoSideScroll(page);
+      await bar.getByRole('button', { name: 'Boots' }).click();
+      await expect(page.getByTestId('enforcement-page')).toBeVisible({ timeout: 30_000 });
+      await expect(page.locator('.bottom-nav')).toBeVisible();          // back on the app's own bar
+      await settle(page, world);
+      // The Enforcement tab's own boot-request calls are not part of the mock world (the same gap
+      // dashboard-world.spec.ts's agent test meets); everything the property page asked for was answered.
+      expect(world.unhandled.filter((u) => !u.includes('/boot-approvals'))).toEqual([]);
+      expect(problems(world, [/boot-approvals/]).consoleErrors).toEqual([]);
+    });
+  });
+});
+
+// Runs on the iPhone project too (WebKit, the engine of the app's WebView): the bar sits on the home indicator's inset.
+test.describe('Property page on an iPhone', () => {
+  test('390 px: the bottom bar, the segmented tabs, no side scroll', async ({ page }) => {
+    await page.setViewportSize(PHONE);
+    const world = await openAsAdmin(page);
+    await expectTabs(page, ['Now', 'Passes', 'History']);
+    await expect(page.getByTestId('pp-bottom-nav').getByRole('button')).toHaveText(['Properties', 'Requests', 'Boots', 'Account']);
+    const pad = await page.getByTestId('pp-bottom-nav').evaluate((el) => getComputedStyle(el).paddingBottom);
+    expect(pad).toMatch(/px$/);
+    await expectNoSideScroll(page);
+    await settle(page, world);
+    expectClean(world);
+  });
+});
