@@ -20,7 +20,7 @@ import { test, expect, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import { buildAndServeFrontend } from '../fixtures/buildAndServeFrontend';
 import {
-  API_ORIGIN, DESKTOP, OPEN_REQUESTS, PENDING, PHONE, PROPERTIES, WORLD_USE,
+  API_ORIGIN, DESKTOP, OPEN_REQUESTS, PENDING, PHONE, PHOTO_ORIGIN, PROPERTIES, WORLD_USE,
   SHOTS_DIR, createWorld, enter, problems, setTheme, settle, shoot, type World,
 } from '../fixtures/dashboardWorld';
 
@@ -194,6 +194,41 @@ test.describe('LotLogic\'s screen at an apartment @desktop-only', () => {
       expectClean(world);
     });
 
+    test('Send a boot request: a car seen here has no camera word in any name, and the Enforcement tab\'s remembered property stays', async ({ page }) => {
+      const world = createWorld('admin');
+      const at = (minAgo: number) => new Date(world.now.getTime() - minAgo * 60_000).toISOString();
+      world.overrides.push({
+        method: 'GET',
+        url: /\/boot-approvals\/candidates\?/,
+        respond: () => ({ json: { candidates: [{
+          plate: 'PNX4821', normalized_plate: 'PNX4821', session_id: 's-pnx', first_seen_at: at(130), last_seen_at: at(4),
+          camera_photo_url: `${PHOTO_ORIGIN}/plate/pnx4821.svg`, status: 'no_pass', pass_valid_until: null, open_request: null,
+        }] } }),
+      });
+      // The Enforcement tab's sender last had another property picked.
+      await page.addInitScript(() => { localStorage.setItem('lotlogic_boot_request_property', 'enforcement-pick'); });
+      await openAsAdmin(page, MAYFIELD, '', world);
+      await openPlace(page, 'Send a boot request', 'boots');
+      const place = page.getByTestId('pp-panel-boots');
+      const car = place.getByTestId('br-candidate');
+      await expect(car).toHaveCount(1, { timeout: 30_000 });
+      await expect(car.getByRole('button', { name: 'Open the photo of PNX4821 full screen' })).toBeVisible();
+      const names = async () => page.evaluate(() => [...document.querySelectorAll('#main-content [aria-label], #main-content [title], #main-content [alt], body > [role="dialog"] [aria-label]')]
+        .flatMap((el) => ['aria-label', 'title', 'alt'].map((a) => el.getAttribute(a) ?? '')).filter(Boolean));
+      expect((await names()).filter((n) => /camera/i.test(n))).toEqual([]);
+      await expectWords(page, world, 'More › Send a boot request, with a car');
+      // The car's sheet says the same.
+      await car.locator('.oc-body--btn').click();
+      const sheet = page.getByTestId('br-sheet');
+      await expect(sheet).toBeVisible();
+      expect(await sheet.innerText()).not.toMatch(/\bcameras?\b/i);
+      expect((await names()).filter((n) => /camera/i.test(n))).toEqual([]);
+      await page.keyboard.press('Escape');
+      expect(await page.evaluate(() => localStorage.getItem('lotlogic_boot_request_property'))).toBe('enforcement-pick');
+      await settle(page, world);
+      expectClean(world);
+    });
+
     test('the actions: Check a plate and Pause enforcement; no Hold a car or Request a tow (their composer is the office\'s)', async ({ page }) => {
       const world = await openAsAdmin(page, VOLAIRE);
       const actions = today(page).getByRole('group', { name: 'Actions' });
@@ -289,6 +324,39 @@ test.describe('LotLogic\'s screen at an apartment @desktop-only', () => {
       await expect(switchTo(page, 'today')).toBeFocused();
       await expect(today(page)).toBeVisible();
       await settle(page, world);
+      expectClean(world);
+    });
+
+    test('Vehicles: Open pass and Parking passes at the foot open the Parking passes place and move the focus to its title', async ({ page }) => {
+      const world = await openAsAdmin(page, MAYFIELD);
+      await switchTo(page, 'vehicles').click();
+      const car = vehicles(page).getByTestId('car-card').filter({ hasText: 'BVE2268' });
+      await expect(car).toHaveCount(1, { timeout: 30_000 });
+      await car.locator('.oc-body--btn').click();
+      await page.getByTestId('vehicle-panel').getByRole('button', { name: 'Open pass' }).click();
+      await expect(page.getByTestId('pp-panel-passes')).toBeVisible();
+      await expect(page.locator('#pp-place-title')).toBeFocused();
+      await page.getByRole('button', { name: 'Back', exact: true }).click();
+      await expect(vehicles(page)).toBeVisible();
+
+      // The foot of Vehicles names the place it opens (the office's reads "Registrations").
+      await expect(vehicles(page).locator('.ls-foot').getByRole('button', { name: 'Registrations' })).toHaveCount(0);
+      await vehicles(page).locator('.ls-foot').getByRole('button', { name: 'Parking passes' }).click();
+      await expect(page.getByTestId('pp-panel-passes')).toBeVisible();
+      await expect(page.locator('#pp-place-title')).toBeFocused();
+      await settle(page, world);
+      expectClean(world);
+    });
+
+    test('a property without parking passes: More › Parking passes says "Parking passes", never Visitor', async ({ page }) => {
+      const world = createWorld('admin');
+      const me = (world.authMe.properties as Array<Record<string, any>>).find((x) => x.id === VOLAIRE.id)!;
+      me.features = { ...me.features, passes: false };
+      await openAsAdmin(page, VOLAIRE, '', world);
+      await openPlace(page, 'Parking passes', 'passes');
+      const place = page.getByTestId('pp-panel-passes');
+      await expect(place.getByTestId('upsell-panel')).toContainText('Parking passes');
+      await expectWords(page, world, 'More › Parking passes, no parking-pass flow');
       expectClean(world);
     });
 
