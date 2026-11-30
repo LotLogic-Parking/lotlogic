@@ -14,6 +14,7 @@
 // `/partner/team*` and the two public `/requests/action` entries.
 
 import { API, apiFetch, errorFromResponse, getSessionToken } from './api.js';
+import { xhrUpload } from '../shared/docCard.js';
 
 const JSON_HEADERS = { 'content-type': 'application/json' };
 
@@ -250,6 +251,50 @@ export const endPause = (propertyId, pauseId) => post(`/apartment/properties/${s
 
 /** POST /apartment/properties/{id}/pauses/{pause}/cancel → `{pause}` (a scheduled pause only) */
 export const cancelPause = (propertyId, pauseId) => post(`/apartment/properties/${seg(propertyId)}/pauses/${seg(pauseId)}/cancel`, {});
+
+// ── Boot requests (lotlogic-backend spec 2026-11-30 boot requests) ──
+// Our boot team asks the office about one car; the office answers on Today.
+// The routes may not be deployed yet: a caller treats any error as "nothing to
+// show" (Today hides the section), never as a broken page.
+
+/** GET /boot-approvals?property_id=&status= → `{requests}` newest first (office: its own property). */
+export const listBootRequests = (propertyId, status) =>
+  get(`/boot-approvals${query({ property_id: propertyId, status })}`);
+
+/** POST /boot-approvals/{id}/decide `{decision: 'approve'|'deny', note?}` → `{request}` (office admin / manager). */
+export const decideBootRequest = (id, body) => post(`/boot-approvals/${seg(id)}/decide`, body);
+
+// The sending side: LotLogic's admins and boot agents (the Enforcement tab).
+
+/** GET /boot-approvals/candidates?property_id=&hours= → `{candidates}`: cars seen without an active parking pass, newest first. */
+export const listBootCandidates = (propertyId, hours) =>
+  get(`/boot-approvals/candidates${query({ property_id: propertyId, hours })}`);
+
+/** POST /boot-approvals `{property_id, plate, session_id?, reason, notes?, photo_keys}` → `201 {request}`. */
+export const createBootRequest = (body) => post('/boot-approvals', body);
+
+/**
+ * POST /boot-approvals/uploads — multipart `file`, `property_id` → `{photo_key}`.
+ * Through XMLHttpRequest, not `apiFetch`, for the upload's progress
+ * (`onProgress(loaded, total)`); the session's Bearer header goes with it, a
+ * 401 signs out exactly as `apiFetch` does, and any other failure throws the
+ * same `errorFromResponse` error (a dropped connection throws with `.network`).
+ */
+export async function uploadBootRequestPhoto(file, propertyId, { onProgress } = {}) {
+  const form = new FormData();
+  form.append('file', file, (file && file.name) || 'photo.jpg');
+  form.append('property_id', propertyId);
+  const token = getSessionToken();
+  const { status, body } = await xhrUpload(`${API}/boot-approvals/uploads`, form, {
+    onProgress, timeoutMs: 120000, headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (status === 401) {
+    try { localStorage.removeItem('lotlogic_session'); } catch { /* storage may be blocked */ }
+    window.dispatchEvent(new CustomEvent('lotlogic:auth-expired'));
+  }
+  if (status < 200 || status >= 300) throw errorFromResponse(status, body);
+  return body;
+}
 
 /** GET /apartment/passes/metrics?property_id=&days= → `{source, registrations, traffic}` (days 1..90). */
 export const getPassMetrics = (propertyId, days) =>

@@ -2,7 +2,7 @@
 
 **Read this before changing what a property manager sees in `/app`.** It says
 who the office screen is for, which code decides it, and why it looks the way
-it does. Last changed 2026-11-17 (Today at a glance). The same write-up, with comments,
+it does. Last changed 2026-11-30 (office dashboard redesign and boot requests). The same write-up, with comments,
 is at <https://claude.ai/artifact/TcavLLM82kDvUqWJfpe7qm>.
 
 ## Who sees it
@@ -24,43 +24,65 @@ tow-company accounts never get the office screen.
 
 ## What the office gets
 
-At an apartment, the property's header shows its name, "Towing by" and its tow company
-(`towPartnerName`, e.g. "Towing by NMLD Towing"; no line when the name is not known) and a
-**Today | Vehicles** switch. Truck plazas keep their page as it was.
+At an apartment, the property's header shows its name, one line with its address and "Towing by"
+and its tow company (`towPartnerName`, e.g. "4912 Daybreak Dr · Towing by NMLD Towing"; no "Towing by"
+when the name is not known), on Today the **enforcement status** (*Enforcement on*, green;
+*Enforcement paused until Wed 6:00 PM*, solid blue, from a running pause; *Enforcement starts
+Jan 1, 2027* before the property's go-live; nothing until the pauses have been read, so a pause is
+never hidden behind a guessed "on"), and a **Today | Vehicles** switch. Truck plazas keep their
+page as it was. The look follows the mockup Gabe approved on 2026-11-29 ("the dashboard looks
+good").
 
-- **Today** is the home screen (`src/pages/office/OfficeToday.jsx`, pure half
-  `src/lib/officeToday.js`), top to bottom:
-  - three tiles: *Cars on the property now* (residents · visitors, from the
-    same presence data as Passes) or, at a property with no camera,
-    *Registered vehicles* (a button that opens them on Vehicles); *Waiting for you* (registrations to approve, the
-    blue wash when above 0); *Towed or booted this week* (Monday 00:00 in
-    Charlotte to now, a count only; "Enforcement starts Jan 1, 2027" before the
-    property's go-live, from the property itself when the summary fails). A
-    number that did not load is "—", never 0.
-  - **Approve these registrations**: the requests waiting, oldest first, with
-    Approve and Deny on each row (`ApartmentPermits` with `pendingOnly`: same
-    routes, same Deny sheet). The plate photo opens the request with its
-    documents. Empty: "Nothing waiting."
-  - **Hold a car** and **Request a tow** (the Requests composer, on that kind;
-    admin and manager roles only) and **Check a plate**: one answer in words
-    (Registered, Visitor pass, Waiting for approval, On hold, Not registered),
-    with "Request a tow" beside a Not registered answer.
+- **Today** is the home screen (`src/pages/office/OfficeToday.jsx`, pure halves
+  `src/lib/officeToday.js`, `src/lib/officeCars.js`, `src/lib/bootRequests.js`), top to bottom:
+  - the pause banners (see "Enforcement pause").
+  - the tiles: *Cars here now* ("20 with a parking pass · 3 without", from the same presence
+    data as Vehicles) or, at a property with no camera, *Registered vehicles* (a button that opens
+    them on Vehicles); *Waiting for you* (boot requests plus registrations, "1 boot request ·
+    2 registrations", the blue wash when above 0); *Booted or towed this week* (Monday 00:00 in
+    Charlotte to now, a count only, "Since Monday 12:00 AM"; "Enforcement starts Jan 1, 2027"
+    before the property's go-live, from the property itself when the summary fails); and
+    *Cameras* ("2 / 3", "Dumpster not reporting since 6:07 PM") only where the page already reads
+    the property's `alpr_cameras` and at least one is active. A camera is "not reporting" when its
+    `last_seen_at` (stamped by camera-snapshot on every accepted post, empty pavement included) is
+    over 60 minutes old, the admin list's "Stale". A number that did not load is "—", never 0.
+  - **Needs your answer** (one card, its count beside the title): our boot team's **boot
+    requests** first, then the **registrations** waiting (oldest first, each tagged
+    "Registration", with Approve and Deny on the row: `ApartmentPermits` with `pendingOnly` and
+    `bare`, same routes, same Deny sheet; the plate photo opens the request with its documents).
+    "Nothing waiting." once for both when neither has anything. See "Boot requests" below.
+  - **Hold a car** and **Request a tow** (the Requests composer, on that kind; admin and manager
+    roles only), **Check a plate** (one answer in words: Registered, Parking pass, Waiting for
+    approval, On hold, Not registered, with "Request a tow" beside Not registered) and **Pause
+    enforcement** (admins of the property only).
   - "2 open requests · See all" when there are any.
-  - **Pause enforcement** (the fourth action, admins of the property only) and,
-    above the tiles, a banner for each pause: running, the solid blue "Enforcement
-    paused until Wed 6:00 PM · Pool party" with **End now**; scheduled, the blue wash
-    "Enforcement pause scheduled Fri Nov 20, 6:00 PM – Sun 11:59 PM" with **Cancel**. Managers
-    and viewers see the banner without its button. See "Enforcement pause" below.
-- **Vehicles** is the Passes screen (`src/pages/lot/PassesTab.jsx`): residents
-  on the left, visitors on the right, each with an entry photo. Tapping a
-  person opens the details panel (`PersonRow` in `src/pages/lot/LiveTab.jsx`).
-  The week's numbers sit under the columns. At a property with no camera it
-  says so in one muted line and lists the registered vehicles under it
-  (`ApartmentPermits` with `initialSegment="approved"`, URL left alone). Its
-  **More** button opens Requests
-  (hold / tow / photo), Registrations (the approval queue,
-  `src/pages/ApartmentPermits.jsx`) and Settings (parking rules and the two QR
-  codes).
+  - **On the property now** (camera properties only): the cars as photo cards, each with its
+    status tag on the photo (*No parking pass* red, *Pass ends soon* amber for 2 hours or less,
+    *Waiting for you* blue for a registration not yet answered, *Parking pass* green), the plate,
+    when it came in, and one line ("Here 47 m · boot request waiting for you", "Here 14 m · 10 m to
+    register", "Pass ends 4:30 PM · Unit 305"). The ones that need the office come first. Filter
+    chips (All, No pass, Pass ends soon, Waiting for you when there is one, Parking pass) and a
+    plate or unit search. A load that failed says so ("This is not 'nobody is here'").
+- **Vehicles** (`src/pages/office/OfficeVehicles.jsx`; every other role keeps the Passes screen,
+  `src/pages/lot/PassesTab.jsx`): a search over plate, unit and car, **Cards | List**, then the
+  cars grouped by what needs action: *No parking pass* (red outline), *Pass ends within 2 hours*,
+  *Waiting for you*, *Parking pass*. A card's photo opens the photo viewer; the card opens the
+  car's details in a panel beside the list (at 1024 px and wider; under its group on a phone):
+  the photos (the entry photo, then every visit's camera photo), the same details the Passes
+  panel shows (`detailSections`: contact, vehicle, pass, on the property), the documents, the
+  unit's history, the visits, and **Hold this car**, **Request a tow** (admin and manager) and
+  **Open pass**. As before: "As of … · Refresh" (every 30 s while visible), the week's numbers
+  under the list, Registrations at the foot, and at a property with no camera one muted line over
+  the registered vehicles (`ApartmentPermits` with `initialSegment="approved"`, URL left alone).
+  Its **More** button opens Requests (hold / tow / photo), Registrations (the approval queue,
+  `src/pages/ApartmentPermits.jsx`) and Settings (parking rules and the two QR codes).
+- **The photo viewer** (`src/ui/PhotoViewer.jsx`, pure half `src/lib/photoViewer.js`): every
+  office photo is a button (`PhotoFrame` with `onOpen`) that opens it full screen: the plate, its
+  status, the camera and the time across the top, ‹ › and Left / Right, a swipe on a phone, zoom,
+  Download, "Photo 2 of 4", and a strip of the others. Esc or ✕ closes it and focus goes back to
+  the photo that opened it. Backend photos load with the session's Bearer header
+  (`usePhotoSrc`, shared with `Photo.jsx`). Today's cards open it over the cards shown; a boot
+  request over its photos (ours, then the camera's); the details panel over the car's photos.
 - The office opens on Today. Where it last was is remembered for the browser
   tab only (`sessionStorage`), so a refresh keeps its place and a new visit
   lands on Today.
@@ -70,6 +92,37 @@ At an apartment, the property's header shows its name, "Towing by" and its tow c
   header has no "View as Partner" and, with one property, no account name
   (the property card names it).
 - No fee or amount appears anywhere on these screens.
+
+## Boot requests
+
+lotlogic-backend spec `docs/superpowers/specs/2026-11-30-boot-requests-design.md`. Our boot team
+(a LotLogic platform admin or boot agent) sends the office a request about one car: photos, a
+reason, optional notes. The office answers by email or on Today. **No answer by the deadline
+means the car is not booted.**
+
+- Today reads `GET /boot-approvals?property_id=&status=pending` on open and every minute while
+  visible. The route may not be deployed yet: any error on the first read (404, 500) hides the
+  boot requests quietly and the *Waiting for you* tile counts registrations only; a later failure
+  keeps the last list. Today itself never breaks over it.
+- A card (the orange wash): the first photo large ("3 photos · tap to enlarge", the viewer over
+  `/boot-approvals/{id}/photos/0…` and `…/camera`, Bearer-fetched), the *Boot request* tag,
+  "Expires 6:12 PM if you do nothing · the car will not be booted", the plate, the reason (the
+  backend's nine, `reason_label`), the notes, "Sent 2:58 PM by Victor · last seen 3:41 PM", and
+  **See every sighting** (the plate's visits, `PlateTimeline`). Soonest deadline first.
+- **Approve boot** / **Deny** only where the server says `can_decide` (an admin or manager of the
+  property, while pending); a viewer reads "An admin or manager of the property answers this."
+  Each asks once in a sheet ("Approve the boot for PNX4821?", "Your answer is final"), with an
+  optional note for our boot team, then posts `POST /boot-approvals/{id}/decide`. Nothing is sent
+  before the sheet's button.
+- The answer comes back as the request now stands, and the line under the title says what is
+  true: "Approved. Our boot team may boot PNX4821.", "Already denied by email. …" (answered first
+  by email; never flips), "Not booted: PNX4821 has a parking pass now or has left, so the request
+  was closed." (a moot approval), "This request had already expired." A 404 / 409 / 410 reads
+  "This request was already answered or has expired." and the list is read again.
+- A card whose deadline passes on the device shows "Expired · the car will not be booted" without
+  its buttons until the next read removes it. The car's card under *On the property now* says
+  "boot request waiting for you".
+- Copy: "parking pass", "the car", "our boot team"; never a fee or an amount.
 
 ## Changes on 2026-11-12, and why
 
@@ -227,12 +280,38 @@ by Gabe: a pause is at most 72 hours, and when it ends enforcement resumes right
 | 5 | Five nav tabs at 480 px or narrower (any role): 10 px sentence-case labels, was 9 px capitals. With "View as Partner" in the header at 480 px or narrower (any owner with partners, Stevenson's included), the account name and "Live" are hidden. | 9 px capitals were unreadable; the header ran off the screen. Accepted for every role rather than scoped to the new screens. |
 | 6 | A plate check that matches a long-term pass reads "Registered · Unit 102 · …", without "Resident". "Request a tow" beside Not registered is a 44 px target. | "Registered" and "Resident" said the same thing. |
 
+## Changes on 2026-11-30 (office dashboard redesign), and why
+
+Gabe approved the mockup (Today, Vehicles, the photo viewer) on 2026-11-29: "the dashboard looks
+good". The redesign ships with the boot requests (lotlogic-backend spec 2026-11-30).
+
+| # | Change | Why |
+|---|---|---|
+| 1 | Header: address · Towing by, and on Today the enforcement status (on / paused until / starts). | The first thing the office needs to know is whether cars are being enforced. |
+| 2 | Tiles: Cars here now (with and without a parking pass), Waiting for you (boot requests + registrations), Booted or towed this week. No cameras tile and no camera names anywhere: photo captions say when the car was seen (Gabe, 2026-11-30: "dont show cameras"). The rules stay: "—" for a number that did not load, Registered vehicles with no camera, no fees. | The mockup's tiles minus Cameras; camera health stays LotLogic-internal. |
+| 3 | "Needs your answer": boot requests first, then the registrations (the old "Approve these registrations" card, same rows and actions, each tagged Registration). | One place for everything waiting on the office; a boot request has a deadline. |
+| 4 | Today lists the cars on the property as photo cards with status tags, filters and a plate / unit search. | "Who is here" was only on Vehicles, in two text columns. |
+| 5 | Vehicles is grouped by what needs action (no parking pass, ends within 2 hours, waiting, parking pass) with a details panel beside the list; Cards or List. Every Passes action stays. Other roles keep Passes. | The two columns sorted by kind of pass, not by what the office should do. |
+| 6 | A full-screen photo viewer for every office photo; photo frames are real buttons; card photos are 170 px (Today), 150 px (Vehicles), 220 px (panel), boot request 280 × 190, registration 120 × 84. | Gabe, 2026-11-16: "impossible to even see it so small". |
+| 7 | Office copy says "parking pass" only: Cars here now "with a parking pass · without", the plate check's "Parking pass" (was "Visitor pass", "Visiting unit"). The naming guard (`scripts/portalNaming.test.mjs`) now covers `src/pages/office` and the new modules. | CLAUDE.md naming rule; the second open question below. |
+| 8 | Status colours (red, amber, green, blue, the boot orange) are `--oc-*` tokens with light and dark values; on a photo a tag is always the solid light chip. | The mockup's chips, readable in both themes and on any picture. |
+
+Tests: `tests/e2e/office-today.spec.ts` (Today, boot requests with a 404 and a 500 backend, the
+viewer with keys, arrows and a swipe, Vehicles and its panel, 390 px, axe in both themes) with
+`world.bootRequests` / `world.bootRoute` in `tests/fixtures/dashboardWorld.ts`;
+`tests/e2e/passes-screens.spec.ts` checks the Passes actions on the office's Vehicles;
+`scripts/officeCars.test.mjs`, `scripts/bootRequests.test.mjs`, `scripts/photoViewer.test.mjs`.
+
 ## Open questions
 
 - The office can no longer add a property itself. Confirm LotLogic adds
   properties for offices.
 - `CLAUDE.md`'s naming rule allows only "parking pass" in the UI, but the
-  Passes screen says Resident and Visitor (Gabe, 2026-11-11). Decide which wins.
+  Passes screen says Resident and Visitor (Gabe, 2026-11-11). Since 2026-11-30 the office's own
+  screens (Today, Vehicles) follow the naming rule; the Passes screen, which only platform
+  admins see now, still uses the old words. Decide whether it changes too.
+- The office's Vehicles does not read boot requests (only Today does), so its cards do not say
+  when a car has one waiting. Add it there if the office asks.
 
 ## Checking a change without logging in
 
@@ -242,7 +321,7 @@ calls in the page (Playwright `page.route`, or a `fetch` override). Return
 `/auth/me` with one apartment property whose `role` is `admin`, and
 `is_platform_admin: false`. That reproduces the office exactly, with sample
 data and nothing touching production. Check a laptop (1280 px) and a phone
-(390 px) for each section: Today, Vehicles (Passes), an opened person,
+(390 px) for each section: Today, Vehicles, an opened car, the photo viewer,
 Requests, Registrations, Settings, Account.
 
 `tests/fixtures/dashboardWorld.ts` does all of this for six accounts (one

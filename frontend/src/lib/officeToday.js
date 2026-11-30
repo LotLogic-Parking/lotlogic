@@ -12,11 +12,13 @@
 //   * "This week" is Monday 00:00 in Charlotte to now (the backend counts it).
 //   * The office never sees a fee or an amount: the third tile is a count.
 //
-// Copy follows the Passes screen (Resident / Visitor, Gabe 2026-11-11), as the
-// spec's Wording section says; if the parking-pass-only rule wins, both change.
+// Copy (2026-11-30, office redesign): "parking pass" only, never the old
+// two-kind words (CLAUDE.md naming rule). The tiles follow the approved
+// mockup: Cars here now, Waiting for you (boot requests and registrations),
+// Booted or towed this week. No cameras tile (dashboards don't show cameras).
 
-import { passesSummary, splitPresence } from './passes.js';
 import { fmtETStamp } from './holdTime.js';
+import { passSplitLine } from './officeCars.js';
 import { isLongTerm, normalizePlate, segmentCounts, segmentOf, unitText, vehicleLine } from './permitsQueue.js';
 
 /** What a tile shows when its number did not load. */
@@ -47,8 +49,9 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const num = (v) => (Number.isFinite(v) ? v : null);
 
 /**
- * The three tiles, in order: on the property (or registered), waiting for the
- * office, towed or booted this week.
+ * The tiles, in order: on the property (or registered), waiting for the
+ * office, booted or towed this week. Never a cameras tile: dashboards don't
+ * show cameras (decision 2026-11-30).
  *
  * @param {object} p
  * @param {object|null} p.presence  `GET /apartment/passes/presence`, null while loading or after a failure
@@ -58,10 +61,12 @@ const num = (v) => (Number.isFinite(v) ? v : null);
  * @param {boolean} [p.cameras]     the property's `features.cameras`, for the label before presence lands
  * @param {string|null} [p.goLiveDate] the property's own `go_live_date` (`/auth/me`), so "Enforcement starts"
  *                                  still shows when the summary failed
+ * @param {number|null} [p.boots]   boot requests waiting for an answer; null when the office has none to show
+ *                                  (not loaded, or the route is not there): the tile then counts registrations only
  * @param {number} [p.now]
- * @returns {Array<{id: 'onsite'|'waiting'|'enforced', label: string, value: string, sub: string, tone: 'plain'|'attention'}>}
+ * @returns {Array<{id: 'onsite'|'waiting'|'enforced', label: string, value: string, sub: string, tone: 'plain'|'attention'|'warn', of?: number}>}
  */
-export function todayTiles({ presence, counts = null, permitsRows = null, summary, cameras, goLiveDate = null, now = Date.now() }) {
+export function todayTiles({ presence, counts = null, permitsRows = null, summary, cameras, goLiveDate = null, boots = null, now = Date.now() }) {
   const queue = counts || (Array.isArray(permitsRows) ? segmentCounts(permitsRows, '', now) : null);
 
   const hasCameras = typeof presence?.has_cameras === 'boolean' ? presence.has_cameras : cameras !== false;
@@ -70,29 +75,31 @@ export function todayTiles({ presence, counts = null, permitsRows = null, summar
     const n = num(queue?.approved);
     onsite = { id: 'onsite', label: 'Registered vehicles', value: n === null ? DASH : String(n), sub: n === null ? '' : 'with an approved parking pass', tone: 'plain' };
   } else if (!presence) {
-    onsite = { id: 'onsite', label: 'Cars on the property now', value: DASH, sub: '', tone: 'plain' };
+    onsite = { id: 'onsite', label: 'Cars here now', value: DASH, sub: '', tone: 'plain' };
   } else {
-    const s = passesSummary(splitPresence(presence.on_property));
-    onsite = {
-      id: 'onsite', label: 'Cars on the property now', value: String(s.residents + s.visitors),
-      sub: `${plural(s.residents, 'resident', 'residents')} · ${plural(s.visitors, 'visitor', 'visitors')}`, tone: 'plain',
-    };
+    const rows = Array.isArray(presence.on_property) ? presence.on_property.filter(r => r && typeof r === 'object') : [];
+    onsite = { id: 'onsite', label: 'Cars here now', value: String(rows.length), sub: passSplitLine(rows, now), tone: 'plain' };
   }
 
-  const pending = num(queue?.pending) ?? num(summary?.pending_registration_count);
+  const regs = num(queue?.pending) ?? num(summary?.pending_registration_count);
+  const bootN = Number.isInteger(boots) && boots >= 0 ? boots : 0;
+  const total = regs === null ? (bootN > 0 ? bootN : null) : regs + bootN;
+  const parts = [];
+  if (bootN > 0) parts.push(plural(bootN, 'boot request', 'boot requests'));
+  if (regs > 0) parts.push(plural(regs, 'registration', 'registrations'));
   const waiting = {
-    id: 'waiting', label: 'Waiting for you', value: pending === null ? DASH : String(pending),
-    sub: pending === null ? '' : pending === 0 ? 'nothing to approve' : pending === 1 ? 'registration to approve' : 'registrations to approve',
-    tone: pending > 0 ? 'attention' : 'plain',
+    id: 'waiting', label: 'Waiting for you', value: total === null ? DASH : String(total),
+    sub: total === null ? '' : total === 0 ? 'nothing to answer' : parts.join(' · '),
+    tone: total > 0 ? 'attention' : 'plain',
   };
 
   const tows = num(summary?.tows_this_week);
-  const boots = num(summary?.boots_this_week);
-  const known = summary && tows !== null && boots !== null;
+  const bootsDone = num(summary?.boots_this_week);
+  const known = summary && tows !== null && bootsDone !== null;
   const goLive = summary?.go_live_date ?? goLiveDate;
   const enforced = {
-    id: 'enforced', label: 'Towed or booted this week', value: known ? String(tows + boots) : DASH,
-    sub: startsLater(goLive, now) ? `Enforcement starts ${goLiveLabel(goLive)}` : !summary ? '' : 'since Monday',
+    id: 'enforced', label: 'Booted or towed this week', value: known ? String(tows + bootsDone) : DASH,
+    sub: startsLater(goLive, now) ? `Enforcement starts ${goLiveLabel(goLive)}` : !summary ? '' : 'Since Monday 12:00 AM',
     tone: 'plain',
   };
 
@@ -144,11 +151,12 @@ export function plateVerdict(found, propertyName = '') {
   const onNow = here ? 'On the property now' : '';
   switch (verdict) {
     case 'resident':
-      // "Registered" already says it is a resident's long-term pass.
+      // "Registered" already says it is a long-term parking pass.
       return { tone: 'green', word: 'Registered', detail: join(unit && `Unit ${unit}`, car, onNow) };
     case 'visitor': {
+      // A short-term parking pass: "Parking pass", with the unit and its end.
       const until = row?.valid_until ? fmtETStamp(row.valid_until) : '';
-      return { tone: 'green', word: 'Visitor pass', detail: join(unit && `Visiting unit ${unit}`, until && `until ${until}`, onNow) };
+      return { tone: 'green', word: 'Parking pass', detail: join(unit && `Unit ${unit}`, until && `until ${until}`, onNow) };
     }
     case 'hold': {
       const until = hold?.expires_at ? fmtETStamp(hold.expires_at) : '';

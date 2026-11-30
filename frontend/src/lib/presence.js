@@ -261,7 +261,6 @@ export function detailSections(row, { permitsRow = null, list = 'on_property', n
   const exits = list === 'recent_exits';
   const presence = group('presence', exits ? 'Visit' : 'On the property', [
     { label: 'Entered', value: when(row?.entered_at, now) },
-    { label: 'Camera', value: str(row?.camera_name ?? row?.camera) },
     { label: 'Here', value: exits ? '' : spanPhrase(row?.minutes_here) },
     { label: 'Left', value: exits ? when(row?.exited_at, now) : '' },
     { label: 'Stayed', value: exits ? spanPhrase(row?.minutes_stayed) : '' },

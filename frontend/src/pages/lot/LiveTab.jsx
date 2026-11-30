@@ -29,6 +29,7 @@ import {
 } from '../../lib/presence.js';
 import { PhotoFrame } from './Photo.jsx';
 import { PlateTimeline } from './PlateTimeline.jsx';
+import { usePhotoViewer } from '../../ui/PhotoViewer.jsx';
 
 // ── Live: who is on the property right now (build plan F3) ───
 //
@@ -48,7 +49,7 @@ import { PlateTimeline } from './PlateTimeline.jsx';
 
 const REFRESH_MS = 30000;
 
-function DetailGroup({ group }) {
+export function DetailGroup({ group }) {
   return (
     <section className="ls-panel-group" aria-label={group.label}>
       <h4 className="ls-panel-label">{group.label}</h4>
@@ -68,10 +69,17 @@ function PersonPanel({ row, list, propertyId, permitsRow, now, onZoom, onOpenPas
   const groups = useMemo(() => detailSections(row, { permitsRow, list, now }), [row, permitsRow, list, now]);
   const unit = String(row.pass?.unit ?? permitsRow?.unit_number ?? permitsRow?.host_unit ?? '').trim();
   const cards = permitsRow ? liveDocumentCards(permitsRow) : [];
+  // Every photo here opens the full-screen viewer (office redesign, 2026-11-30).
+  const [openViewer, viewer] = usePhotoViewer();
+  const entry = row.entry_photo_url
+    ? { key: row.entry_photo_url, url: row.entry_photo_url, plate: row.plate, camera: row.camera_name || 'Entry photo', at: row.entered_at ?? null }
+    : null;
   return (
     <div className="ls-panel">
-      {row.entry_photo_url && (
-        <PhotoFrame url={row.entry_photo_url} plate={row.plate} alt={`Entry photo of ${rowTitle(row)}`} wide />
+      {viewer}
+      {entry && (
+        <PhotoFrame url={entry.url} plate={row.plate} alt={`Entry photo of ${rowTitle(row)}`} wide
+          onOpen={() => openViewer([entry], 0)} openLabel={`Open the entry photo of ${rowTitle(row)} full screen`} />
       )}
       <div className="ls-panel-grid">
         {groups.filter(g => g.key !== 'documents').map(g => <DetailGroup key={g.key} group={g} />)}
@@ -87,7 +95,7 @@ function PersonPanel({ row, list, propertyId, permitsRow, now, onZoom, onOpenPas
         </section>
       )}
       {unit && <UnitHistory key={`${propertyId}:${unit}`} propertyId={propertyId} unit={unit} excludeId={row.pass?.id ?? null} />}
-      {row.plate && <PlateTimeline key={`${propertyId}:${row.plate}`} propertyId={propertyId} plate={row.plate} title="Visits" blue />}
+      {row.plate && <PlateTimeline key={`${propertyId}:${row.plate}`} propertyId={propertyId} plate={row.plate} title="Visits" blue onOpenPhoto={openViewer} />}
       <div className="ls-panel-actions">
         {row.pass && onOpenPass && (
           <button type="button" className="ls-btn ls-btn--quiet" onClick={() => onOpenPass(row.plate)}>Open pass</button>

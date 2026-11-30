@@ -846,6 +846,11 @@ export async function gotoPasses(page: Page, origin: string, who: Who, world?: P
     }
   }).catch(() => undefined);
   await page.goto(passesUrl(origin, who, world));
+  // The office (not classic) has had Vehicles in place of Passes since 2026-11-30: cards, not rows.
+  if (who === 'office' && world?.propertyId !== CLASSIC_PROPERTY_ID) {
+    await page.getByTestId('office-vehicles').getByTestId('car-card').first().waitFor({ timeout: 30_000 });
+    return;
+  }
   await page.getByTestId(listTestId(who, world)).locator('.ls-person').first().waitFor({ timeout: 30_000 });
 }
 

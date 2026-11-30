@@ -10,6 +10,7 @@ import {
 } from '../agent/logic.js';
 import { fmtETStamp } from '../lib/holdTime.js';
 import { PauseIcon } from './office/PauseBanners.jsx';
+import BootRequestsSection from './enforcement/BootRequestsSection.jsx';
 
 // ── Enforcement ──────────────────────────────────────────────
 // The Smart Boot fleet. LotLogic's two admins see every boot, the agents and
@@ -18,6 +19,8 @@ import { PauseIcon } from './office/PauseBanners.jsx';
 // the agent screen's four steps (agent/logic.js holds its rules). Everything
 // goes through the boot-portal edge function; the boots pick commands up on
 // their next LTE check-in, and the page looks again every 5 s until they do.
+// Boot requests (asking a property office about one car) are the backend's
+// `/boot-approvals*` routes instead: enforcement/BootRequestsSection.jsx.
 
 const REFRESH_MS = 15000;
 const stamp = (iso) => (iso ? fmtETStamp(iso) : '—');
@@ -862,6 +865,7 @@ export default function EnforcementPage({ agent = false }) {
         </>
       )}
 
+      {properties !== null && <BootRequestsSection properties={properties} />}
       {agent && <PropertiesCard properties={properties} role={me?.role} error={propsErr} />}
       {!agent && <AgentsPanel />}
       {!agent && <PaymentsLog />}

@@ -8,9 +8,12 @@
  * PostgREST and realtime). Nothing reaches production; a request the fake
  * does not know fails the test.
  *
- * Three accounts see these components: the platform admin and the leasing
- * office on Passes, the tow company on Live (the same rows and panel, with no
- * names). The office at a classic property (Stevenson's) gets them on Live too.
+ * Two accounts see these components: the platform admin on Passes, the tow
+ * company on Live (the same rows and panel, with no names). The office at a
+ * classic property (Stevenson's) gets them on Live too. Since the office
+ * redesign (2026-11-30) every other office sees Vehicles instead
+ * (pages/office/OfficeVehicles.jsx, covered by office-today.spec.ts); the last
+ * test here keeps the Passes actions honest on that screen.
  *
  * Every test saves full-page screenshots in the light and the dark theme:
  *   <label>-passes-<who>-<width>-<theme>.png        the list
@@ -44,8 +47,6 @@ const NO_FIXED_NAV = '.bottom-nav { visibility: hidden !important; }';
 const VIEWS: Array<{ who: Who; width: number; height: number }> = [
   { who: 'admin', width: 1512, height: 900 },
   { who: 'admin', width: 1280, height: 900 },
-  { who: 'office', width: 1280, height: 900 },
-  { who: 'office', width: 390, height: 844 },
   { who: 'partner', width: 1280, height: 900 },
   { who: 'partner', width: 390, height: 844 },
 ];
@@ -215,7 +216,7 @@ test.describe('Passes page and car details panel, as they are drawn @desktop-onl
 
   test('a visitor with a pass and a resident open with their contact, pass and documents', async ({ page }) => {
     const world = passesWorld();
-    const seen = await open(page, 'office', { width: 1280, height: 900 }, 'light', world);
+    const seen = await open(page, 'admin', { width: 1280, height: 900 }, 'light', world);
 
     const visitor = await openPerson(page, 'FNB6631');
     await showDocuments(visitor);
@@ -223,59 +224,59 @@ test.describe('Passes page and car details panel, as they are drawn @desktop-onl
     await expect(visitor).toContainText('Mei-Ling Zhao');
     await expect(visitor).toContainText('331');
     await expect(visitor.getByRole('button', { name: 'Open pass' })).toBeVisible();
-    await visitor.screenshot({ path: shot('panel-office-1280-light-visitor-with-pass-row'), style: NO_FIXED_NAV });
+    await visitor.screenshot({ path: shot('panel-admin-1280-light-visitor-with-pass-row'), style: NO_FIXED_NAV });
 
     const resident = await openPerson(page, 'TBR4471');
     await showDocuments(resident);
     await settle(page);
     await expect(personRow(page, 'FNB6631').locator('.ls-person-btn')).toHaveAttribute('aria-expanded', 'false');   // one row open at a time
     await expect(resident).toContainText('white Honda Civic');
-    await resident.screenshot({ path: shot('panel-office-1280-light-resident-row'), style: NO_FIXED_NAV });
+    await resident.screenshot({ path: shot('panel-admin-1280-light-resident-row'), style: NO_FIXED_NAV });
     expectQuiet(world, seen);
   });
 
-  test('what the page does besides open a row: Refresh, the document viewer, Open pass, Request tow', async ({ page }) => {
+  test('the office\'s Vehicles keeps every Passes action: Refresh, the document viewer, Open pass, Request a tow', async ({ page }) => {
     const world = passesWorld();
-    const seen = await open(page, 'office', { width: 1280, height: 900 }, 'light', world);
+    const seen = watchPage(page);
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await mockBackend(page, world);
+    await signIn(page, 'office', { theme: 'light' });
+    await gotoPasses(page, server.origin, 'office', world);
+    const vehicles = page.getByTestId('office-vehicles');
+    await expect(vehicles.getByTestId('car-card').first()).toBeVisible({ timeout: 30_000 });
     const presenceCalls = () => world.calls.filter((c) => c.path === '/apartment/passes/presence').length;
 
     // Refresh asks again for who is here (the page also asks by itself every 30 s).
     const before = presenceCalls();
-    await page.getByTestId('passes-tab').getByRole('button', { name: 'Refresh' }).click();
+    await vehicles.getByRole('button', { name: 'Refresh' }).click();
     await expect.poll(presenceCalls).toBeGreaterThan(before);
     await expect(page.getByTestId('passes-asof')).toHaveText('As of 6:25 PM ET');
+    await expect(vehicles.getByTestId('car-card')).toHaveCount(55);
+    await expect(page.getByTestId('passes-metrics').locator('.ls-tile')).not.toHaveCount(0);   // the week's numbers
+    await expect(page.locator('#main-content')).not.toContainText('$');
 
-    // The row is one button: the "+" at its right is that button's mark, "−" once open; a second tap closes it.
-    const resident = personRow(page, 'TBR4471');
-    await expect(resident.locator('.ls-person-caret')).toHaveText('+');
-    await openPerson(page, 'TBR4471');
-    await expect(resident.locator('.ls-person-caret')).toHaveText('−');
-
-    // A document in the panel opens in the photo viewer; Escape closes it.
-    // The cards load when they scroll into view (the entry photo above them is large now).
-    await resident.locator('.ls-panel-evidence').scrollIntoViewIfNeeded();
-    await resident.getByRole('button', { name: /Zoom/ }).first().click();
+    // A card opens the details beside the list; a document there opens in the viewer; Escape closes it.
+    await vehicles.getByRole('button', { name: /^TBR4471/ }).click();
+    const panel = page.getByTestId('vehicle-panel');
+    await expect(panel).toContainText('Angela Brooks');
+    await panel.locator('.ls-panel-evidence').scrollIntoViewIfNeeded();
+    await panel.getByRole('button', { name: /Zoom/ }).first().click();
     const viewer = page.getByRole('dialog');
     await expect(viewer).toContainText('Plate photo · TBR4471');
-    await expect(viewer.getByRole('button', { name: 'Close' })).toBeVisible();
-    await settle(page);
-    await page.screenshot({ path: shot('viewer-office-1280-light') });
     await page.keyboard.press('Escape');
     await expect(viewer).toHaveCount(0);
 
     // Open pass: the Registrations queue, searched for the plate.
-    await resident.getByRole('button', { name: 'Open pass' }).click();
-    await expect(page.getByTestId('passes-tab')).toHaveCount(0);
-    await expect(page.locator('#main-content')).toContainText('Registrations');
+    await panel.getByRole('button', { name: 'Open pass' }).click();
+    await expect(vehicles).toHaveCount(0);
     await expect(page.locator('#main-content input[value="TBR4471"]')).toBeVisible();
 
-    // Request tow: the Requests composer on Tow with the plate filled in. Nothing is sent from the row.
+    // Request a tow: the Requests composer on Tow with the plate filled in. Nothing is sent from the panel.
     await gotoPasses(page, server.origin, 'office', world);
-    const row = await openPerson(page, world.featuredPlate);
-    await row.getByRole('button', { name: 'Request tow' }).click();
-    await expect(page.getByTestId('passes-tab')).toHaveCount(0);
-    await expect(page.locator('#main-content input[value="LHE9052"]')).toBeVisible();
-    await expect(page.locator('#main-content').getByRole('button', { name: 'Request tow' })).toBeVisible();
+    await page.getByTestId('office-vehicles').getByRole('button', { name: new RegExp(`^${world.featuredPlate}`) }).click();
+    await page.getByTestId('vehicle-panel').getByRole('button', { name: 'Request a tow' }).click();
+    await expect(page.getByTestId('office-vehicles')).toHaveCount(0);
+    await expect(page.locator(`#main-content input[value="${world.featuredPlate}"]`)).toBeVisible();
     await settle(page);
     expect(world.calls.filter((c) => c.method !== 'GET' && c.method !== 'HEAD' && c.method !== 'WS'), 'nothing was written').toEqual([]);
     expectQuiet(world, seen);
@@ -283,7 +284,7 @@ test.describe('Passes page and car details panel, as they are drawn @desktop-onl
 
   test('writes the sample data the screenshots were drawn from', async ({ page }) => {
     const world = passesWorld();
-    const seen = await open(page, 'office', { width: 1280, height: 900 }, 'light', world);
+    const seen = await open(page, 'admin', { width: 1280, height: 900 }, 'light', world);
     await openPerson(page, world.featuredPlate);
     await settle(page);
     const data = world.sampleData(await readShown(page));
