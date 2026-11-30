@@ -89,7 +89,7 @@ export function groupTitle(kind, { audience = 'office' } = {}) {
   return forLotLogic(audience) && kind === 'wait' ? LOTLOGIC_WORDS.wait : GROUP_TITLES[kind];
 }
 
-/** "2:58 PM" today, "Yesterday", else "Mon Nov 23": when the camera saw the car come in. */
+/** "2:58 PM" today, "Yesterday", else "Mon Nov 23": the day the camera saw the car come in. */
 export function seenLabel(iso, now = Date.now()) {
   const t = typeof iso === 'number' ? iso : Date.parse(iso ?? '');
   if (!Number.isFinite(t)) return '';
@@ -100,10 +100,29 @@ export function seenLabel(iso, now = Date.now()) {
   return new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', weekday: 'short', month: 'short', day: 'numeric' }).format(new Date(t)).replace(',', '');
 }
 
-/** "Here 47 m" from the minutes on the property. */
-export function hereShort(row) {
-  const span = spanPhrase(row?.minutes_here);
-  return span ? `Here ${span}` : '';
+/** "2:58 PM" today, "Yesterday 2:58 PM", else "Wed Nov 25, 2:58 PM". */
+function stamp(iso, now) {
+  const t = typeof iso === 'number' ? iso : Date.parse(iso ?? '');
+  if (!Number.isFinite(t)) return '';
+  const dayPart = seenLabel(t, now);
+  const clock = fmtETClock(t);
+  if (dayPart === clock) return clock;
+  return dayPart === 'Yesterday' ? `Yesterday ${clock}` : `${dayPart}, ${clock}`;
+}
+
+/**
+ * The card's time line (Gabe, 2026-11-30: "just put when they came in and if
+ * there is a record of them leaving put that after it but if there isnt dont
+ * put anything there"): "Came in 2:58 PM", then " · Left 4:10 PM" only when
+ * the row carries an `exited_at`. Never how long a car has been here: a missed
+ * exit read would show as a car "here 3 days". Empty when the entry time is
+ * unknown.
+ */
+export function timeLabel(row, now = Date.now()) {
+  const inAt = stamp(row?.entered_at, now);
+  if (!inAt) return '';
+  const outAt = stamp(row?.exited_at, now);
+  return outAt ? `Came in ${inAt} · Left ${outAt}` : `Came in ${inAt}`;
 }
 
 const unitPart = (row) => {
@@ -137,7 +156,7 @@ export function carLine(row, now = Date.now(), { bootRequest = null, audience = 
     else if (!pass && registerMinutesLeft(row) > 0) why = `${registerMinutesLeft(row)} m to register`;
     else if (pass) why = 'parking pass ended';
     else why = 'no parking pass on file';
-    return join(hereShort(row), why);
+    return join(why);
   }
   if (kind === 'soon') return join(`Pass ends ${passEnd(pass, now)}`, unitPart(row));
   if (kind === 'wait') return join(unitPart(row), lotlogic ? LOTLOGIC_WORDS.registration : 'registration waiting for you');

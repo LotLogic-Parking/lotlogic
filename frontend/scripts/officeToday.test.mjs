@@ -34,29 +34,24 @@ test('a property with no camera counts registered vehicles, never cars on the pr
   assert.deepEqual(tile(tiles, 'onsite'), { id: 'onsite', label: 'Registered vehicles', value: '27', sub: 'with an approved parking pass', tone: 'plain' });
 });
 
-test('the camera flag from the property decides the label while presence is still loading', () => {
+test('the camera flag from the property decides the first tile while presence is still loading', () => {
   const t = tile(todayTiles({ presence: null, counts, summary, now: NOW, cameras: false }), 'onsite');
   assert.equal(t.label, 'Registered vehicles');
   assert.equal(t.value, '27');
-  const cam = tile(todayTiles({ presence: null, counts, summary, now: NOW, cameras: true }), 'onsite');
-  assert.equal(cam.label, 'Cars here now');
-  assert.equal(cam.value, DASH);
+  // A camera property has no first tile at all (2026-11-30).
+  assert.equal(tile(todayTiles({ presence: null, counts, summary, now: NOW, cameras: true }), 'onsite'), undefined);
 });
 
-test('a camera property counts the cars here now, with and without a parking pass', () => {
-  const t = tile(todayTiles({ presence: presence(36, 5), counts, summary, now: NOW }), 'onsite');
-  assert.equal(t.label, 'Cars here now');
-  assert.equal(t.value, '41');
-  assert.equal(t.sub, '41 with a parking pass · 0 without');
-  const mixed = { has_cameras: true, on_property: [resident(1), visitor(1), { plate: 'NOP1', minutes_here: 40, pass: null }] };
-  assert.equal(tile(todayTiles({ presence: mixed, counts, summary, now: NOW }), 'onsite').sub, '2 with a parking pass · 1 without');
-  // The copy never names the two kinds of pass.
-  assert.doesNotMatch(t.sub, /resident|visitor/i);
+test('a camera property never shows a "Cars here now" head count (2026-11-30)', () => {
+  const tiles = todayTiles({ presence: presence(36, 5), counts, summary, now: NOW });
+  assert.deepEqual(tiles.map(t => t.id), ['waiting', 'enforced']);
+  assert.ok(tiles.every(t => !/cars here|on the property/i.test(`${t.label} ${t.sub}`)));
 });
 
 test('a value that failed to load is a dash, never 0', () => {
   const tiles = todayTiles({ presence: null, counts: null, summary: null, now: NOW });
-  assert.deepEqual(tiles.map(t => t.value), [DASH, DASH, DASH]);
+  assert.deepEqual(tiles.map(t => t.value), [DASH, DASH]);
+  assert.deepEqual(todayTiles({ presence: null, counts: null, summary: null, cameras: false, now: NOW }).map(t => t.value), [DASH, DASH, DASH]);
   assert.equal(tile(tiles, 'waiting').tone, 'plain');
   assert.equal(tile(tiles, 'enforced').sub, '');
   // Rows given instead of counts work the same way.
@@ -159,7 +154,7 @@ test('waiting: boot requests join the registrations, boot requests first', () =>
 
 test('no cameras tile: dashboards never show cameras (decision 2026-11-30)', () => {
   const tiles = todayTiles({ presence: presence(1, 0), counts, summary, now: NOW });
-  assert.deepEqual(tiles.map(t => t.id), ['onsite', 'waiting', 'enforced']);
+  assert.deepEqual(tiles.map(t => t.id), ['waiting', 'enforced']);
   assert.ok(tiles.every(t => !/camera/i.test(`${t.label} ${t.sub}`)));
 });
 
@@ -170,5 +165,5 @@ test('LotLogic\'s Today: the waiting tile is "Waiting for an answer"; the office
   assert.equal(lot.value, '2');
   assert.equal(todayTiles(base).find(t => t.id === 'waiting').label, 'Waiting for you');
   assert.equal(todayTiles({ ...base, audience: 'office' }).find(t => t.id === 'waiting').label, 'Waiting for you');
-  assert.deepEqual(todayTiles({ ...base, audience: 'lotlogic' }).map(t => t.id), ['onsite', 'waiting', 'enforced']);
+  assert.deepEqual(todayTiles({ ...base, audience: 'lotlogic' }).map(t => t.id), ['waiting', 'enforced']);
 });

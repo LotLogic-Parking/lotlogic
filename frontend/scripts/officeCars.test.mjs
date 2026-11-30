@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   CAR_STATUS, ENDS_SOON_MINUTES, FILTER_LABELS, GROUP_TITLES, carCounts, carKind, carLine, carPhoto, carPhotos, carStatus, filterCars, filterChips,
-  groupCars, groupTitle, matchesCar, orderedCars, passMinutesLeft, passSplitLine, seenLabel,
+  groupCars, groupTitle, matchesCar, orderedCars, passMinutesLeft, passSplitLine, seenLabel, timeLabel,
 } from '../src/lib/officeCars.js';
 
 const NOW = Date.parse('2026-11-29T20:45:00Z'); // Sun 3:45 PM in Charlotte
@@ -57,11 +57,11 @@ test('passMinutesLeft ticks from `until` and falls back to the server count', ()
 
 test('carLine: the one line under the plate', () => {
   const line = (plate, extra) => carLine(rows.find(r => r.plate === plate), NOW, extra);
-  assert.equal(line('PNX4821'), 'Here 47 m · no parking pass on file');
-  assert.equal(line('PNX4821', { bootRequest: { id: 1 } }), 'Here 47 m · boot request waiting for you');
-  assert.equal(line('TRK5530'), 'Here 5 m · 10 m to register');
-  assert.equal(line('DSP0002'), 'Here 2 h 40 m · our boot team was sent');
-  assert.equal(line('OLD0001'), 'Here 5 h 0 m · parking pass ended');
+  assert.equal(line('PNX4821'), 'No parking pass on file');
+  assert.equal(line('PNX4821', { bootRequest: { id: 1 } }), 'Boot request waiting for you');
+  assert.equal(line('TRK5530'), '10 m to register');
+  assert.equal(line('DSP0002'), 'Our boot team was sent');
+  assert.equal(line('OLD0001'), 'Parking pass ended');
   assert.equal(line('GMB1192'), 'Pass ends 4:30 PM · Unit 305');
   assert.equal(line('KJR2210'), 'Unit 214 · registration waiting for you');
   assert.equal(line('CX58546'), 'Unit 112 · parking pass');
@@ -123,7 +123,7 @@ test('audience "lotlogic" (LotLogic\'s own Today / Vehicles): the waiting words 
   assert.equal(carStatus(wait, NOW, L).key, 'wait');
   assert.equal(carStatus(none, NOW, L).text, 'No parking pass');
   assert.equal(carLine(wait, NOW, L), 'Unit 214 · waiting for approval');
-  assert.equal(carLine(none, NOW, { ...L, bootRequest: { id: 'b1' } }), 'Here 47 m · boot request waiting on the office');
+  assert.equal(carLine(none, NOW, { ...L, bootRequest: { id: 'b1' } }), 'Boot request waiting on the office');
   assert.equal(carLine(none, NOW, L), carLine(none, NOW));
   assert.equal(filterChips({ all: 1, none: 0, soon: 0, wait: 1, pass: 0 }, L).find(c => c.key === 'wait').label, 'Waiting for approval');
   assert.equal(groupTitle('wait', L), 'Waiting for approval');
@@ -142,9 +142,20 @@ test('the office\'s words do not change (audience left out, or "office")', () =>
     assert.equal(carStatus(wait, NOW, o).text, 'Waiting for you');
     assert.equal(carStatus(wait, NOW, o), CAR_STATUS.wait);
     assert.equal(carLine(wait, NOW, o), 'Unit 214 · registration waiting for you');
-    assert.equal(carLine(none, NOW, { ...(o || {}), bootRequest: { id: 'b1' } }), 'Here 47 m · boot request waiting for you');
+    assert.equal(carLine(none, NOW, { ...(o || {}), bootRequest: { id: 'b1' } }), 'Boot request waiting for you');
     assert.equal(filterChips({ all: 1, none: 0, soon: 0, wait: 1, pass: 0 }, o).find(c => c.key === 'wait').label, FILTER_LABELS.wait);
     assert.equal(groupTitle('wait', o), 'Waiting for you');
     assert.equal(carPhoto(wait, NOW, o).status.text, 'Waiting for you');
   }
+});
+
+test('timeLabel: when the car came in, and when it left only if that is on record', () => {
+  assert.equal(timeLabel({ entered_at: new Date(ago(47)).toISOString() }, NOW), 'Came in 2:58 PM');
+  assert.equal(timeLabel({ entered_at: new Date(ago(24 * 60)).toISOString() }, NOW), 'Came in Yesterday 3:45 PM');
+  assert.equal(timeLabel({ entered_at: new Date(ago(4 * 24 * 60)).toISOString() }, NOW), 'Came in Wed Nov 25, 3:45 PM');
+  assert.equal(timeLabel({ entered_at: new Date(ago(120)).toISOString(), exited_at: new Date(ago(30)).toISOString() }, NOW), 'Came in 1:45 PM · Left 3:15 PM');
+  assert.equal(timeLabel({ entered_at: new Date(ago(120)).toISOString(), exited_at: null }, NOW), 'Came in 1:45 PM');
+  assert.equal(timeLabel({ entered_at: null, exited_at: new Date(ago(30)).toISOString() }, NOW), '');
+  // Never how long the car has been here.
+  assert.doesNotMatch(timeLabel({ entered_at: new Date(ago(3 * 24 * 60)).toISOString(), minutes_here: 4320 }, NOW), /Here|\bd\b|days?/);
 });

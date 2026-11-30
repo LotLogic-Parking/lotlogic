@@ -14,11 +14,11 @@
 //
 // Copy (2026-11-30, office redesign): "parking pass" only, never the old
 // two-kind words (CLAUDE.md naming rule). The tiles follow the approved
-// mockup: Cars here now, Waiting for you (boot requests and registrations),
-// Booted or towed this week. No cameras tile (dashboards don't show cameras).
+// mockup: Waiting for you (boot requests and registrations), Booted or towed
+// this week, and "Registered vehicles" first at a property with no camera.
+// No "Cars here now" tile (2026-11-30). No cameras tile (dashboards don't show cameras).
 
 import { fmtETStamp } from './holdTime.js';
-import { passSplitLine } from './officeCars.js';
 import { isLongTerm, normalizePlate, segmentCounts, segmentOf, unitText, vehicleLine } from './permitsQueue.js';
 
 /** What a tile shows when its number did not load. */
@@ -49,8 +49,9 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const num = (v) => (Number.isFinite(v) ? v : null);
 
 /**
- * The tiles, in order: on the property (or registered), waiting for the
- * office, booted or towed this week. Never a cameras tile: dashboards don't
+ * The tiles, in order: registered vehicles (only at a property with no
+ * camera), waiting for the office, booted or towed this week. Never a "Cars
+ * here now" head count (2026-11-30). Never a cameras tile: dashboards don't
  * show cameras (decision 2026-11-30).
  *
  * @param {object} p
@@ -71,16 +72,17 @@ const num = (v) => (Number.isFinite(v) ? v : null);
 export function todayTiles({ presence, counts = null, permitsRows = null, summary, cameras, goLiveDate = null, boots = null, now = Date.now(), audience = 'office' }) {
   const queue = counts || (Array.isArray(permitsRows) ? segmentCounts(permitsRows, '', now) : null);
 
+  // At a property with a camera there is no first tile (Gabe, 2026-11-30:
+  // "take out the cars here now at the top because it will make it obvious
+  // when there are errors"): a live head count shows every missed or doubled
+  // read. The cars themselves are still listed below the tiles and on
+  // Vehicles. A property with no camera keeps "Registered vehicles", a count
+  // of approved parking passes, which no camera read can throw off.
   const hasCameras = typeof presence?.has_cameras === 'boolean' ? presence.has_cameras : cameras !== false;
-  let onsite;
+  let onsite = null;
   if (!hasCameras) {
     const n = num(queue?.approved);
     onsite = { id: 'onsite', label: 'Registered vehicles', value: n === null ? DASH : String(n), sub: n === null ? '' : 'with an approved parking pass', tone: 'plain' };
-  } else if (!presence) {
-    onsite = { id: 'onsite', label: 'Cars here now', value: DASH, sub: '', tone: 'plain' };
-  } else {
-    const rows = Array.isArray(presence.on_property) ? presence.on_property.filter(r => r && typeof r === 'object') : [];
-    onsite = { id: 'onsite', label: 'Cars here now', value: String(rows.length), sub: passSplitLine(rows, now), tone: 'plain' };
   }
 
   const regs = num(queue?.pending) ?? num(summary?.pending_registration_count);
@@ -105,7 +107,7 @@ export function todayTiles({ presence, counts = null, permitsRows = null, summar
     tone: 'plain',
   };
 
-  return [onsite, waiting, enforced];
+  return onsite ? [onsite, waiting, enforced] : [waiting, enforced];
 }
 
 // ── Check a plate ─────────────────────────────────────────────

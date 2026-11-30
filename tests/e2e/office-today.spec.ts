@@ -110,13 +110,13 @@ test.describe('Office › Today @desktop-only', () => {
         expectClean(world);
       });
 
-      test('office with a camera: Today counts the cars on the property now', async ({ page }) => {
+      test('office with a camera: Today has no head count, and the cards say when each car came in', async ({ page }) => {
         const world = await enter(page, server.origin, 'officeCameras');
         await expect(today(page)).toBeVisible({ timeout: 30_000 });
         await expect(page.getByText('Towing by N Style Towing')).toBeVisible();                // "LLC" dropped, PR #303's name
-        await expect(tile(page, 'onsite')).toContainText('Cars here now');
-        await expect(tile(page, 'onsite').locator('.ot-tile-n')).toHaveText('9');
-        await expect(tile(page, 'onsite')).toContainText(/\d+ with a parking pass · \d+ without/);
+        // No "Cars here now" head count at the top (Gabe, 2026-11-30): a missed exit would show.
+        await expect(tile(page, 'onsite')).toHaveCount(0);
+        await expect(page.locator('.ot-tiles')).not.toContainText(/Cars here/i);
         await expect(tile(page, 'waiting').locator('.ot-tile-n')).toHaveText('2');
         await expect(tile(page, 'waiting')).toContainText('1 boot request · 1 registration');
         await expect(tile(page, 'enforced').locator('.ot-tile-n')).toHaveText('2');            // one tow, one boot since Monday
@@ -131,6 +131,9 @@ test.describe('Office › Today @desktop-only', () => {
         await expect(needs(page).getByTestId('boot-request')).toContainText('if you do nothing · the car will not be booted');
         await expect(page.getByTestId('today-cars').getByTestId('car-card')).toHaveCount(9);
         await expect(page.getByTestId('today-cars').getByTestId('car-card').first()).toHaveAttribute('data-kind', 'none');
+        // Each card says when the car came in, and never how long it has been here.
+        await expect(page.getByTestId('today-cars').getByTestId('car-card').first()).toContainText(/Came in /);
+        await expect(page.getByTestId('today-cars')).not.toContainText(/\bHere \d/);
         await expect(page.locator('body')).not.toContainText(/\b(residents?|visitors?)\b/i);
         await expect(tile(page, 'enforced')).not.toContainText('Enforcement starts');         // went live Nov 3
         await expect(regs(page).locator('.ot-reg-name')).toHaveText(['Hannah Lee']);
@@ -374,8 +377,7 @@ test.describe('Office › Today @desktop-only', () => {
       );
       await enter(page, server.origin, world);
       await expect(today(page)).toBeVisible({ timeout: 30_000 });
-      await expect(tile(page, 'onsite')).toContainText('Cars here now');
-      await expect(tile(page, 'onsite').locator('.ot-tile-n')).toContainText('—');
+      await expect(tile(page, 'onsite')).toHaveCount(0);
       await expect(tile(page, 'enforced').locator('.ot-tile-n')).toContainText('—');
       await expect(tile(page, 'waiting').locator('.ot-tile-n')).toHaveText('2');             // the queue and the boot requests loaded
       // Never "nobody is here" for a load that failed.
@@ -554,7 +556,7 @@ test.describe('Office › redesign @desktop-only', () => {
       expect(none).toBeGreaterThan(0);
       for (let i = 0; i < none; i++) await expect(cars.getByTestId('car-card').nth(i)).toHaveAttribute('data-kind', 'none');
       // The car with a boot request says so.
-      await expect(cars.getByTestId('car-card').filter({ hasText: 'KMD4821' })).toContainText('boot request waiting for you');
+      await expect(cars.getByTestId('car-card').filter({ hasText: 'KMD4821' })).toContainText(/boot request waiting for you/i);
       await filter.getByRole('button', { name: /^All/ }).click();
       await cars.getByRole('searchbox', { name: 'Find a plate or unit' }).fill('mma-10');
       await expect(cars.getByTestId('car-card')).toHaveCount(1);
