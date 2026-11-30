@@ -62,7 +62,7 @@ const visible = () => typeof document === 'undefined' || document.visibilityStat
 // whole tile.
 function Tiles({ tiles, onOpen = {} }) {
   return (
-    <dl className={`ot-tiles${tiles.length > 3 ? ' ot-tiles--4' : ''}`} aria-label="Right now">
+    <dl className={`ot-tiles${tiles.length > 3 ? ' ot-tiles--4' : tiles.length === 2 ? ' ot-tiles--2' : ''}`} aria-label="Right now">
       {tiles.map(t => (
         <div key={t.id} className={`ot-tile${t.tone === 'attention' ? ' is-waiting' : ''}${t.tone === 'warn' ? ' is-warn' : ''}${onOpen[t.id] ? ' is-link' : ''}`} data-testid={`tile-${t.id}`}>
           <dt className="ot-tile-l">

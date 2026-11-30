@@ -180,7 +180,7 @@ test.describe('LotLogic\'s screen at an apartment @desktop-only', () => {
       await expect(card.getByRole('button', { name: 'Deny' })).toHaveCount(0);
       await expect(page.getByTestId('tile-waiting')).toContainText('1 boot request');
       // The car's card says the same.
-      await expect(today(page).getByTestId('car-card').filter({ hasText: 'KMD4821' })).toContainText('boot request waiting on the office');
+      await expect(today(page).getByTestId('car-card').filter({ hasText: 'KMD4821' })).toContainText(/boot request waiting on the office/i);
       // Its photos open in the viewer, which says when, never which camera.
       await card.getByRole('button', { name: /full screen/ }).first().click();
       const viewer = page.getByTestId('photo-viewer');

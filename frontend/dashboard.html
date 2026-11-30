@@ -4137,6 +4137,7 @@
 
     /* ── Tiles: four across on a laptop when the cameras tile shows ── */
     @media (min-width: 1024px) { .ot-tiles--4 { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+    @media (min-width: 1024px) { .ot-tiles--2 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
     .ot-tile-of { font-size: 22px; font-weight: 700; color: var(--text-secondary); }
     .ot-tile.is-warn .ot-tile-s { color: var(--oc-boot-ink); font-weight: 600; }
     .theme-light .ot-tile.is-warn .ot-tile-s { color: #B45309; }
@@ -4246,7 +4247,7 @@
     .oc-body--btn:focus-visible { outline: 3px solid var(--accent); outline-offset: -3px; }
     .oc-top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; min-width: 0; }
     .oc-plate { font-family: 'DM Mono', ui-monospace, 'Courier New', monospace; font-size: 19px; font-weight: 600; letter-spacing: .04em; color: var(--text-primary); overflow-wrap: anywhere; }
-    .oc-seen { flex: 0 0 auto; font-size: 13px; color: var(--text-secondary); white-space: nowrap; }
+    .oc-time { font-size: 13px; line-height: 1.4; color: var(--text-secondary); overflow-wrap: anywhere; }
     .oc-line { font-size: 14px; line-height: 1.4; color: var(--text-secondary); overflow-wrap: anywhere; }
     .oc-empty { background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px; }
     .oc-card--skel { padding-bottom: 14px; gap: 12px; }

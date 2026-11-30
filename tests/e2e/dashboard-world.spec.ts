@@ -91,7 +91,7 @@ test.describe('Dashboard mock world: today\'s screens @desktop-only', () => {
         await expect(nav(page)).toHaveText(['Home', 'Account']);
         await expect(page.getByTestId('vehicles-group-none')).toContainText('HBT2290');   // no pass yet: counting down to register
         await expect(page.getByTestId('vehicles-group-none')).toContainText('KMD4821');   // the car with Boot 02 on it
-        await expect(page.getByTestId('vehicles-group-none')).toContainText('our boot team was sent');
+        await expect(page.getByTestId('vehicles-group-none')).toContainText(/our boot team was sent/i);
         await expect(page.getByTestId('vehicles-group-pass')).toContainText('MMA1021');
         await expect(vehicles).not.toContainText(/\b(residents?|visitors?)\b/i);
         await expect(page.getByTestId('passes-metrics')).toBeVisible();

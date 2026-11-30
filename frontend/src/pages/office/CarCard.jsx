@@ -1,6 +1,6 @@
 import React from 'react';
 import { PhotoFrame } from '../lot/Photo.jsx';
-import { carKind, carLine, carStatus, seenLabel } from '../../lib/officeCars.js';
+import { carKind, carLine, carStatus, timeLabel } from '../../lib/officeCars.js';
 
 // ── One car on the property, as a photo card (office redesign, 2026-11-30) ──
 //
@@ -20,14 +20,14 @@ export function CarCard({ row, now, bootRequest = null, onOpenPhoto, onSelect = 
   const kind = carKind(row, now);
   const status = statusText ? { ...carStatus(row, now, { audience }), text: statusText } : carStatus(row, now, { audience });
   const plate = String(row?.plate ?? '').trim() || '—';
-  const seen = seenLabel(row?.entered_at, now);
+  const time = timeLabel(row, now);
   const line = lineText ?? carLine(row, now, { bootRequest, audience });
   const body = (
     <>
       <span className="oc-top">
         <span className="oc-plate">{plate}</span>
-        {seen && <span className="oc-seen">{seen}</span>}
       </span>
+      {time && <span className="oc-time">{time}</span>}
       <span className="oc-line">{line}</span>
       <span className="pq-sr">{status.text}</span>
     </>
