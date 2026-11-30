@@ -72,10 +72,11 @@ function settingsBaseline(property) {
     policy_phone: property?.policy_phone || '',
     // The parking rules (apartments). Same defaults the Passes queue reads
     // the property with: short-term passes reviewed by the office, the lease
-    // required, the registration card not, and no cap per unit.
+    // required, the registration card and proof of insurance not, and no cap per unit.
     guest_auto_approve: property?.guest_auto_approve === true,
     require_lease: property?.require_lease !== false,
     require_vehicle_registration: property?.require_vehicle_registration === true,
+    require_insurance: property?.require_insurance === true,
     max_vehicles_per_unit: Number.isInteger(cap) && cap >= 1 && cap <= 10 ? cap : null,
   };
 }
@@ -1158,6 +1159,10 @@ export function ALPRPropertyDetailPage({
               <label style={{display:'flex',alignItems:'center',gap:8,fontSize:14,color:'var(--text-primary)'}}>
                 <input type="checkbox" checked={settingsDraft.require_vehicle_registration === true} onChange={e => setSettingsDraft({...settingsDraft, require_vehicle_registration: e.target.checked})} />
                 Require the vehicle registration card with long-term requests
+              </label>
+              <label style={{display:'flex',alignItems:'center',gap:8,fontSize:14,color:'var(--text-primary)'}}>
+                <input type="checkbox" checked={settingsDraft.require_insurance === true} onChange={e => setSettingsDraft({...settingsDraft, require_insurance: e.target.checked})} />
+                Require proof of insurance showing the address here with long-term requests
               </label>
               {/* Not spec copy. */}
               <div style={{fontSize:11,color:'var(--text-faint)'}}>Changes apply to new requests right away.</div>

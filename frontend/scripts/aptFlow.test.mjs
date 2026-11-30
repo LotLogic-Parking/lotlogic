@@ -20,6 +20,7 @@ import {
   formatSubmitted, copyText, displayPlate, vehicleRowStatus,
   VEHICLE_COLORS, VEHICLE_MAKES, normalizeVehicleText, vehicleDescription, vehicleLineParts,
   vehicleFields, vehicleFieldErrors, vehicleBackendError,
+  requiresInsurance, documentsTitle, documentsIntro, personDocFields, insuranceSentFlag, NEWER_FIELDS,
 } from '../src/shared/aptFlow.js';
 import { cardStatusText, isSatisfied } from '../src/shared/docCard.js';
 
@@ -47,7 +48,7 @@ function completeFlow() {
   f.vehicles[0].color = 'white';
   f.vehicles[0].docs = { plate: ref('plate'), registration: ref('registration', 'pdf'), vehicle: null };
   f.another = 'no';
-  f.docs = { id: ref('id'), lease: ref('lease', 'pdf') };
+  f.docs = { id: ref('id'), lease: ref('lease', 'pdf'), insurance: null };
   return f;
 }
 
@@ -515,7 +516,7 @@ test('restore cleans what it reads: lengths, enums and vehicle ids', () => {
   assert.equal(f.vehicles[0].ref, null);
   assert.deepEqual(f.vehicles[0].docs, { plate: null, registration: null, vehicle: null });
   assert.equal(f.vehicles[0].vehiclePhotoSent, null);
-  assert.deepEqual(f.docs, { id: null, lease: null });
+  assert.deepEqual(f.docs, { id: null, lease: null, insurance: null });
   assert.equal(f.receipt, null);
 });
 
@@ -534,13 +535,13 @@ test('the receipt keeps plates, references, the time and the email, and forgets 
     email: 'jane@example.com',
     vehicles: [{
       plate: 'ABC1234', make: 'Honda', model: 'Civic', color: 'white',
-      ref: '8F3E2A1D', registrationSent: false, vehiclePhotoSent: null, detailsSent: true,
+      ref: '8F3E2A1D', registrationSent: false, insuranceSent: true, vehiclePhotoSent: null, detailsSent: true,
     }],
   });
   assert.equal(f.name, '');
   assert.equal(f.phone, '');
   assert.equal(f.email, '');
-  assert.deepEqual(f.docs, { id: null, lease: null });
+  assert.deepEqual(f.docs, { id: null, lease: null, insurance: null });
   const back = restoreFlow(serializeFlow(f, { now: NOW, propertyId: PID }), { now: NOW + 60_000, propertyId: PID });
   assert.deepEqual(back.receipt, f.receipt, 'a reload shows the same receipt');
   assert.equal(resolveStep(back.step, back), 'received');
@@ -570,7 +571,7 @@ test('the saved receipt is cleaned: a malformed email is dropped, unknown fields
   assert.deepEqual(Object.keys(back.receipt).sort(), ['email', 'submittedAt', 'unit', 'vehicles']);
   assert.deepEqual(back.receipt.vehicles[0], {
     plate: 'ABC1234', make: 'Honda', model: 'Civic', color: 'white',
-    ref: '8F3E2A1D', registrationSent: true, vehiclePhotoSent: null, detailsSent: true,
+    ref: '8F3E2A1D', registrationSent: true, insuranceSent: true, vehiclePhotoSent: null, detailsSent: true,
   });
   raw.flow.receipt.email = 'x'.repeat(250) + '@example.com';
   assert.equal(restoreFlow(JSON.stringify(raw), { now: NOW, propertyId: PID }).receipt.email, '', 'longer than an address can be');
@@ -1285,6 +1286,144 @@ test('F8: the id-only strings', () => {
 test('F8: the receipt carries no document of either kind', () => {
   const f = completeFlow();
   const r = receiptFlow(f, { now: NOW, refs: { v1: '8F3E2A1D' }, registrationSent: {} });
-  assert.deepEqual(r.docs, { id: null, lease: null });
+  assert.deepEqual(r.docs, { id: null, lease: null, insurance: null });
   assert.ok(!JSON.stringify(r.receipt).toLowerCase().includes('lease'));
+});
+
+
+// ── Proof of insurance (properties.require_insurance, 2026-11-30) ───────────
+// Kingspark Flats and West Side Flats: the office wants proof of insurance
+// that shows the person's name and their address at the property. One
+// document for the person on S4 (like the ID and the lease), sent with every
+// vehicle's request; the office checks the match by eye.
+
+const INS = { ...CTX, requireInsurance: true };
+const INS_NOLEASE = { ...INS, requireLease: false };
+
+function insuredFlow() {
+  const f = completeFlow();
+  f.docs.insurance = ref('insurance', 'pdf');
+  return f;
+}
+
+test('insurance: requiresInsurance is on only for an explicit true (missing column, NULL, no property read false)', () => {
+  assert.equal(requiresInsurance(null), false);
+  assert.equal(requiresInsurance({}), false);
+  assert.equal(requiresInsurance({ require_insurance: null }), false);
+  assert.equal(requiresInsurance({ require_insurance: 'true' }), false);
+  assert.equal(requiresInsurance({ require_insurance: false }), false);
+  assert.equal(requiresInsurance({ require_insurance: true }), true);
+});
+
+test('insurance: S1 "You will need" names it only where the property asks for it', () => {
+  assert.ok(!startNeeds(CTX).includes(S.start.needInsurance));
+  assert.deepEqual(startNeeds(INS), [S.start.needPlate, S.start.needRegistration, S.start.needId, S.start.needLease, S.start.needInsurance]);
+  assert.deepEqual(startNeeds(INS_NOLEASE), [S.start.needPlate, S.start.needRegistration, S.start.needId, S.start.needInsurance]);
+});
+
+test('insurance: S4 slots, heading and intro follow the rules', () => {
+  assert.deepEqual(documentSlots(INS), ['id', 'lease', 'insurance']);
+  assert.deepEqual(documentSlots(INS_NOLEASE), ['id', 'insurance']);
+  assert.deepEqual(documentSlots(CTX), ['id', 'lease'], 'unchanged without the rule');
+  assert.equal(documentsTitle(CTX), 'Your ID and lease');
+  assert.equal(documentsTitle(NOLEASE), 'Your ID');
+  assert.equal(documentsTitle(INS), 'Your ID, lease and insurance');
+  assert.equal(documentsTitle(INS_NOLEASE), 'Your ID and insurance');
+  assert.equal(documentsIntro(NOLEASE), S.documents.introIdOnly);
+  assert.equal(documentsIntro(INS_NOLEASE), S.documents.intro, 'two documents: "these documents"');
+  assert.equal(documentsIntro(INS), S.documents.intro);
+});
+
+test('insurance: the card copy names the property, and tells the person what must be on it', () => {
+  assert.equal(S.documents.insuranceTitle, 'Proof of insurance');
+  assert.equal(S.documents.insuranceNote('Kingspark Flats'),
+    'Your insurance card or declarations page. It must show your name and your address at Kingspark Flats.');
+  assert.equal(S.documents.insuranceNote(''), 'Your insurance card or declarations page. It must show your name and your address at this property.');
+  assert.ok(S.documents.insuranceChecks.some((c) => /name/i.test(c)));
+  assert.ok(S.documents.insuranceChecks.some((c) => /address/i.test(c) && /unit/i.test(c)));
+  assert.match(S.vehicle.registrationNote, /not the insurance card/, 'the registration card still says it is not the insurance card');
+});
+
+test('insurance: S4 asks for it only where required; S5 blocks the send without it', () => {
+  const f = completeFlow();
+  assert.deepEqual(validateStep('documents', f, CTX), []);
+  assert.deepEqual(validateStep('documents', f, INS), [{ field: 'card-insurance', message: 'Add your proof of insurance' }]);
+  assert.deepEqual(validateStep('review', f, INS), [{ field: 'review-insurance', message: 'Add your proof of insurance' }]);
+  f.docs.insurance = ref('insurance');
+  assert.deepEqual(validateStep('documents', f, INS), []);
+  assert.deepEqual(validateStep('review', f, INS), []);
+  f.docs.insurance = null;
+  assert.deepEqual(validateStep('documents', f, { ...INS, docStates: { insurance: { status: 'uploading' } } }), [], 'still uploading: Continue waits instead');
+  assert.deepEqual(validateStep('documents', f, { ...INS, docStates: { insurance: { status: 'skipped' } } }), [],
+    'an older backend without the kind: the request goes without it');
+});
+
+test('insurance: docRefs carries the slot only where required', () => {
+  const f = insuredFlow();
+  assert.ok(!('insurance' in docRefs(f, CTX)));
+  assert.deepEqual(docRefs(f, INS).insurance, f.docs.insurance);
+  f.docs.insurance = undefined;
+  assert.equal(docRefs(f, INS).insurance, null);
+});
+
+test('insurance: the key round-trips, and is checked for this property and its own kind', () => {
+  const f = insuredFlow();
+  const back = restoreFlow(serializeFlow(f, { now: NOW, propertyId: PID }), { now: NOW + 1000, propertyId: PID });
+  assert.deepEqual(back.docs.insurance, f.docs.insurance);
+  const raw = JSON.parse(serializeFlow(f, { now: NOW, propertyId: PID }));
+  raw.flow.docs.insurance.key = key('insurance', 'pdf', OTHER_PID);
+  assert.equal(restoreFlow(JSON.stringify(raw), { now: NOW, propertyId: PID }).docs.insurance, null, "another property's key");
+  raw.flow.docs.insurance.key = key('lease', 'pdf');
+  assert.equal(restoreFlow(JSON.stringify(raw), { now: NOW, propertyId: PID }).docs.insurance, null, 'a key of another kind');
+  delete raw.flow.docs.insurance;
+  assert.equal(restoreFlow(JSON.stringify(raw), { now: NOW, propertyId: PID }).docs.insurance, null, 'a flow saved before the card existed');
+  assert.equal(docKeyValid(key('insurance'), PID, 'insurance'), true);
+});
+
+test('insurance: insurance_doc_url goes with every vehicle where required and uploaded, else not at all', () => {
+  const f = insuredFlow();
+  assert.deepEqual(personDocFields(f, INS), { insurance_doc_url: key('insurance', 'pdf') });
+  assert.deepEqual(personDocFields(f, CTX), {}, 'a property that does not ask for it never gets it');
+  f.docs.insurance = null;
+  assert.deepEqual(personDocFields(f, INS), {});
+  assert.deepEqual(docFields(f.vehicles[0], INS), docFields(f.vehicles[0], CTX), 'the per-vehicle fields are unchanged');
+});
+
+test('insurance: an older backend that refuses the field gets the request without it, and the receipt says so', () => {
+  assert.ok(NEWER_FIELDS.includes('insurance_doc_url'));
+  const err = { status: 422, detail: [{ type: 'extra_forbidden', loc: ['body', 'insurance_doc_url'], msg: 'Extra inputs are not permitted' }] };
+  assert.deepEqual(rejectedUnknownFields(err, ['registration_doc_url', 'insurance_doc_url']), ['insurance_doc_url']);
+  const f = insuredFlow();
+  assert.equal(insuranceSentFlag(f, INS), true);
+  assert.equal(insuranceSentFlag(f, INS, ['insurance_doc_url']), false);
+  assert.equal(insuranceSentFlag(f, CTX, ['insurance_doc_url']), true, 'not asked for: nothing to say');
+  f.docs.insurance = null;
+  assert.equal(insuranceSentFlag(f, INS), false, 'required but skipped (an older backend has no insurance kind)');
+});
+
+test('insurance: the receipt keeps what did not go, through a reload, and nothing of the document', () => {
+  const f = insuredFlow();
+  const sent = receiptFlow(f, { now: NOW, refs: { v1: '8F3E2A1D' }, registrationSent: { v1: true }, insuranceSent: { v1: false } });
+  assert.equal(sent.receipt.vehicles[0].insuranceSent, false);
+  assert.equal(sent.docs.insurance, null);
+  assert.ok(!JSON.stringify(sent.receipt).includes('apt/'), 'no document key on the receipt');
+  const back = restoreFlow(serializeFlow(sent, { now: NOW, propertyId: PID }), { now: NOW + 60_000, propertyId: PID });
+  assert.deepEqual(back.receipt, sent.receipt);
+  assert.equal(receiptFlow(f, { now: NOW, refs: { v1: '8F3E2A1D' }, registrationSent: { v1: true } }).receipt.vehicles[0].insuranceSent, true,
+    'a property without the rule: nothing to say');
+  assert.equal(S.received.insuranceNotSent, 'Sent without proof of insurance — the office may ask for it.');
+});
+
+test('insurance: insurance_required from the backend points at the review row', () => {
+  const m = registerErrorMessage({ status: 400, detail: 'insurance_required' }, { unit: '214', plate: 'ABC1234', limit: 2, vid: 'v1', phone: null });
+  assert.deepEqual(m, { code: 'insurance_required', message: S.errors.insuranceRequired, field: 'review-insurance' });
+  assert.match(S.errors.insuranceRequired, /name/);
+  assert.match(S.errors.insuranceRequired, /address/);
+});
+
+test('insurance: the QR page reads require_insurance in a tier of its own, so a missing grant keeps the other rules', () => {
+  const source = readFileSync(new URL('../src/apt.js', import.meta.url), 'utf8');
+  assert.match(source, /const INSURANCE_COLUMNS = 'require_insurance';/);
+  assert.doesNotMatch(source.match(/const RULE_COLUMNS = '[^']*'/)[0], /require_insurance/, 'not in the rule tier');
+  assert.match(source, /`\$\{BASE_COLUMNS\},\$\{RULE_COLUMNS\}`,/, 'the rule tier is still tried on its own');
 });

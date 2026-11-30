@@ -366,6 +366,36 @@ test.describe('accessibility @a11y', () => {
     await scan(page, 'apt-s4-id-only-errors');
   });
 
+  // Proof of insurance (2026-11-30): S4 with the ID, the lease and the insurance card, as it opens
+  // and with the insurance card's error showing.
+  test('apartment request S4 with proof of insurance has no serious a11y violations @portal', async ({ page }) => {
+    test.skip(!PORTAL_E2E, 'needs the local backend and harness database (PORTAL_E2E=1)');
+    const apartment = await seedResidentApartment({ requireInsurance: true });
+    test.skip(!apartment.hasInsurance, 'the harness database lacks properties.require_insurance (backend migration resident_insurance_doc)');
+    await openResidentFlow(page, apartment);
+    await page.goto(`/apt/${apartment.slug}?role=resident`);
+    await toFirstVehicle(page);
+    await page.getByLabel('License plate').fill(randomPlate());
+    await fillVehicle(page);
+    await upload(page, 'card-plate-v1', photo('plate.png', [40, 60, 90]));
+    if (apartment.hasRules) await upload(page, 'card-registration-v1', photo('registration.png', [200, 190, 170]));
+    await page.getByRole('button', { name: 'Continue' }).click();
+    const no = page.getByLabel('No', { exact: true });
+    if (await no.count()) await no.check();
+    await page.getByRole('button', { name: 'Continue' }).click();
+    await expect(page.getByRole('heading', { name: 'Your ID, lease and insurance', exact: true })).toBeVisible();
+    await scan(page, 'apt-s4-with-insurance');
+    await upload(page, 'card-id', photo('id.png', [120, 120, 120]));
+    await upload(page, 'card-lease', photo('lease.png', [240, 240, 240]));
+    await page.getByRole('button', { name: 'Continue' }).click();
+    await expect(page.locator('#errorSummary')).toContainText('Add your proof of insurance');
+    await scan(page, 'apt-s4-insurance-errors');
+    await upload(page, 'card-insurance', photo('insurance.png', [210, 220, 235]));
+    await page.getByRole('button', { name: 'Continue' }).click();
+    await expect(page.getByRole('heading', { name: 'Check your answers' })).toBeVisible();
+    await scan(page, 'apt-s5-with-insurance');
+  });
+
   // Task F5a — the short-term form gained the make, model and color. The whole page is scanned,
   // as it opens and again with those three fields' errors showing.
   test('apartment short-term form has no serious a11y violations, with or without its errors @portal', async ({ page }) => {

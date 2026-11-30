@@ -294,7 +294,9 @@ export function photoSource(url, api = '') {
 /**
  * The document cards the Live panel shows for a person: the pass's evidence
  * without the lease. The lease is reviewed when the pass is approved and is
- * not part of who is on the property.
+ * not part of who is on the property. Proof of insurance shows only when the
+ * pass has one (the panel does not know the property's rules or address, so
+ * its card names the address generically).
  */
 export function liveDocumentCards(permitsRow) {
   return evidenceCards(permitsRow).filter(c => c.which !== 'lease');

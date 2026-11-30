@@ -455,9 +455,9 @@ export function decisionEmailLine({ propertyName = '', reason = '' } = {}) {
 export const TOW_NOTE = "Please note: vehicles parked on the property without an approved parking pass are subject to tow at the vehicle owner's expense.";
 
 /** Which reason the sheet opens on: over limit from that button, missing when a document is. */
-export function initialDenyReason(row, { viaOverLimit = false, requireRegistration = false, requireLease = true } = {}) {
+export function initialDenyReason(row, { viaOverLimit = false, requireRegistration = false, requireLease = true, requireInsurance = false } = {}) {
   if (viaOverLimit) return 'over_cap';
-  if (missingDocs(row, { requireRegistration, requireLease }).length) return 'document_missing';
+  if (missingDocs(row, { requireRegistration, requireLease, requireInsurance }).length) return 'document_missing';
   return null;
 }
 
@@ -470,8 +470,14 @@ export function initialDenyReason(row, { viaOverLimit = false, requireRegistrati
  * requests only ever carry a plate photo and a photo ID. The plate photo also
  * names the car on the request (task F5b), so the manager can match the car
  * in the photo.
+ *
+ * Proof of insurance (`has_insurance`, 2026-11-30) is a sixth, after the lease,
+ * where the property asks for it (`requireInsurance`) or one came anyway. It
+ * should name the person and show their address here: the property's address
+ * (`propertyAddress`) and their unit. Nothing reads the document; the office
+ * checks the match by eye.
  */
-export function evidenceCards(row, { requireLease = true } = {}) {
+export function evidenceCards(row, { requireLease = true, requireInsurance = false, propertyAddress = '' } = {}) {
   const plate = plateText(row);
   const name = holderName(row);
   const unit = unitText(row);
@@ -489,13 +495,28 @@ export function evidenceCards(row, { requireLease = true } = {}) {
   const leasePresent = !!row?.has_lease;
   const leaseCard = { which: 'lease', title: 'Lease', short: 'Lease', present: leasePresent, should: [leaseLine] };
   if (!requireLease && !leasePresent) leaseCard.notRequired = true;
-  return [
+  const cards = [
     plateCard,
     { which: 'vehicle', title: 'Vehicle photo', short: 'Car', present: !!row?.has_vehicle_photo, should: [plateLine] },
     { which: 'registration', title: 'Registration', short: 'Registration', present: !!row?.has_registration, should: [plateLine, "Should be in a leaseholder's name"] },
     idCard,
     leaseCard,
   ];
+  // Most properties never ask for it: no card at all there, unless one came anyway.
+  const insurancePresent = !!row?.has_insurance;
+  if (requireInsurance || insurancePresent) {
+    cards.push({ which: 'insurance', title: 'Proof of insurance', short: 'Insurance', present: insurancePresent, should: [nameLine, insuranceAddressLine(propertyAddress, unit)] });
+  }
+  return cards;
+}
+
+/** "Should show 1901 West Blvd, unit 214": the address the proof of insurance must carry. */
+export function insuranceAddressLine(propertyAddress, unit) {
+  const address = trimmed(propertyAddress);
+  const u = trimmed(unit);
+  if (address && u) return `Should show ${address}, unit ${u}`;
+  if (address) return `Should show ${address}`;
+  return u ? `Should show the address here, unit ${u}` : 'Should show the address here';
 }
 
 /** The scoped docs proxy path (`GET /apartment/docs/{kind}/{id}/{which}`). */
@@ -506,9 +527,9 @@ export function docPath(row, which) {
 // Documents a request may leave out: never "missing", never a deny reason.
 const OPTIONAL_DOCS = new Set(['vehicle']);
 
-/** Expected documents the row lacks; the registration card only where the property requires it. */
-export function missingDocs(row, { requireRegistration = false, requireLease = true } = {}) {
-  return evidenceCards(row, { requireLease })
+/** Expected documents the row lacks; the registration card and proof of insurance only where the property requires them. */
+export function missingDocs(row, { requireRegistration = false, requireLease = true, requireInsurance = false } = {}) {
+  return evidenceCards(row, { requireLease, requireInsurance })
     .filter(card => !card.present && !card.notRequired && !OPTIONAL_DOCS.has(card.which) && (card.which !== 'registration' || requireRegistration))
     .map(card => card.which);
 }

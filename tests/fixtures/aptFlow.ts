@@ -107,6 +107,21 @@ export interface ResidentApartment {
   hasLeaseColumn: boolean;
   /** The property does not ask for the lease (Task F8): `require_lease = false`. */
   leaseNotRequired: boolean;
+  /**
+   * The harness database has `properties.require_insurance` (backend migration
+   * `resident_insurance_doc`, 2026-11-30), and this property asks for proof of
+   * insurance (Kingspark Flats / West Side Flats' rule; `requireInsurance: true`
+   * when seeding): S4 has one more card.
+   */
+  hasInsurance: boolean;
+  /** The harness database has `properties.require_insurance` at all. */
+  hasInsuranceColumn: boolean;
+}
+
+/** The S4 heading for this apartment's rules. */
+export function documentsHeading(apartment: ResidentApartment): string {
+  if (apartment.hasInsurance) return apartment.leaseNotRequired ? 'Your ID and insurance' : 'Your ID, lease and insurance';
+  return apartment.leaseNotRequired ? 'Your ID' : 'Your ID and lease';
 }
 
 /**
@@ -116,7 +131,7 @@ export interface ResidentApartment {
  * property gets Fort Mill's rules: two vehicles per unit, registration card
  * required.
  */
-export async function seedResidentApartment(opts: { slug?: string; requireLease?: boolean } = {}): Promise<ResidentApartment> {
+export async function seedResidentApartment(opts: { slug?: string; requireLease?: boolean; requireInsurance?: boolean } = {}): Promise<ResidentApartment> {
   seedNStyle(); // the signup partner (slug "nstyle") must exist
   const account = await apiSignup();
   const slug = opts.slug ?? `apt-flow-${crypto.randomBytes(4).toString('hex')}`;
@@ -142,9 +157,14 @@ export async function seedResidentApartment(opts: { slug?: string; requireLease?
                                       AND column_name = 'require_lease'`) === '1';
   const leaseNotRequired = hasLeaseColumn && opts.requireLease === false;
   if (leaseNotRequired) sql(`UPDATE public.properties SET require_lease = false WHERE id = ${lit(account.property_id)}`);
+  const hasInsuranceColumn = sqlValue(`SELECT count(*) FROM information_schema.columns
+                                        WHERE table_schema = 'public' AND table_name = 'properties'
+                                          AND column_name = 'require_insurance'`) === '1';
+  const hasInsurance = hasInsuranceColumn && opts.requireInsurance === true;
+  if (hasInsurance) sql(`UPDATE public.properties SET require_insurance = true WHERE id = ${lit(account.property_id)}`);
   return {
     slug, propertyId: account.property_id, name: account.signup.name, hasRules, hasVehiclePhoto, hasVehicleDetails,
-    hasLeaseColumn, leaseNotRequired,
+    hasLeaseColumn, leaseNotRequired, hasInsuranceColumn, hasInsurance,
   };
 }
 
@@ -261,7 +281,8 @@ export async function toFirstVehicle(page: Page) {
 /**
  * S3 → S5: one vehicle with its plate, make, model and color, its documents
  * (and, unless `vehiclePhoto` is false, the optional photo of the vehicle), then
- * the ID and the lease. Returns the plate.
+ * the ID and the lease (and proof of insurance where the property asks for
+ * it). Returns the plate.
  */
 export async function vehicleAndDocumentsToReview(
   page: Page, apartment: ResidentApartment, plate = randomPlate(), { vehiclePhoto = true } = {},
@@ -281,12 +302,18 @@ export async function vehicleAndDocumentsToReview(
   const no = page.getByLabel('No', { exact: true });
   if (await no.count()) await no.check();
   await page.getByRole('button', { name: 'Continue' }).click();
-  await expect(page.getByRole('heading', { name: apartment.leaseNotRequired ? 'Your ID' : 'Your ID and lease' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: documentsHeading(apartment), exact: true })).toBeVisible();
   await upload(page, 'card-id', photo('id.png', [120, 120, 120]));
   if (apartment.leaseNotRequired) {
     await expect(page.locator('#card-lease')).toHaveCount(0);
   } else {
     await upload(page, 'card-lease', { name: 'lease.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\n% e2e lease\n%%EOF\n') });
+  }
+  if (apartment.hasInsurance) {
+    await expect(page.locator('#card-insurance'), 'the card names the property').toContainText(`your address at ${apartment.name}`);
+    await upload(page, 'card-insurance', { name: 'insurance.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\n% e2e insurance\n%%EOF\n') });
+  } else {
+    await expect(page.locator('#card-insurance')).toHaveCount(0);
   }
   await page.getByRole('button', { name: 'Continue' }).click();
   await expect(page.getByRole('heading', { name: 'Check your answers' })).toBeVisible();

@@ -254,3 +254,14 @@ test('EMPTY_COPY.not_set_up: the camera-free empty state, with no place a tow co
     assert.doesNotMatch(EMPTY_COPY[k], /\b(residents?|visitors?|guests?|drivers?)\b/i, k);
   }
 });
+
+
+test('detailSections: proof of insurance shows on the Live panel only when the pass has one', () => {
+  const insured = { residents: [{ ...PERMITS.residents[0], has_insurance: true }], guests: PERMITS.guests };
+  const groups = detailSections(PEOPLE[0], { permitsRow: findPermitsRow(insured, PEOPLE[0].pass), now: NOW });
+  const docs = Object.fromEntries(groups.find(g => g.key === 'documents').items.map(i => [i.label, i.value]));
+  assert.equal(docs['Proof of insurance'], 'Provided');
+  assert.ok(!('Lease' in docs));
+  const plain = detailSections(PEOPLE[0], { permitsRow: findPermitsRow(PERMITS, PEOPLE[0].pass), now: NOW });
+  assert.ok(!('Proof of insurance' in Object.fromEntries(plain.find(g => g.key === 'documents').items.map(i => [i.label, i.value]))));
+});

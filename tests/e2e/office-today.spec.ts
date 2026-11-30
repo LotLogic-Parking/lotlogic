@@ -274,6 +274,44 @@ test.describe('Office › Today @desktop-only', () => {
       expectClean(world);
     });
 
+    test('proof of insurance: where the property asks for it, the documents show it beside what it should prove', async ({ page }) => {
+      // Kingspark Flats / West Side Flats (2026-11-30): properties.require_insurance on. One
+      // request sent its proof of insurance, the others did not.
+      const world = createWorld('office');
+      const volaire = world.tables.properties.find((p: any) => p.id === PROPERTIES.volaire.id)!;
+      volaire.require_insurance = true;
+      const insured = world.residents.find((r) => r.plate_text === PENDING[2].plate)!;
+      insured.has_insurance = true;
+      await enter(page, server.origin, world);
+      await expect(regs(page).locator('.ot-reg')).toHaveCount(3, { timeout: 30_000 });
+      await page.getByRole('button', { name: `Open the documents for ${PENDING[2].plate}` }).click();
+      await expect(page.getByRole('heading', { name: 'Documents' })).toBeVisible();
+      const card = page.locator('.pq-card').filter({ has: page.getByRole('heading', { name: 'Proof of insurance', exact: true }) });
+      await expect(card).toHaveCount(1);
+      await expect(card).toContainText(`Should name ${PENDING[2].name}`);
+      await expect(card).toContainText(`Should show ${PROPERTIES.volaire.address}, unit ${PENDING[2].unit}`);
+      await expect(card.getByRole('img', { name: `Proof of insurance for ${PENDING[2].plate}` })).toBeVisible();
+      expect(world.calls.some((c: any) => /\/apartment\/docs\/resident\/[^/]+\/insurance$/.test(String(c.path ?? c.url ?? c))), 'fetched through the scoped docs proxy').toBe(true);
+      await page.goBack();
+      await expect(regs(page).locator('.ot-reg')).toHaveCount(3);
+      await page.getByRole('button', { name: `Open the documents for ${PENDING[0].plate}` }).click();
+      const missing = page.locator('.pq-card').filter({ has: page.getByRole('heading', { name: 'Proof of insurance', exact: true }) });
+      await expect(missing).toContainText('Not provided');
+      await settle(page, world);
+      expectClean(world);
+    });
+
+    test('proof of insurance: a property that does not ask for it shows no insurance card', async ({ page }) => {
+      const world = await enter(page, server.origin, 'office');
+      await expect(regs(page).locator('.ot-reg')).toHaveCount(3, { timeout: 30_000 });
+      await page.getByRole('button', { name: `Open the documents for ${PENDING[2].plate}` }).click();
+      await expect(page.getByRole('heading', { name: 'Documents' })).toBeVisible();
+      await expect(page.getByRole('heading', { name: 'Registration', exact: true })).toBeVisible();
+      await expect(page.getByRole('heading', { name: 'Proof of insurance', exact: true })).toHaveCount(0);
+      await settle(page, world);
+      expectClean(world);
+    });
+
     test('every plate verdict has a word', async ({ page }) => {
       const world = await enter(page, server.origin, 'office');
       await expect(today(page)).toBeVisible({ timeout: 30_000 });
