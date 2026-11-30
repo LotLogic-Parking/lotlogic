@@ -487,7 +487,13 @@ test.describe('Office › redesign @desktop-only', () => {
       await expect(bootCard(page)).toHaveCount(1, { timeout: 30_000 });
       await bootCard(page).getByRole('button', { name: 'Deny' }).click();
       const sheet = page.getByRole('dialog', { name: 'Deny the boot for KMD4821?' });
-      await sheet.getByLabel('Note for our boot team (optional)').fill('That is the new tenant in C-204.');
+      // Typed key by key, as on a phone: every keystroke re-renders the sheet, and focus must stay put.
+      const noteBox = sheet.getByLabel('Note for our boot team (optional)');
+      await noteBox.click();
+      await noteBox.pressSequentially('That is the new tenant in C-204.');
+      await expect(noteBox).toBeFocused();
+      await expect(noteBox).toHaveValue('That is the new tenant in C-204.');
+      await expect(sheet).toBeVisible();
       const decide = page.waitForRequest((r) => r.method() === 'POST' && r.url().endsWith('/decide'));
       await sheet.getByRole('button', { name: 'Deny', exact: true }).click();
       expect((await decide).postDataJSON()).toEqual({ decision: 'deny', note: 'That is the new tenant in C-204.' });

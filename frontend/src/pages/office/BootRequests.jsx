@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import { Sheet } from '../../ui/Sheet.jsx';
 import { decideBootRequest } from '../../lib/requestsApi.js';
 import {
@@ -69,12 +69,24 @@ export function BootRequestCard({ req, now, propertyId, onDecide, onOpenPhotos }
   );
 }
 
+/**
+ * The sheet's close handler, stable across re-renders: useFocusTrap re-arms on
+ * a new one, which pulls focus out of the note on every keystroke (as in
+ * PauseSheet.jsx). Does nothing while the answer is being sent.
+ */
+function useStableClose(onClose, busyRef) {
+  const latest = useRef(onClose);
+  latest.current = onClose;
+  return useCallback(() => { if (!busyRef.current) latest.current(); }, [busyRef]);
+}
+
 /** Approve boot / Deny, asked once: what happens, an optional note, then the answer. */
 export function BootDecisionSheet({ req, decision, propertyName, onClose, onDone, onGone }) {
   const [note, setNote] = useState('');
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
   const busy = useRef(false);
+  const close = useStableClose(onClose, busy);
   const copy = decisionCopy(decision, req, propertyName);
 
   async function go() {
@@ -97,7 +109,7 @@ export function BootDecisionSheet({ req, decision, propertyName, onClose, onDone
   }
 
   return (
-    <Sheet title={copy.title} onClose={() => { if (!busy.current) onClose(); }}>
+    <Sheet title={copy.title} onClose={close}>
       <p className="pq-sheet-copy">{copy.body}</p>
       <label className="pq-label" htmlFor="ob-note">Note for our boot team (optional)</label>
       <textarea id="ob-note" className="ob-note-input" rows={2} maxLength={500} value={note} onChange={e => setNote(e.target.value)} />

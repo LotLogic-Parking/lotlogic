@@ -404,7 +404,13 @@ export default function BootRequestsSection({ properties }) {
   };
   const openTyped = (plate = '') => {
     setFlash('');
-    setDrafts(d => (d[TYPED] ? (plate ? { ...d, [TYPED]: { ...d[TYPED], plate } } : d) : { ...d, [TYPED]: newDraft({ propertyId: pid, plate }) }));
+    setDrafts(d => {
+      const prev = d[TYPED];
+      if (prev && (!plate || normalizePlate(plate) === normalizePlate(prev.plate))) return d;
+      // Another plate is another car: none of the kept draft's photos, reason or notes go with it.
+      if (prev) revokeAll(prev);
+      return { ...d, [TYPED]: newDraft({ propertyId: pid, plate }) };
+    });
     setOpenKey(TYPED);
   };
   const closeSheet = useCallback(() => {

@@ -280,6 +280,38 @@ test.describe('Boot requests: the sending side @desktop-only', () => {
     expect(w.posts.at(-1)!.session_id).toBeUndefined();
   });
 
+  test('a typed plate keeps its own work: another plate starts empty, the same plate gets its work back', async ({ page }) => {
+    const { install } = world(); await install(page, 'agent');
+    await section(page).getByTestId('br-type-plate').click();
+    let d = sheet(page);
+    await d.getByLabel('Plate').fill('ABC1234');
+    await d.getByTestId('br-library').setInputFiles([png('a.png'), png('b.png'), png('c.png')]);
+    await expect(d.getByTestId('br-shot').filter({ hasText: 'Uploaded' })).toHaveCount(3);
+    await d.getByLabel('Reason').selectOption('fire_lane');
+    await d.getByLabel(/Notes/).fill('Across the fire lane by building B');
+    await d.getByRole('button', { name: 'Not now' }).click();
+    await expect(sheet(page)).toHaveCount(0);
+
+    // another car, from the search: none of ABC1234's photos, reason or notes come with it
+    await section(page).getByPlaceholder('Search plates').fill('xyz9876');
+    await section(page).getByRole('button', { name: 'Send a request for XYZ9876' }).click();
+    d = sheet(page);
+    await expect(d).toContainText('Boot request · XYZ9876');
+    await expect(d.getByLabel('Plate')).toHaveValue('XYZ9876');
+    await expect(d.getByTestId('br-shot')).toHaveCount(0);
+    await expect(d.getByLabel('Reason')).toHaveValue('');
+    await expect(d.getByLabel(/Notes/)).toHaveValue('');
+    await expect(d.getByRole('button', { name: 'Send to the office' })).toBeDisabled();
+    await d.getByLabel('Reason').selectOption('blocking');
+    await d.getByRole('button', { name: 'Not now' }).click();
+
+    // the same plate again, written another way, keeps what was entered for it
+    await section(page).getByPlaceholder('Search plates').fill('xyz-9876');
+    await section(page).getByRole('button', { name: 'Send a request for XYZ9876' }).click();
+    await expect(sheet(page).getByLabel('Plate')).toHaveValue('XYZ9876');
+    await expect(sheet(page).getByLabel('Reason')).toHaveValue('blocking');
+  });
+
   test('no approver at the property: said in the sheet, the photos stay', async ({ page }) => {
     const { w, install } = world(); w.noApprover = true; await install(page, 'agent');
     await car(page, 'TXL9034').getByRole('button', { name: /Send a boot request/ }).click();
