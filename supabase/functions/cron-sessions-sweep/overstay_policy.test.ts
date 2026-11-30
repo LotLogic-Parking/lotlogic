@@ -1,10 +1,10 @@
 import { assertEquals } from "https://deno.land/std@0.224.0/assert/mod.ts";
 import { pausesFromRows, type PauseRead } from "../_shared/pause.ts";
 import { fakeDb, type Row } from "./fake_db.ts";
-import { overstayAction, pendingDecision, pendingDispatchCandidates, type OverstaySession, type PendingViolation } from "./pause_hold.ts";
+import { closeStaleRenewalSession, overstayAction, pendingDecision, pendingDispatchCandidates, type OverstaySession, type PendingViolation } from "./pause_hold.ts";
 import {
-  APARTMENT_OVERSTAY_MAX_UNSEEN_HOURS_DEFAULT, STALE_CHANNEL, apartmentOverstayMaxUnseenHours, closeExpiredSessions, ocrTwinViolation,
-  overstayUnseen, propertyTypeOf, recordOverstayViolation, skipsCooldownHold,
+  APARTMENT_OVERSTAY_MAX_UNSEEN_HOURS_DEFAULT, STALE_CHANNEL, apartmentOverstayMaxUnseenHours, closeExpiredSessions, dismissUnseenAtSend, fresherOpenTwin,
+  ocrTwinViolation, overstayUnseen, propertyTypeOf, readOcrTwins, recordOverstayViolation, skipsCooldownHold,
 } from "./overstay_policy.ts";
 
 // recordOverstayViolation stamps its own timestamps with the wall clock, so
@@ -27,37 +27,48 @@ const tables = (sessions: Row[], extra: Record<string, Row[]> = {}): Record<stri
   resident_plates: [], alpr_violations: [], plate_holds: [], enforcement_pauses: [], ...extra,
 });
 
-// The database's column defaults on a new violation (the fake has none).
+// The database's column defaults on a new violation (the fake has none), and
+// the properties embed the dispatch queue reads (from the violation's visit).
 const stampDefaults = (db: ReturnType<typeof fakeDb>, t: Record<string, Row[]>) => {
-  for (const v of t.alpr_violations) { v.created_at ??= new Date().toISOString(); v.dispatch_attempts ??= 0; v.dispatched_at ??= null; }
+  for (const v of t.alpr_violations) {
+    v.created_at ??= new Date().toISOString(); v.dispatch_attempts ??= 0; v.dispatched_at ??= null;
+    v.properties ??= (t.plate_sessions.find(s => s.id === v.session_id)?.properties as Row | undefined) ?? null;
+  }
   return db;
 };
 
 // overstayExpiry's per-visit steps after the pass check, in index.ts's order
-// (pinned against the source below): overstayAction, OCR twins, go-live,
-// unseen, fire.
+// (pinned against the source below): overstayAction, OCR twins (read, then
+// close a twin / wait for a fresher one), go-live, unseen, fire.
 async function sweepOne(db: ReturnType<typeof fakeDb>, t: Record<string, Row[]>, s: Row): Promise<string> {
   const os = s as unknown as OverstaySession;
   const action = await overstayAction(db, NO_PAUSE, os, PASS_END, new Date());
   if (action.kind !== "fire" && action.kind !== "before_go_live") return action.kind;
-  const twin = await ocrTwinViolation(db, os, PASS_END);
-  if (twin === "unknown") return "hold";
-  if (twin !== null) return "twin";
+  const twins = await readOcrTwins(db, os, PASS_END);
+  if (twins === "unknown") return "hold";
+  const unseen = overstayUnseen({ propertyType: propertyTypeOf(os), lastDetectedAt: os.last_detected_at, enteredAt: os.entered_at, now: new Date(), maxUnseenHours: HOURS });
+  if (ocrTwinViolation(twins, unseen) !== null) return (await closeStaleRenewalSession(db, os, new Date(), "ocr_twin")) ? "twin" : "twin_not_closed";
+  if (fresherOpenTwin(twins, os)) return "wait";
   const base = { propertyId: os.property_id, plateText: os.plate_text, entryPlateEventId: os.entry_plate_event_id, sessionId: os.id, expectedState: "registered" as const, violationType: "overstay" };
   if (action.kind === "before_go_live") { await recordOverstayViolation(db, { ...base, beforeGoLive: action.goLiveDate }); stampDefaults(db, t); return "before_go_live"; }
-  const unseen = overstayUnseen({ propertyType: propertyTypeOf(os), lastDetectedAt: os.last_detected_at, enteredAt: os.entered_at, now: new Date(), maxUnseenHours: HOURS });
   if (unseen) { await recordOverstayViolation(db, { ...base, staleUnseen: { unseen, maxUnseenHours: HOURS } }); stampDefaults(db, t); return "unseen"; }
   await recordOverstayViolation(db, base);
   stampDefaults(db, t);
   return "fired";
 }
 
-// What dispatchPendingViolations would email ten minutes from now (past the 5 min hold).
-async function wouldEmail(db: ReturnType<typeof fakeDb>): Promise<string[]> {
-  const later = new Date(Date.now() + 10 * 60_000);
-  const { rows, pauses } = await pendingDispatchCandidates(db, { now: later, cutoffIso: new Date(later.getTime() - 5 * 60_000).toISOString(), maxAttempts: 3, limit: 50, recentHours: 24 });
+// One overstayExpiry tick: every registered, open visit in table order (overstayCandidates has no ORDER BY).
+async function sweepTick(db: ReturnType<typeof fakeDb>, t: Record<string, Row[]>, order: Row[]): Promise<string[]> {
   const out: string[] = [];
-  for (const v of rows) if ((await pendingDecision(db, v as PendingViolation, pauses, later)).kind === "send") out.push(v.id);
+  for (const s of order) if (s.state === "registered" && s.exited_at == null) out.push(`${s.id}:${await sweepOne(db, t, s)}`);
+  return out;
+}
+
+// What dispatchPendingViolations would email ten minutes from now (past the 5 min hold).
+async function wouldEmail(db: ReturnType<typeof fakeDb>, at = new Date(Date.now() + 10 * 60_000)): Promise<string[]> {
+  const { rows, pauses } = await pendingDispatchCandidates(db, { now: at, cutoffIso: new Date(at.getTime() - 5 * 60_000).toISOString(), maxAttempts: 3, limit: 50, recentHours: 24 });
+  const out: string[] = [];
+  for (const v of rows) if ((await pendingDecision(db, v as PendingViolation, pauses, at, { maxUnseenHours: HOURS })).kind === "send") out.push(v.id);
   return out;
 }
 
@@ -123,24 +134,61 @@ Deno.test("env: APARTMENT_OVERSTAY_MAX_UNSEEN_HOURS junk or unset falls back to 
   assertEquals(apartmentOverstayMaxUnseenHours("1.5"), 1.5);
 });
 
-Deno.test("OCR twins: two open visits on one parking pass (MFY7201 / MFY201) give exactly one overstay, in either order", async () => {
+Deno.test("OCR twins: two open visits on one parking pass (MFY7201 / MFY201) give exactly one overstay, in either order, and the other visit is closed", async () => {
   for (const order of [[0, 1], [1, 0]]) {
+    const tag = order.join(">");
+    // MFY201 was read last (24 min ago), so it carries the overstay whichever row comes first.
     const twins = [session("s1", "MFY7201", { lastSeen: ago(0.5) }), session("s2", "MFY201", { lastSeen: ago(0.4) })];
     const t = tables(twins);
     const db = fakeDb(t);
-    const results = [];
-    for (const i of order) results.push(await sweepOne(db, t, twins[i]));
-    assertEquals(results, ["fired", "twin"], order.join(">"));
-    assertEquals(t.alpr_violations.length, 1, order.join(">"));
-    assertEquals((await wouldEmail(db)).length, 1, order.join(">"));
-    // The twin is left as it was (registered, no violation).
-    const skipped = twins[order[1]];
-    assertEquals([skipped.state, skipped.violation_id], ["registered", null]);
+    const rows = order.map(i => twins[i]);
+    const tick1 = await sweepTick(db, t, rows);
+    assertEquals(tick1, order[0] === 0 ? ["s1:wait", "s2:fired"] : ["s2:fired", "s1:twin"], tag);
+    const tick2 = await sweepTick(db, t, rows);
+    assertEquals(tick2, order[0] === 0 ? ["s1:twin"] : [], tag);
+    assertEquals(await sweepTick(db, t, rows), [], tag); // nothing left to pick up: no reads spent on it every tick
+    assertEquals(t.alpr_violations.length, 1, tag);
+    assertEquals(t.alpr_violations[0].session_id, "s2", tag);
+    assertEquals((await wouldEmail(db)).length, 1, tag);
+    // The misread visit is closed at its last sighting: no hold, its pass untouched.
+    assertEquals([twins[0].state, twins[0].exited_at, twins[0].violation_id], ["closed_clean", ago(0.5), null], tag);
+    assertEquals([t.plate_holds.length, t.visitor_passes[0].cancelled_at], [0, null], tag);
   }
 });
 
+Deno.test("OCR twins: one last seen 3 days ago and one 30 min ago give a pending overstay and a tow email, in either order", async () => {
+  for (const order of [[0, 1], [1, 0]]) {
+    const tag = order.join(">");
+    const twins = [session("s1", "MFY7201", { lastSeen: ago(72) }), session("s2", "MFY201", { lastSeen: ago(0.5) })];
+    const t = tables(twins);
+    const db = fakeDb(t);
+    const rows = order.map(i => twins[i]);
+    await sweepTick(db, t, rows);
+    await sweepTick(db, t, rows);
+    assertEquals(t.alpr_violations.length, 1, tag);
+    const v = t.alpr_violations[0];
+    assertEquals([v.status, v.action_channel ?? null, v.session_id], ["pending", null, "s2"], tag);
+    assertEquals(await wouldEmail(db), [v.id as string], tag);
+    assertEquals([twins[0].state, twins[0].exited_at], ["closed_clean", ago(72)], tag);
+  }
+});
+
+Deno.test("OCR twins: once one carries the overstay, deleting its violation from the dashboard fires nothing on the other", async () => {
+  const twins = [session("s1", "MFY7201", { lastSeen: ago(0.4) }), session("s2", "MFY201", { lastSeen: ago(72) })];
+  const t = tables(twins);
+  const db = fakeDb(t);
+  assertEquals(await sweepTick(db, t, twins), ["s1:fired", "s2:twin"]);
+  // The office deletes the violation; ON DELETE SET NULL clears the back-reference.
+  t.alpr_violations.length = 0;
+  twins[0].violation_id = null;
+  // A later read of MFY201 lands nowhere: its visit is closed.
+  assertEquals(await sweepTick(db, t, twins), []);
+  assertEquals(t.alpr_violations.length, 0);
+  assertEquals(await closeExpiredSessions(db, { cooldownHours: 24 }), 1); // the orphaned visit closes as before
+});
+
 Deno.test("OCR twins: still one after the first twin's violation is resolved and its visit closed", async () => {
-  const twins = [session("s1", "MFY7201", { lastSeen: ago(0.5) }), session("s2", "MFY201", { lastSeen: ago(0.4) })];
+  const twins = [session("s1", "MFY7201", { lastSeen: ago(0.4) }), session("s2", "MFY201", { lastSeen: ago(0.5) })];
   const t = tables(twins);
   const db = fakeDb(t);
   assertEquals(await sweepOne(db, t, twins[0]), "fired");
@@ -148,15 +196,43 @@ Deno.test("OCR twins: still one after the first twin's violation is resolved and
   assertEquals(await closeExpiredSessions(db, { cooldownHours: 24 }), 1);
   assertEquals(twins[0].state, "closed_post_violation");
   assertEquals(await sweepOne(db, t, twins[1]), "twin");
-  assertEquals(t.alpr_violations.length, 1);
+  assertEquals([twins[1].state, t.alpr_violations.length], ["closed_clean", 1]);
 });
 
-Deno.test("OCR twins: an unseen apartment pair is recorded once too", async () => {
+Deno.test("OCR twins: an unseen apartment pair is recorded once too (equal sightings: lowest id wins)", async () => {
   const twins = [session("s1", "MFY7201"), session("s2", "MFY201")];
   const t = tables(twins);
   const db = fakeDb(t);
-  assertEquals([await sweepOne(db, t, twins[0]), await sweepOne(db, t, twins[1])], ["unseen", "twin"]);
+  assertEquals(await sweepTick(db, t, [twins[1], twins[0]]), ["s2:wait", "s1:unseen"]);
+  assertEquals(await sweepTick(db, t, twins), ["s2:twin"]);
   assertEquals(t.alpr_violations.length, 1);
+  assertEquals(t.alpr_violations[0].session_id, "s1");
+});
+
+Deno.test("OCR twins: a twin recorded on auto_missed_stale does not count while this visit was seen inside the window", async () => {
+  const closed = { ...session("s1", "MFY7201"), state: "closed_clean", exited_at: ago(72), violation_id: "vs" };
+  const stale = { id: "vs", status: "dismissed", action_channel: STALE_CHANNEL, created_at: ago(0.5) };
+  const fresh = session("s2", "MFY201", { lastSeen: ago(0.2) });
+  const t = tables([closed, fresh], { alpr_violations: [stale] });
+  const db = fakeDb(t);
+  assertEquals(await sweepOne(db, t, fresh), "fired");
+  assertEquals(await wouldEmail(db), [t.alpr_violations[1].id as string]);
+  // Not seen either: it is a twin of the recorded one, closed, nothing more written.
+  const unseenTwin = session("s3", "MFY201", { lastSeen: ago(50) });
+  const t2 = tables([{ ...closed }, unseenTwin], { alpr_violations: [{ ...stale }] });
+  assertEquals(await sweepOne(fakeDb(t2), t2, unseenTwin), "twin");
+  assertEquals(t2.alpr_violations.length, 1);
+});
+
+Deno.test("OCR twins: a twin another tick has just claimed (expired, violation not linked yet) still wins, so overlapping ticks write one overstay", async () => {
+  const claimed = { ...session("s1", "MFY7201", { lastSeen: ago(0.4) }), state: "expired" };
+  const other = session("s2", "MFY201", { lastSeen: ago(0.5) });
+  const t = tables([claimed, other]);
+  assertEquals(await sweepOne(fakeDb(t), t, other), "wait");
+  assertEquals(t.alpr_violations.length, 0);
+  // A visit re-pointed to a resident plate keeps its old pass id; it never carries an overstay, so nothing waits for it.
+  const resident = { ...session("s0", "MFY7201", { lastSeen: ago(0.1) }), state: "resident" };
+  assertEquals(fresherOpenTwin({ visits: [resident as never], violations: [] }, other as never), null);
 });
 
 Deno.test("OCR twins: a violation from before this pass's end (another pass's, re-pointed) is not a twin; a failed read holds", async () => {
@@ -164,12 +240,48 @@ Deno.test("OCR twins: a violation from before this pass's end (another pass's, r
   const s2 = { ...session("s2", "MFY7201", { lastSeen: ago(0.5) }), violation_id: "old" };
   const t = tables([s1, s2], { alpr_violations: [{ id: "old", status: "dismissed", action_channel: "auto_registered", created_at: ago(30) }] });
   const db = fakeDb(t);
-  assertEquals(await ocrTwinViolation(db, s1 as unknown as OverstaySession, PASS_END), null);
+  const twins = await readOcrTwins(db, s1 as unknown as OverstaySession, PASS_END);
+  if (twins === "unknown") throw new Error("read failed");
+  assertEquals([twins.violations, ocrTwinViolation(twins, null)], [[], null]);
   // Another pass entirely is never a twin.
   const t2 = tables([s1, { ...session("s3", "MFY7201", { pass: "pass9" }), violation_id: "v9" }], { alpr_violations: [{ id: "v9", created_at: new Date().toISOString() }] });
-  assertEquals(await ocrTwinViolation(fakeDb(t2), s1 as unknown as OverstaySession, PASS_END), null);
-  const failing = fakeDb(tables([s1, s2]), { failReads: ["plate_sessions"] });
-  assertEquals(await ocrTwinViolation(failing, s1 as unknown as OverstaySession, PASS_END), "unknown");
+  const other = await readOcrTwins(fakeDb(t2), s1 as unknown as OverstaySession, PASS_END);
+  assertEquals(other === "unknown" ? "unknown" : [other.visits.length, other.violations.length], [0, 0]);
+  assertEquals(await readOcrTwins(fakeDb(tables([s1, s2]), { failReads: ["plate_sessions"] }), s1 as unknown as OverstaySession, PASS_END), "unknown");
+  assertEquals(await readOcrTwins(fakeDb(tables([s1, s2], { alpr_violations: [] }), { failReads: ["alpr_violations"] }), s1 as unknown as OverstaySession, PASS_END), "unknown");
+});
+
+Deno.test("send time: an apartment overstay a pause held, whose car nobody has seen for 6 h by then, is closed on auto_missed_stale, not emailed", async () => {
+  // Pause at pa from 50 h ago until 10 min ago; the overstay was written 49 h ago, when the car had been seen 30 min before.
+  const pause = { id: "pz", property_id: "pa", starts_at: ago(50), ends_at: ago(1 / 6), ended_early_at: null, cancelled_at: null, reason: null };
+  const s = { ...session("s1", "MFY7201", { lastSeen: ago(49.5) }), state: "expired", violation_id: "v1" };
+  const v = { id: "v1", property_id: "pa", session_id: "s1", violation_type: "overstay", status: "pending", created_at: ago(49), dispatch_attempts: 0, dispatched_at: null, left_before_tow_at: null, properties: { property_type: "apartment", go_live_date: null } };
+  const t = tables([s], { alpr_violations: [v], enforcement_pauses: [pause] });
+  const db = fakeDb(t);
+  const now = new Date();
+  const { rows, pauses } = await pendingDispatchCandidates(db, { now, cutoffIso: new Date(now.getTime() - 5 * 60_000).toISOString(), maxAttempts: 3, limit: 50, recentHours: 24 });
+  assertEquals(rows.map(r => r.id), ["v1"]);
+  const d = await pendingDecision(db, rows[0], pauses, now, { maxUnseenHours: HOURS });
+  assertEquals(d.kind, "unseen");
+  if (d.kind !== "unseen") return;
+  assertEquals(await dismissUnseenAtSend(db, rows[0], d.unseen, HOURS, now), "closed");
+  assertEquals([v.status, (v as Row).action_channel, (v as Row).action_taken, v.dispatched_at], ["dismissed", STALE_CHANNEL, "no_tow", null]);
+  assertEquals(await wouldEmail(db), []);
+  // Already sent by someone else in between: left alone.
+  assertEquals(await dismissUnseenAtSend(fakeDb({ alpr_violations: [{ ...v, status: "dispatched", dispatched_at: ago(0) }] }), rows[0], d.unseen, HOURS, now), "not_pending");
+  // closeExpired then closes the visit with no 24 h hold.
+  assertEquals(await closeExpiredSessions(db, { cooldownHours: 24 }), 1);
+  assertEquals([s.state, t.plate_holds.length], ["closed_clean", 0]);
+});
+
+Deno.test("send time: a retried row is checked again; a car seen inside the window and truck plazas still send", async () => {
+  const row = (id: string, sessionId: string | null, type: string) => ({ id, property_id: "pa", session_id: sessionId, violation_type: "overstay", status: "pending", created_at: ago(9), dispatch_attempts: 1, dispatched_at: null, left_before_tow_at: null, properties: { property_type: type, go_live_date: null } });
+  const t = tables([
+    { ...session("old", "AAA111", { lastSeen: ago(9.5) }), state: "expired" },
+    { ...session("seen", "BBB222", { lastSeen: ago(0.2) }), state: "expired" },
+    { ...session("trk", "CCC333", { lastSeen: ago(9.5), type: "truck_plaza" }), state: "expired" },
+  ], { alpr_violations: [row("v-old", "old", "apartment"), row("v-seen", "seen", "apartment"), row("v-trk", "trk", "truck_plaza"), row("v-none", null, "truck_plaza")] });
+  assertEquals(await wouldEmail(fakeDb(t)), ["v-seen", "v-trk", "v-none"]);
 });
 
 Deno.test("closeExpired: after an auto_missed_stale overstay the visit closes and no plate_holds row is written; other dismissals keep the 24 h hold", async () => {
@@ -207,15 +319,24 @@ Deno.test("wiring: overstayExpiry checks OCR twins after the hold and before any
   const src = await Deno.readTextFile(new URL("./index.ts", import.meta.url));
   const body = src.slice(src.indexOf("async function overstayExpiry("), src.indexOf("async function closeRegistered("));
   const hold = body.indexOf('action.kind === "hold"');
-  const twin = body.indexOf("await ocrTwinViolation(db, s, pass.valid_until)");
+  const read = body.indexOf("const twins = await readOcrTwins(db, s, pass.valid_until);");
+  const unseen = body.indexOf("const unseen = overstayUnseen(");
+  const twin = body.indexOf("const twin = ocrTwinViolation(twins, unseen);");
+  const close = body.indexOf('if (await closeStaleRenewalSession(db, s, new Date(), "ocr_twin"))');
+  const wait = body.indexOf("const fresher = fresherOpenTwin(twins, s);");
   const goLive = body.indexOf('action.kind === "before_go_live"');
   const firstWrite = body.indexOf("createViolationAndDispatch(");
-  assertEquals(hold > 0 && hold < twin && twin < goLive && twin < firstWrite, true);
-  assertEquals(/twin === "unknown"\) \{\s*held\+\+;/.test(body), true);
-  const unseen = body.indexOf("const unseen = overstayUnseen(");
+  assertEquals(hold > 0 && hold < read && read < unseen && unseen < twin && twin < close && close < wait && wait < goLive && wait < firstWrite, true);
+  assertEquals(/twins === "unknown"\) \{\s*held\+\+;/.test(body), true);
+  assertEquals(/fresherOpenTwin\(twins, s\);\s*if \(fresher\) \{\s*console\.log\([^;]*\);\s*continue;\s*\}/.test(body), true);
   const staleWrite = body.indexOf("staleUnseen: { unseen, maxUnseenHours: APARTMENT_OVERSTAY_MAX_UNSEEN_HOURS }");
   const fire = body.lastIndexOf('createViolationAndDispatch(s.property_id, s.plate_text, s.entry_plate_event_id, s.id, "registered", "overstay");');
-  assertEquals(goLive < unseen && unseen < staleWrite && staleWrite < fire, true);
+  assertEquals(goLive < staleWrite && staleWrite < fire, true);
+  // The dispatch queue checks the unseen rule again at send time, before any send, and never falls through to it.
+  const dispatch = src.slice(src.indexOf("async function dispatchPendingViolations("));
+  assertEquals(dispatch.includes("pendingDecision(db, v, pauses, new Date(), { maxUnseenHours: APARTMENT_OVERSTAY_MAX_UNSEEN_HOURS })"), true);
+  assertEquals(/decision\.kind === "unseen"\) \{\s*\/\/[^\n]*\n\s*const r = await dismissUnseenAtSend\(db, v, decision\.unseen, APARTMENT_OVERSTAY_MAX_UNSEEN_HOURS, new Date\(\)\);[\s\S]*?continue;\s*\}/.test(dispatch), true);
+  assertEquals(dispatch.indexOf('decision.kind === "unseen"') < dispatch.indexOf("tow-dispatch-email`"), true);
   assertEquals(src.includes('apartmentOverstayMaxUnseenHours(Deno.env.get("APARTMENT_OVERSTAY_MAX_UNSEEN_HOURS"))'), true);
   assertEquals(/async function closeExpired\(\): Promise<number> \{\s*return await closeExpiredSessions\(db, \{ cooldownHours: COOLDOWN_HOURS \}\);/.test(src), true);
   assertEquals(/return await recordOverstayViolation\(db, \{ propertyId, plateText, entryPlateEventId, sessionId, expectedState, violationType, \.\.\.opts \}\);/.test(src), true);

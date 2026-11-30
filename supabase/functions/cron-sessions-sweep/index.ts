@@ -41,8 +41,10 @@
 // at an apartment, overstayExpiry writes an overstay whose car no camera has
 // seen for APARTMENT_OVERSTAY_MAX_UNSEEN_HOURS already closed
 // (auto_missed_stale), so nothing reaches the tow company, and closeExpired
-// writes no 24 h hold after it. It writes no overstay for an OCR twin (another
-// visit on the same parking pass already has one).
+// writes no 24 h hold after it. dispatchPendingViolations checks the same rule
+// again when it picks a row (a pause or failed sends can hold it for hours).
+// OCR twins (two open visits on one parking pass): only the visit seen most
+// recently gets the overstay; the others are closed at their last sighting.
 
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "@supabase/supabase-js";
@@ -53,7 +55,7 @@ import { BOOT_CHANNEL, BOOT_MAX_AGE_MINUTES_DEFAULT, BOOT_MAX_LATE_MINUTES_DEFAU
 import { EXIT_SWEEP_LOOKBACK_MINUTES_DEFAULT, EXIT_SWEEP_MIN_SCORE_DEFAULT, QUICK_EXIT_CONFIRM_MINUTES_DEFAULT, sweepQuickApartmentExits, sweepStrayApartmentExits } from "./exit_sweep.ts";
 import { beforeGoLiveFields, closeCoveredViolation, closeStaleRenewalSession, coverCloseHealth, dismissBeforeGoLive, goLiveDateOf, overstayAction, overstayCandidates, passOverstayKind, pendingDecision, pendingDispatchCandidates, renewalHoldHealth, repointSession } from "./pause_hold.ts";
 import { pauseHealth, readPauses, type PauseRead } from "../_shared/pause.ts";
-import { apartmentOverstayMaxUnseenHours, closeExpiredSessions, ocrTwinViolation, overstayUnseen, propertyTypeOf, recordOverstayViolation } from "./overstay_policy.ts";
+import { apartmentOverstayMaxUnseenHours, closeExpiredSessions, dismissUnseenAtSend, fresherOpenTwin, ocrTwinViolation, overstayUnseen, propertyTypeOf, readOcrTwins, recordOverstayViolation } from "./overstay_policy.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -202,7 +204,7 @@ Deno.serve(async (_req: Request) => {
       overstay_expired: overstayExpired.fired,
       overstay_held: overstayExpired.held,
       overstay_unseen_dismissed: overstayExpired.unseen_dismissed,
-      overstay_ocr_twin_skipped: overstayExpired.ocr_twin_skipped,
+      overstay_ocr_twin_closed: overstayExpired.ocr_twin_closed,
       boot_dispatch_error: bootError !== null,
       pass_overstay_fired: passOverstay,
       weak_reads_flushed: weakReads,
@@ -215,6 +217,8 @@ Deno.serve(async (_req: Request) => {
       covered_close_failed: dispatch.covered_close_failed,
       before_go_live_closed: dispatch.before_go_live,
       before_go_live_close_failed: dispatch.before_go_live_failed,
+      unseen_closed_at_send: dispatch.unseen_closed,
+      unseen_close_failed_at_send: dispatch.unseen_failed,
       stand_downs_sent: standDowns.sent,
       stand_downs_failed: standDowns.failed,
       closed_registered: closedRegistered,
@@ -346,9 +350,9 @@ async function graceExpiry(pauses: PauseRead): Promise<{ thrown_away: number }> 
 // is now a resident plate) re-points the session instead: people renew while
 // enforcement is paused, and the session still points at the old pass
 // (contrarian P1-6). Passes the pause did not hold fire exactly as before.
-async function overstayExpiry(pauses: PauseRead): Promise<{ fired: number; held: number; unseen_dismissed: number; ocr_twin_skipped: number }> {
+async function overstayExpiry(pauses: PauseRead): Promise<{ fired: number; held: number; unseen_dismissed: number; ocr_twin_closed: number }> {
   const sessions = await overstayCandidates(db, pauses);
-  if (sessions.length === 0) return { fired: 0, held: 0, unseen_dismissed: 0, ocr_twin_skipped: 0 };
+  if (sessions.length === 0) return { fired: 0, held: 0, unseen_dismissed: 0, ocr_twin_closed: 0 };
 
   let n = 0;
   // Overstays held because the renewal lookup failed; fed to the heartbeat so a lasting failure is seen.
@@ -356,7 +360,7 @@ async function overstayExpiry(pauses: PauseRead): Promise<{ fired: number; held:
   // Added 2026-11-30 (overstay_policy.ts): apartment overstays recorded
   // dismissed because no camera had seen the car for hours, and OCR twins.
   let unseenDismissed = 0;
-  let ocrTwinSkipped = 0;
+  let ocrTwinClosed = 0;
   const graceCutoffMs = Date.now() - OVERSTAY_GRACE_MINUTES * 60 * 1000;
   for (const s of sessions) {
     if (!s.visitor_pass_id) continue;
@@ -411,19 +415,48 @@ async function overstayExpiry(pauses: PauseRead): Promise<{ fired: number; held:
       console.warn(`overstay_hold session=${s.id} reason=${action.reason} (retried next tick)`);
       continue;
     }
-    // Added 2026-11-30 (owner decision): OCR twins. Another visit on this same
-    // parking pass already carries this pass's overstay (one car read as
-    // MFY7201 and MFY201 sent two emails 1 s apart): write none for this one.
-    // A failed read holds the overstay this tick (overstay_policy.ts).
-    const twin = await ocrTwinViolation(db, s, pass.valid_until);
-    if (twin === "unknown") {
+    // Added 2026-11-30 (owner decision): OCR twins. One car read as MFY7201
+    // and MFY201 holds two open visits on one parking pass and sent two
+    // emails 1 s apart. One visit per pass carries the overstay: the one seen
+    // most recently (ties: lowest id), so the unseen rule below is decided by
+    // the car's newest sighting, not by row order. Review fixes 2026-11-30:
+    //   • another visit on this pass already carries this pass's overstay:
+    //     close this one at its last sighting (no hold, no pass cancel), so the
+    //     misread plate holds no open visit, is not re-read every tick, and
+    //     cannot fire later if the office deletes the other violation;
+    //   • a fresher open twin with no violation yet: wait for it (next tick
+    //     this visit is closed as above);
+    //   • a failed read holds the overstay this tick (overstay_policy.ts).
+    // Overlapping ticks: the ranking is the same in both and a just-claimed
+    // twin (expired, violation not yet linked) still wins, so only one
+    // writes. Left open: a sighting that moves between the two ticks' reads.
+    const twins = await readOcrTwins(db, s, pass.valid_until);
+    if (twins === "unknown") {
       held++;
       console.warn(`overstay_hold session=${s.id} reason=ocr_twin_lookup_failed (retried next tick)`);
       continue;
     }
+    // Added 2026-11-30 (owner decision, "yes stop this to nstyle"): at an
+    // apartment, a car no camera has seen for APARTMENT_OVERSTAY_MAX_UNSEEN_HOURS
+    // has probably left unseen (gate cameras never re-read a parked car; the
+    // exit camera misses most exits). Its overstay is recorded already
+    // dismissed (auto_missed_stale) below; no tow email. Truck plazas and cars
+    // seen inside the window fire as before (overstay_policy.ts).
+    const unseen = overstayUnseen({
+      propertyType: propertyTypeOf(s), lastDetectedAt: s.last_detected_at, enteredAt: s.entered_at,
+      now: new Date(), maxUnseenHours: APARTMENT_OVERSTAY_MAX_UNSEEN_HOURS,
+    });
+    const twin = ocrTwinViolation(twins, unseen);
     if (twin !== null) {
-      ocrTwinSkipped++;
-      console.log(`overstay_skip session=${s.id} reason=ocr_twin pass=${s.visitor_pass_id} violation=${twin}`);
+      if (await closeStaleRenewalSession(db, s, new Date(), "ocr_twin")) {
+        ocrTwinClosed++;
+        console.log(`overstay_skip session=${s.id} reason=ocr_twin pass=${s.visitor_pass_id} violation=${twin} closed_at_last_sighting`);
+      }
+      continue;
+    }
+    const fresher = fresherOpenTwin(twins, s);
+    if (fresher) {
+      console.log(`overstay_wait session=${s.id} reason=ocr_twin_fresher pass=${s.visitor_pass_id} twin=${fresher.id}`);
       continue;
     }
     if (action.kind === "before_go_live") {
@@ -431,16 +464,8 @@ async function overstayExpiry(pauses: PauseRead): Promise<{ fired: number; held:
       console.log(`overstay_before_go_live session=${s.id} go_live_date=${action.goLiveDate} valid_until=${pass.valid_until}`);
       continue;
     }
-    // Added 2026-11-30 (owner decision, "yes stop this to nstyle"): at an
-    // apartment, a car no camera has seen for APARTMENT_OVERSTAY_MAX_UNSEEN_HOURS
-    // has probably left unseen (gate cameras never re-read a parked car; the
-    // exit camera misses most exits). Record the overstay already dismissed
-    // (auto_missed_stale), linked to the visit; no tow email. Truck plazas and
-    // cars seen inside the window fire as before (overstay_policy.ts).
-    const unseen = overstayUnseen({
-      propertyType: propertyTypeOf(s), lastDetectedAt: s.last_detected_at, enteredAt: s.entered_at,
-      now: new Date(), maxUnseenHours: APARTMENT_OVERSTAY_MAX_UNSEEN_HOURS,
-    });
+    // Unseen apartment car (see above): record the overstay already dismissed
+    // (auto_missed_stale), linked to the visit; no tow email.
     if (unseen) {
       if (await createViolationAndDispatch(s.property_id, s.plate_text, s.entry_plate_event_id, s.id, "registered", "overstay", { staleUnseen: { unseen, maxUnseenHours: APARTMENT_OVERSTAY_MAX_UNSEEN_HOURS } })) unseenDismissed++;
       console.log(`overstay_unseen session=${s.id} last_seen=${unseen.lastSeen} hours=${unseen.hours.toFixed(1)} recorded dismissed (auto_missed_stale), not sent`);
@@ -450,7 +475,7 @@ async function overstayExpiry(pauses: PauseRead): Promise<{ fired: number; held:
     await createViolationAndDispatch(s.property_id, s.plate_text, s.entry_plate_event_id, s.id, "registered", "overstay");
     n++;
   }
-  return { fired: n, held, unseen_dismissed: unseenDismissed, ocr_twin_skipped: ocrTwinSkipped };
+  return { fired: n, held, unseen_dismissed: unseenDismissed, ocr_twin_closed: ocrTwinClosed };
 }
 
 // Close registered sessions when an exit camera sighting fires. Silence-
@@ -789,7 +814,7 @@ function isRateLimit(status: number, errMsg: string): boolean {
   return /rate.?limit/i.test(errMsg) || /retry.?after/i.test(errMsg);
 }
 
-async function dispatchPendingViolations(budget: { remaining: number }): Promise<{ dispatched: number; left_before_tow: number; rate_limited: number; covered_close_failed: number; before_go_live: number; before_go_live_failed: number; pauses: PauseRead }> {
+async function dispatchPendingViolations(budget: { remaining: number }): Promise<{ dispatched: number; left_before_tow: number; rate_limited: number; covered_close_failed: number; before_go_live: number; before_go_live_failed: number; unseen_closed: number; unseen_failed: number; pauses: PauseRead }> {
   const cutoff = new Date(Date.now() - DISPATCH_HOLD_MINUTES * 60 * 1000).toISOString();
   // Queue signal is dispatched_at IS NULL — NOT sms_sent_at IS NULL (audit C1).
   // failDispatch used to stamp a sentinel sms_sent_at on cap-hit, so a
@@ -808,7 +833,7 @@ async function dispatchPendingViolations(budget: { remaining: number }): Promise
   const { rows: pending, pauses } = await pendingDispatchCandidates(db, {
     now: new Date(), cutoffIso: cutoff, maxAttempts: MAX_DISPATCH_ATTEMPTS, limit: 50, recentHours: APARTMENT_GRACE_STALE_HOURS,
   });
-  if (pending.length === 0) return { dispatched: 0, left_before_tow: 0, rate_limited: 0, covered_close_failed: 0, before_go_live: 0, before_go_live_failed: 0, pauses };
+  if (pending.length === 0) return { dispatched: 0, left_before_tow: 0, rate_limited: 0, covered_close_failed: 0, before_go_live: 0, before_go_live_failed: 0, unseen_closed: 0, unseen_failed: 0, pauses };
 
   let dispatched = 0;
   let leftBeforeTow = 0;
@@ -816,6 +841,8 @@ async function dispatchPendingViolations(budget: { remaining: number }): Promise
   let coveredCloseFailed = 0;
   let beforeGoLiveClosed = 0;
   let beforeGoLiveFailed = 0;
+  let unseenClosed = 0;
+  let unseenFailed = 0;
   const internalToken = Deno.env.get("INTERNAL_TOKEN") ?? "";
 
   for (const v of pending) {
@@ -831,8 +858,18 @@ async function dispatchPendingViolations(budget: { remaining: number }): Promise
     // A row an enforcement pause held also checks the session's exit, the
     // apartment exit's left_before_tow_at, and a parking pass that now covers
     // the car (pause_hold.ts pendingDecision).
-    const decision = await pendingDecision(db, v, pauses, new Date());
+    // Review fix 2026-11-30: also an apartment car no camera has seen for
+    // APARTMENT_OVERSTAY_MAX_UNSEEN_HOURS by now (a row a pause or failed
+    // sends held for hours): closed on auto_missed_stale, never sent.
+    const decision = await pendingDecision(db, v, pauses, new Date(), { maxUnseenHours: APARTMENT_OVERSTAY_MAX_UNSEEN_HOURS });
     if (decision.kind === "skip") continue;
+    if (decision.kind === "unseen") {
+      // Local DB write only, no send: does not consume the send budget.
+      const r = await dismissUnseenAtSend(db, v, decision.unseen, APARTMENT_OVERSTAY_MAX_UNSEEN_HOURS, new Date());
+      if (r === "closed") unseenClosed++;
+      else if (r === "failed") unseenFailed++;
+      continue;
+    }
     if (decision.kind === "before_go_live") {
       // Local DB write only, no send: does not consume the send budget.
       const r = await dismissBeforeGoLive(db, v, decision.goLiveDate, new Date());
@@ -925,7 +962,7 @@ async function dispatchPendingViolations(budget: { remaining: number }): Promise
     if (budget.remaining > 0 && DISPATCH_FANOUT_DELAY_MS > 0) await sleep(DISPATCH_FANOUT_DELAY_MS);
   }
 
-  return { dispatched, left_before_tow: leftBeforeTow, rate_limited: rateLimited, covered_close_failed: coveredCloseFailed, before_go_live: beforeGoLiveClosed, before_go_live_failed: beforeGoLiveFailed, pauses };
+  return { dispatched, left_before_tow: leftBeforeTow, rate_limited: rateLimited, covered_close_failed: coveredCloseFailed, before_go_live: beforeGoLiveClosed, before_go_live_failed: beforeGoLiveFailed, unseen_closed: unseenClosed, unseen_failed: unseenFailed, pauses };
 }
 
 // Increment dispatch_attempts; on cap-hit, stamp a sentinel sms_sent_at

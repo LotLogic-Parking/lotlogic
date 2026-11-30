@@ -25,6 +25,7 @@ import { excludePaused, heldThroughPause, readPauses, type PauseRead } from "../
 import { beforeGoLive } from "../_shared/go_live.ts";
 import { findCoveringPass } from "./boot_dispatch.ts";
 import { leftSignal, type LeftSignal } from "./dispatch_guard.ts";
+import { APARTMENT_OVERSTAY_MAX_UNSEEN_HOURS_DEFAULT, overstayUnseen, propertyTypeOf, type Unseen } from "./overstay_policy.ts";
 
 export type Cover = { kind: "pass" | "resident"; id: string };
 
@@ -149,8 +150,9 @@ export async function staleRenewalSession(db: SupabaseClient, s: OverstaySession
  * Close a stale renewal session (staleRenewalSession) at its last sighting,
  * as camera-snapshot closeLeftUnseen does: closed_clean, no exit event, no
  * pass cancellation, no hold. Guarded on state registered and still open.
+ * Also closes an OCR twin (overstay_policy.ts); `why` only labels the log.
  */
-export async function closeStaleRenewalSession(db: SupabaseClient, s: OverstaySession, now: Date): Promise<boolean> {
+export async function closeStaleRenewalSession(db: SupabaseClient, s: OverstaySession, now: Date, why = "renewal_reentry"): Promise<boolean> {
   const exitedAt = s.last_detected_at ?? s.entered_at ?? now.toISOString();
   const { data, error } = await db.from("plate_sessions")
     .update({ state: "closed_clean", exited_at: exitedAt, updated_at: now.toISOString() })
@@ -158,7 +160,7 @@ export async function closeStaleRenewalSession(db: SupabaseClient, s: OverstaySe
     .eq("state", "registered")
     .is("exited_at", null)
     .select("id");
-  if (error) { console.warn(`renewal_reentry close failed session=${s.id}: ${error.message}`); return false; }
+  if (error) { console.warn(`${why} close failed session=${s.id}: ${error.message}`); return false; }
   return !!data && data.length > 0;
 }
 
@@ -264,6 +266,7 @@ export type PendingDecision =
   | { kind: "left"; left: LeftSignal }
   | { kind: "covered"; cover: Cover; sessionId: string }
   | { kind: "before_go_live"; goLiveDate: string }
+  | { kind: "unseen"; unseen: Unseen }
   | { kind: "send" };
 
 /**
@@ -279,13 +282,21 @@ export type PendingDecision =
  * go-live, and so it does not keep a place in the 50-row queue. It comes
  * after the left / covered checks, which send nothing either: a covered car's
  * session must still be re-pointed at its new pass.
+ *
+ * Then (review fix 2026-11-30): at an apartment, a car no camera has seen for
+ * more than maxUnseenHours (the session's coalesce(last_detected_at,
+ * entered_at), as overstayExpiry checks it) is not emailed either
+ * (dismissUnseenAtSend closes it on auto_missed_stale). overstayExpiry checks
+ * this when it writes the overstay, but a row can wait much longer before it
+ * is sent: up to 72 h behind an enforcement pause, or across failed dispatch
+ * attempts. Every row, held or not, is checked at send time.
  */
-export async function pendingDecision(db: SupabaseClient, v: PendingViolation, pauses: PauseRead, now: Date): Promise<PendingDecision> {
+export async function pendingDecision(db: SupabaseClient, v: PendingViolation, pauses: PauseRead, now: Date, o: { maxUnseenHours?: number } = {}): Promise<PendingDecision> {
   const held = !!heldThroughPause(pauses, v.property_id, v.created_at);
-  let sess: { exit_hinted_at: string | null; exited_at: string | null; normalized_plate: string | null; plate_text: string | null; state: string | null } | null = null;
+  let sess: { exit_hinted_at: string | null; exited_at: string | null; normalized_plate: string | null; plate_text: string | null; state: string | null; last_detected_at?: string | null; entered_at?: string | null } | null = null;
   if (v.session_id) {
     const { data, error } = await db.from("plate_sessions")
-      .select("exit_hinted_at, exited_at, normalized_plate, plate_text, state")
+      .select("exit_hinted_at, exited_at, normalized_plate, plate_text, state, last_detected_at, entered_at")
       .eq("id", v.session_id)
       .maybeSingle();
     if (error) { console.warn("dispatchPending session fetch failed:", error.message); return { kind: "skip", reason: "session_fetch_failed" }; }
@@ -313,6 +324,13 @@ export async function pendingDecision(db: SupabaseClient, v: PendingViolation, p
   }
   const goLiveDate = goLiveDateOf(v);
   if (goLiveDate !== null && beforeGoLive(goLiveDate, v.created_at)) return { kind: "before_go_live", goLiveDate };
+  if (sess) {
+    const unseen = overstayUnseen({
+      propertyType: propertyTypeOf(v), lastDetectedAt: sess.last_detected_at ?? null, enteredAt: sess.entered_at ?? null,
+      now, maxUnseenHours: o.maxUnseenHours ?? APARTMENT_OVERSTAY_MAX_UNSEEN_HOURS_DEFAULT,
+    });
+    if (unseen) return { kind: "unseen", unseen };
+  }
   return { kind: "send" };
 }
 
