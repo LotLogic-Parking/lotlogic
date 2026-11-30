@@ -4753,6 +4753,14 @@
     .pp-more-item { width: 100%; min-height: 44px; padding: 0 12px; border: 0; border-radius: 8px; background: none; text-align: left; font: inherit; font-size: 14px; font-weight: 600; color: var(--text-primary); cursor: pointer; }
     .pp-more-item:hover, .pp-more-item:focus-visible { background: var(--bg-inset); }
     .pp-more-n { color: var(--text-muted); }
+    /* LotLogic's screen (a platform admin at an apartment): the office's
+       header, with More beside the Today | Vehicles switch. Its places take
+       Today's width. On a phone the tools are one row, so the list opens from
+       More's left edge, inside the screen. */
+    .ot-head-tools .pp-more { margin-bottom: 0; }
+    .ot-head-tools .pp-more-btn { min-height: 44px; }
+    @media (min-width: 1024px) { .page-content:has(.pp-office) { max-width: 1200px; } }
+    @media (max-width: 640px) { .ot-head-tools .pp-more-menu { right: auto; left: 0; min-width: 0; width: max-content; max-width: calc(100vw - 32px); } }
     .pp-panel { display: flex; flex-direction: column; gap: 14px; min-width: 0; scroll-margin-top: calc(72px + env(safe-area-inset-top)); }
     .pp-sub { align-self: flex-start; }
     .pp-now { display: flex; flex-direction: column; gap: 12px; }
