@@ -4665,6 +4665,160 @@
       .bottom-nav [role="tablist"]:has(> :nth-child(5)) .nav-label { font-size: 10px; letter-spacing: 0; text-transform: none; }
       .header-right:has(.header-switch) :is(.header-name, .conn-indicator) { display: none; }
     }
+    /* ── The property page, simplified (LotLogic and the tow company) ──────
+       Mockup approved 2026-11-30 (Property.dc.html, PropertyPhone.dc.html):
+       the header with the plate check, one "Needs attention" list, three
+       tabs, and on a phone a segmented Now / Passes / History row, cards two
+       across and its own bottom bar. src/pages/property/SimpleProperty.jsx,
+       lib/propertyPage.js, docs/property-page.md. Theme tokens only; no
+       camera, no fee. */
+    .pp { display: flex; flex-direction: column; gap: 16px; }
+    @media (min-width: 1024px) { .page-content:has(.pp) { max-width: 1200px; } }
+    .pp-backlink { align-self: flex-start; background: none; border: 0; padding: 0; min-height: 32px; color: var(--accent-text); font-size: 13px; font-weight: 700; cursor: pointer; font-family: inherit; }
+    .pp-head {
+      display: flex; flex-direction: column; gap: 14px; padding: 18px 20px;
+      background: var(--bg-card); border: 1px solid var(--border); border-radius: 14px;
+    }
+    .pp-head-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
+    .pp-head-id { flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+    .pp-head-name { margin: 0; font-size: 24px; font-weight: 800; line-height: 1.2; color: var(--text-primary); overflow-wrap: anywhere; }
+    .pp-head-sub { font-size: 13px; line-height: 1.4; color: var(--text-muted); overflow-wrap: anywhere; }
+    .pp-head-tools { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+    .pp-head-tools .pq-btn { min-height: 44px; }
+    .pp-settings-btn { display: inline-flex; align-items: center; gap: 6px; }
+    .pp-settings-btn[aria-pressed="true"] { border-color: var(--accent); color: var(--accent-text); }
+    /* The plate check as the header's search field. */
+    .ot-check--search { padding: 0; background: none; border: 0; border-radius: 0; gap: 8px; }
+    .ot-check--search .ot-check-form { position: relative; }
+    .ot-check--search .ot-check-icon { position: absolute; left: 14px; top: 50%; transform: translateY(-50%); color: var(--text-muted); pointer-events: none; }
+    .ot-check--search .req-plate-input { max-width: none; padding-left: 42px; min-height: 52px; letter-spacing: .04em; }
+    .ot-check--search .req-plate-input { font-size: 20px; }
+    .ot-check--search .req-plate-input::placeholder { font-family: 'Manrope', system-ui, sans-serif; font-size: 16px; font-weight: 500; letter-spacing: 0; text-transform: none; color: var(--text-muted); }
+
+    /* Needs attention: one row per thing, a coloured dot, the plate, one phrase, the way to it. */
+    .pp-att-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; padding: 14px 20px; border-bottom: 1px solid var(--border-subtle); }
+    .pp-att-head .ot-sec-title { flex: 1 1 auto; }
+    .pp-att-n { color: var(--text-muted); font-weight: 700; }
+    .pp-att-hint { font-size: 13px; color: var(--text-muted); }
+    .pp-att-list { list-style: none; margin: 0; padding: 0; }
+    .pp-att-row + .pp-att-row { border-top: 1px solid var(--border-subtle); }
+    .pp-att-btn {
+      width: 100%; min-height: 48px; display: flex; align-items: center; gap: 12px; padding: 10px 20px;
+      background: none; border: 0; text-align: left; cursor: pointer; font: inherit; color: var(--text-primary);
+    }
+    .pp-att-btn:hover { background: var(--bg-inset); }
+    .pp-att-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+    .pp-att-text { flex: 1 1 auto; min-width: 0; font-size: 14px; line-height: 1.4; color: var(--text-secondary); overflow-wrap: anywhere; }
+    .pp-att-plate { font-family: 'DM Mono', ui-monospace, 'Courier New', monospace; font-size: 15px; font-weight: 700; letter-spacing: .03em; color: var(--text-primary); }
+    .pp-att-go { flex: 0 0 auto; font-size: 13px; font-weight: 700; color: var(--accent-text); white-space: nowrap; }
+    .pp-att-empty { margin: 0; padding: 14px 20px; font-size: 14px; color: var(--text-muted); }
+    .pp-att-more { width: 100%; min-height: 44px; border: 0; border-top: 1px solid var(--border-subtle); background: none; color: var(--accent-text); font: inherit; font-weight: 700; cursor: pointer; }
+    .pp-dot { flex: 0 0 10px; width: 10px; height: 10px; border-radius: 50%; background: var(--text-muted); }
+    .pp-dot.is-red { background: #DC2626; }
+    .pp-dot.is-amber { background: #D97706; }
+    .pp-dot.is-blue { background: #2563EB; }
+    .pp-dot.is-boot { background: #EA580C; }
+    .pp-dot.is-gray { background: #64748B; }
+
+    /* The tabs: an underline row on a laptop, a segmented row on a phone. */
+    .pp-tabbar { display: flex; align-items: flex-end; gap: 8px; border-bottom: 1px solid var(--border); }
+    .pp-tabs { display: flex; gap: 4px; flex: 1 1 auto; min-width: 0; }
+    .pp-tab {
+      min-height: 46px; padding: 0 16px; border: 0; border-bottom: 3px solid transparent; background: none;
+      font: inherit; font-size: 15px; font-weight: 600; color: var(--text-muted); cursor: pointer; white-space: nowrap;
+    }
+    .pp-tab[aria-selected="true"] { color: var(--text-primary); border-bottom-color: var(--accent); font-weight: 700; }
+    .pp-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+    .pp-tab-short { display: none; }
+    .pp-head-status { display: none; font-size: 12px; font-weight: 700; color: var(--oc-green-ink); }
+    .pp-head-status.is-paused { color: var(--accent-text); }
+    .pp-head-status.is-starts { color: var(--text-muted); }
+    .pp-more { position: relative; flex: 0 0 auto; margin-bottom: 6px; }
+    .pp-more-btn { min-height: 40px; }
+    .pp-more-btn[aria-expanded="true"] { border-color: var(--accent); color: var(--accent-text); }
+    .pp-more-menu {
+      position: absolute; right: 0; top: calc(100% + 6px); z-index: 40; list-style: none; margin: 0; padding: 6px; min-width: 240px;
+      background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 12px 32px rgba(2,6,23,.25);
+    }
+    .pp-more-item { width: 100%; min-height: 44px; padding: 0 12px; border: 0; border-radius: 8px; background: none; text-align: left; font: inherit; font-size: 14px; font-weight: 600; color: var(--text-primary); cursor: pointer; }
+    .pp-more-item:hover, .pp-more-item:focus-visible { background: var(--bg-inset); }
+    .pp-more-n { color: var(--text-muted); }
+    .pp-panel { display: flex; flex-direction: column; gap: 14px; min-width: 0; scroll-margin-top: 72px; }
+    .pp-sub { align-self: flex-start; }
+    .pp-now { display: flex; flex-direction: column; gap: 12px; }
+    .pp-grid { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 14px; }
+    .pp-grid .oc-photo.ls-thumb { height: 140px; }
+    .pp-q { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 14px; color: var(--text-secondary); }
+    .pp-empty { margin: 0; padding: 16px; background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px; }
+    .pp-place-head { display: flex; align-items: center; gap: 12px; }
+    .pp-back { min-height: 40px; padding: 0 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-card); color: var(--text-primary); font: inherit; font-size: 14px; font-weight: 700; cursor: pointer; }
+
+    /* History: when · plate · what. */
+    .pp-history { list-style: none; margin: 0; padding: 0; }
+    .pp-history-row { display: grid; grid-template-columns: 150px 110px minmax(0, 1fr); gap: 12px; padding: 12px 20px; font-size: 14px; line-height: 1.4; }
+    .pp-history-row + .pp-history-row { border-top: 1px solid var(--border-subtle); }
+    .pp-history-when { color: var(--text-muted); font-variant-numeric: tabular-nums; }
+    .pp-history-plate { font-family: 'DM Mono', ui-monospace, 'Courier New', monospace; font-weight: 700; color: var(--text-primary); }
+    .pp-history-what { color: var(--text-secondary); overflow-wrap: anywhere; }
+
+    /* The plate list (every long-term plate on file) under Parking passes. */
+    .pp-plates { overflow: visible; }
+    .pp-plates-sum { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; min-height: 48px; padding: 12px 20px; cursor: pointer; font-weight: 800; color: var(--text-primary); }
+    .pp-plates-n { color: var(--text-muted); font-weight: 700; }
+    .pp-plates-hint { font-size: 13px; font-weight: 500; color: var(--text-muted); }
+    .pp-plates-body { padding: 0 16px 16px; display: flex; flex-direction: column; gap: 8px; }
+
+    /* The phone's bottom bar: Properties · Requests · Boots · Account. */
+    .pp-nav { display: none; }
+    @media (max-width: 640px) {
+      .pp { gap: 12px; }
+      .pp-head { padding: 14px 16px 12px; gap: 12px; border-radius: 12px; }
+      .pp-head-row { flex-wrap: nowrap; gap: 10px; }
+      .pp-head-id { flex: 1 1 auto; }
+      .pp-head-name { font-size: 20px; }
+      .pp-head-sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .pp-head-row .pp-enf { display: none; }
+      .pp-head-status { display: block; }
+      .pp-head-tools .pq-btn { padding-inline: 12px; }
+      .pp-add { min-width: 44px; font-size: 22px; line-height: 1; }
+      .pp-settings-words { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+      .pp-settings-btn { min-width: 44px; }
+      .pp-sub { width: auto; }
+      .pp-sub .pq-segment { flex: 0 0 auto; padding: 6px 14px; }
+      .pp-add-words { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+      .ot-check--search .req-plate-input { min-height: 50px; }
+      .pp-att-head { padding: 12px 14px; }
+      .pp-att-hint { display: none; }
+      .pp-att-btn { padding: 10px 14px; }
+      .pp-tabbar { border-bottom: 0; gap: 6px; align-items: stretch; }
+      .pp-tabs { gap: 0; background: var(--bg-inset); border: 1px solid var(--border); border-radius: 12px; padding: 3px; }
+      .pp-tab { flex: 1 1 0; min-width: 0; min-height: 44px; padding: 0 6px; border: 0; border-radius: 9px; font-size: 14px; }
+      .pp-tab[aria-selected="true"] { background: var(--bg-card); box-shadow: 0 1px 2px rgba(2,6,23,.18); }
+      .pp-tab-long { display: none; }
+      .pp-tab-short { display: inline; }
+      .pp-more { margin-bottom: 0; }
+      .pp-more-btn { min-height: 52px; padding-inline: 12px; }
+      .pp-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+      .pp-grid .oc-photo.ls-thumb { height: auto; aspect-ratio: 4 / 3; }
+      .pp-history-row { grid-template-columns: 1fr; gap: 2px; padding: 10px 14px; }
+      .pp-plates-sum { padding: 12px 14px; }
+      .pp-plates-body { padding: 0 10px 12px; }
+      .pp-nav {
+        position: fixed; left: 0; right: 0; bottom: 0; z-index: 50;
+        display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr);
+        background: var(--bg-card); border-top: 1px solid var(--border);
+        padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+      }
+      .pp-nav-item {
+        min-height: 56px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+        border: 0; background: none; font: inherit; font-size: 12px; font-weight: 600; color: var(--text-muted); cursor: pointer;
+      }
+      .pp-nav-item.is-current { color: var(--accent-text); font-weight: 700; }
+      .pp-nav-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+      /* While this page is open its bar stands in for the app's own. */
+      .app:has(.pp-nav) .bottom-nav { display: none; }
+    }
+
     /* "View as Partner" (owners and admins, never the office): the token
        button, not the old purple one. */
     .header-switch-btn { min-height: 36px; gap: 6px; white-space: nowrap; }

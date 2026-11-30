@@ -1194,6 +1194,7 @@ export function App() {
             partners={partners}
             onViewAs={handleViewAs}
             onNavigate={setTab}
+            appTabs={navTabs.map(t => t.id)}
             initialOpenId={deepLink.property || null}
             initialSection={deepLink.section}
             request={deepLink.request}
@@ -1210,6 +1211,8 @@ export function App() {
           {tab === 'lots' && !truck && !adminTable && <ALPRPropertiesPage
             user={effectiveUser}
             impersonating={!!viewAs}
+            appTabs={navTabs.map(t => t.id)}
+            onNavigate={(id) => { clearDeepLink(); setTab(id); }}
             initialSelectedId={deepLink.property || ((isOwner && !isPlatformAdmin && (properties || []).length === 1 && !isClassicOffice(properties[0])) ? properties[0].id : undefined)}
             initialSection={deepLink.section}
             request={deepLink.request}

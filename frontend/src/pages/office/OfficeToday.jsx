@@ -155,11 +155,14 @@ function CarsHere({ presence, failed, onRetry, now, bootPlates, openViewer }) {
   );
 }
 
-function PlateCheck({ property, presence, holds, canRequest, onTow }) {
+// Also the property page's header search for LotLogic and the tow company
+// (`search`: the label read aloud only, a placeholder, no focus on mount, and
+// `verdictFor` for its own words). Today passes neither.
+export function PlateCheck({ property, presence, holds, canRequest, onTow, search = false, verdictFor = plateVerdict }) {
   const [plate, setPlate] = useState('');
   const [state, setState] = useState({ status: 'idle' });
   const inputRef = useRef(null);
-  useEffect(() => { inputRef.current?.focus(); }, []);
+  useEffect(() => { if (!search) inputRef.current?.focus(); }, [search]);
 
   const check = useCallback(async (e) => {
     e.preventDefault();
@@ -169,16 +172,17 @@ function PlateCheck({ property, presence, holds, canRequest, onTow }) {
     try {
       const rows = queueRows(await getPermits(property.id));
       const found = findPlate(typed, { permitsRows: rows, onProperty: presence?.on_property || [], holds, now: Date.now() });
-      setState({ status: 'done', plate: typed, found, verdict: plateVerdict(found, property.name) });
+      setState({ status: 'done', plate: typed, found, verdict: verdictFor(found, property.name) });
     } catch {
       setState({ status: 'error' });
     }
-  }, [plate, property, presence, holds]);
+  }, [plate, property, presence, holds, verdictFor]);
 
   return (
-    <form id="ot-check" className="ot-check" aria-label="Check a plate" onSubmit={check}>
-      <label className="pq-label" htmlFor="ot-plate">Plate</label>
+    <form id="ot-check" className={`ot-check${search ? ' ot-check--search' : ''}`} role={search ? 'search' : undefined} aria-label="Check a plate" onSubmit={check}>
+      <label className={search ? 'pq-sr' : 'pq-label'} htmlFor="ot-plate">{search ? 'Check a plate' : 'Plate'}</label>
       <div className="ot-check-form">
+        {search && <svg className="ot-check-icon" aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="11" cy="11" r="7" /><path d="M20 20l-3.5-3.5" /></svg>}
         <input
           id="ot-plate"
           ref={inputRef}
@@ -190,6 +194,7 @@ function PlateCheck({ property, presence, holds, canRequest, onTow }) {
           spellCheck={false}
           maxLength={10}
           enterKeyHint="search"
+          placeholder={search ? 'Check a plate' : undefined}
           aria-invalid={state.status === 'empty' ? 'true' : undefined}
           aria-describedby="ot-check-result"
         />

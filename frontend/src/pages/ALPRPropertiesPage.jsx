@@ -25,6 +25,10 @@ const ALPRPropertyDetailPage = lazyPage(() => import('./ALPRPropertyDetailPage.j
 export function ALPRPropertiesPage({
   user,
   impersonating = false,
+  // The app's bottom-nav tab ids and the way to open one, for the property
+  // page's phone navigation (ALPRPropertyDetailPage `appTabs` / `onNavigate`).
+  appTabs = [],
+  onNavigate = null,
   initialSelectedId = null,
   initialSection = null,
   request = null,
@@ -226,6 +230,9 @@ export function ALPRPropertiesPage({
     firstrun={selectedId === initialSelectedId ? firstrun : false}
     verify={selectedId === initialSelectedId ? verify : false}
     onNeedVerify={onNeedVerify}
+    appTabs={appTabs}
+    onNavigate={onNavigate}
+    impersonating={impersonating}
   /></React.Suspense></ErrorBoundary>;
 
   if (loading) return <div className="page-enter"><div style={{textAlign:'center',padding:40,color:'var(--text-muted)'}}>Loading properties...</div></div>;
