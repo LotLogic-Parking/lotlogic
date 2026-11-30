@@ -1214,6 +1214,7 @@ export function App() {
             // The app's own Requests badge: a property page's phone bar hides
             // the app's bar, so it carries the same count on its Requests.
             requestsBadge={requestsBadge}
+            onBadgeChange={bumpRequestsBadge}
             onNavigate={(id) => { clearDeepLink(); setTab(id); }}
             initialSelectedId={deepLink.property || ((isOwner && !isPlatformAdmin && (properties || []).length === 1 && !isClassicOffice(properties[0])) ? properties[0].id : undefined)}
             initialSection={deepLink.section}

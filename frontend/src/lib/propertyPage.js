@@ -481,16 +481,37 @@ export function buildHistory({ events = null, permits = null, requests = null, n
  * Properties · Requests · Boots · Account, each mapped to a place that exists
  * for this login, and left out when it does not.
  *   Properties  the property list (`onBack`); left out when there is none to go back to
- *   Requests    this property's Requests (both roles have it on an apartment)
+ *   Requests    the app's Requests tab for a login that has one (the tow company): it carries
+ *               that tab's badge, counted across every property with the confirm cards and
+ *               join requests, so it opens the list that count is of. Otherwise this
+ *               property's Requests (More › Requests holds it for both roles either way).
  *   Boots       the app's Enforcement tab, only for the logins that have it
  *   Account     the app's Account tab
+ * `current` is the page's place ('requests' on this property's Requests); Requests is lit
+ * there only when it is the item that opens it.
  */
 export function bottomNavItems({ canGoBack = false, appTabs = [], current = null } = {}) {
   const tabs = new Set(Array.isArray(appTabs) ? appTabs : []);
+  const appRequests = tabs.has('requests');
   const items = [];
   if (canGoBack) items.push({ id: 'properties', label: 'Properties', to: { back: true } });
-  items.push({ id: 'requests', label: 'Requests', to: { view: 'requests' } });
+  items.push({ id: 'requests', label: 'Requests', to: appRequests ? { nav: 'requests' } : { view: 'requests' } });
   if (tabs.has('enforcement')) items.push({ id: 'boots', label: 'Boots', to: { nav: 'enforcement' } });
   if (tabs.has('account')) items.push({ id: 'account', label: 'Account', to: { nav: 'account' } });
-  return items.map(i => ({ ...i, current: current ? i.id === current : i.id === 'properties' }));
+  const lit = !current || (current === 'requests' && appRequests) ? 'properties' : current;
+  return items.map(i => ({ ...i, current: i.id === lit }));
+}
+
+/**
+ * What the app's Requests badge counts in one property's active list (lib/partnerRequests.js
+ * countActionable: the live tows and photos, never the holds), as one string. The page hands
+ * the app a change whenever it differs from the last list's, so the badge follows a write
+ * made on this property's Requests at once, as it does on the app's own Requests.
+ */
+export function requestsBadgeKey(items) {
+  return (Array.isArray(items) ? items : [])
+    .filter(r => r && (r.kind === 'tow' || r.kind === 'photo') && (!r.status || r.status === 'active'))
+    .map(r => String(r.id))
+    .sort()
+    .join(',');
 }

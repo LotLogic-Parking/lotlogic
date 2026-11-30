@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {
   ATTENTION_PREVIEW, CAR_STATUS_TEXT, PP_TABS, allowedView, attentionShown, bottomNavItems, buildAttention, buildHistory,
   carLineFor, checkVerdict, headerLine, historyViewsFor, moreItemsFor, nowChips, nowViewsFor, pageModeFor, pagePolls, reviewEvents, reviewPlates, stuckPlates,
-  reviewLabel, viewForSection, whenLabel,
+  requestsBadgeKey, reviewLabel, viewForSection, whenLabel,
 } from '../src/lib/propertyPage.js';
 
 const NOW = Date.parse('2026-11-29T20:45:00Z'); // Sun 3:45 PM in Charlotte
@@ -241,10 +241,32 @@ test('bottomNavItems: Properties · Requests · Boots · Account, only where the
   assert.deepEqual(admin.map(i => i.label), ['Properties', 'Requests', 'Boots', 'Account']);
   assert.deepEqual(admin.map(i => i.current), [true, false, false, false]);
   assert.deepEqual(admin.find(i => i.id === 'boots').to, { nav: 'enforcement' });
+  // A login without the app's Requests tab (LotLogic): Requests is this property's, and lit while it is open.
+  assert.deepEqual(admin.find(i => i.id === 'requests').to, { view: 'requests' });
+  assert.deepEqual(bottomNavItems({ canGoBack: true, appTabs: ['lots', 'account'], current: 'requests' }).map(i => i.current), [false, true, false]);
+  // The tow company has the app's Requests tab, whose badge the bar carries (every property, the confirm
+  // cards, the join requests): Requests opens that tab, so the count and the list it opens agree.
   const partner = bottomNavItems({ canGoBack: true, appTabs: ['lots', 'requests', 'lookup', 'activity', 'account'], current: 'requests' });
   assert.deepEqual(partner.map(i => i.label), ['Properties', 'Requests', 'Account']);
-  assert.deepEqual(partner.map(i => i.current), [false, true, false]);
+  assert.deepEqual(partner.find(i => i.id === 'requests').to, { nav: 'requests' });
+  // This property's Requests place is not the app's Requests: the bar keeps Properties lit there.
+  assert.deepEqual(partner.map(i => i.current), [true, false, false]);
   assert.deepEqual(bottomNavItems({}).map(i => i.label), ['Requests']);
+  assert.deepEqual(bottomNavItems({}).find(i => i.id === 'requests').to, { view: 'requests' });
+});
+
+test('requestsBadgeKey: changes exactly when what the app\'s Requests badge counts changes', () => {
+  const tow = { id: 't1', kind: 'tow', status: 'active' };
+  const photo = { id: 'p1', kind: 'photo' };
+  const hold = { id: 'h1', kind: 'hold', status: 'active' };
+  const base = requestsBadgeKey([tow, photo, hold]);
+  assert.equal(requestsBadgeKey([photo, hold, tow]), base);                         // order does not matter
+  assert.equal(requestsBadgeKey([tow, photo]), base);                               // holds are not counted
+  assert.equal(requestsBadgeKey([tow, photo, hold, { id: 'h2', kind: 'hold' }]), base);
+  assert.notEqual(requestsBadgeKey([tow]), base);                                   // a photo fulfilled
+  assert.notEqual(requestsBadgeKey([tow, photo, { id: 't2', kind: 'tow' }]), base); // a tow placed
+  assert.notEqual(requestsBadgeKey([{ ...tow, status: 'fulfilled' }, photo]), base);
+  assert.equal(requestsBadgeKey(null), requestsBadgeKey([]));
 });
 
 test('pagePolls: the page stops a read while the open view reads it itself and hands it up', () => {

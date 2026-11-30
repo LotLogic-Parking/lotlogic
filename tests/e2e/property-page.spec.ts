@@ -514,6 +514,7 @@ test.describe('Property page on an iPhone', () => {
 
 // ── The tow company's version (N Style Towing, signed in as its admin): Mayfield has cameras, Fort Mill none ──
 const FORT_MILL = PROPERTIES.fortMill;
+const FORT_MILL_TOW = 'T-2049';   // the one thing waiting on the tow company (dashboardWorld.ts)
 const NO_MONEY = /\$\s?\d|\bfees?\b|\brevenue\b|\bearnings\b|\bbilling\b|\binvoices?\b/i;
 
 async function openAsTowCompany(page: Page, p = MAYFIELD) {
@@ -682,6 +683,37 @@ test.describe('Property page on a phone, as the tow company', () => {
       const text = `${await page.locator('#main-content').innerText()} ${await bar.innerText()}`;
       expect(text).not.toMatch(NO_MONEY);
       expect(text).not.toMatch(/\bcameras?\b/i);
+
+      // The count is of the app's Requests, so Requests opens the app's Requests, where Fort Mill's tow is.
+      await requests.click();
+      await expect(page.getByRole('tablist', { name: 'Filter requests' })).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByText(FORT_MILL_TOW).first()).toBeVisible({ timeout: 30_000 });
+      await expect(simple(page)).toHaveCount(0);
+      await settle(page, world);
+      expectClean(world);
+    });
+
+    test('the bar\'s badge follows a change seen on this property\'s Requests at once, not a minute later', async ({ page }) => {
+      await page.setViewportSize(PHONE);
+      const world = createWorld('partner');
+      await page.clock.install({ time: world.now });
+      await enter(page, server.origin, world, { clock: false, path: `/app?property=${FORT_MILL.id}` });
+      await expect(simple(page)).toBeVisible({ timeout: 30_000 });
+      const badge = page.getByTestId('pp-bottom-nav').getByRole('button', { name: /^Requests/ }).locator('.pp-nav-badge');
+      await expect(badge).toHaveText('1', { timeout: 30_000 });
+      await page.getByRole('button', { name: 'More', exact: true }).click();
+      await page.getByTestId('pp-more-menu').getByRole('button', { name: /^Requests/ }).click();
+      await expect(page.getByTestId('pp-panel-requests').getByText(FORT_MILL_TOW).first()).toBeVisible({ timeout: 30_000 });
+      await settle(page, world);
+      const badgeReads = () => world.calls.filter((c) => c.method === 'GET' && c.path === '/partner/properties').length;
+      const before = badgeReads();
+
+      // The tow is taken care of; this property's Requests sees it on its next read (every 30 s).
+      Object.assign(world.requests.find((r) => r.ref === FORT_MILL_TOW)!, { status: 'fulfilled', resolution: 'towed', resolved_at: world.now.toISOString() });
+      await page.clock.runFor(31_000);
+      await settle(page, world);
+      expect(badgeReads()).toBe(before + 1);                     // the app re-counted then, not on its own minute
+      await expect(badge).toHaveCount(0);
       expectClean(world);
     });
 

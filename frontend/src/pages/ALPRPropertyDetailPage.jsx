@@ -35,7 +35,7 @@ import { OfficeVehicles } from './office/OfficeVehicles.jsx';
 import { RegisterPassModal } from '../ui/RegisterPassModal.jsx';
 import {
   PLACE_TITLES, TAB_IDS, allowedView, buildAttention, buildHistory, headerLine, historyViewsFor, moreItemsFor, nowViewsFor,
-  pageModeFor, pagePolls, reviewLabel, reviewPlates, stuckPlates, viewForSection,
+  pageModeFor, pagePolls, requestsBadgeKey, reviewLabel, reviewPlates, stuckPlates, viewForSection,
 } from '../lib/propertyPage.js';
 import {
   AttentionList, HistoryList, NowCards, PlaceHead, PropertyBottomNav, PropertyHeader, PropertyTabs, SubSwitch,
@@ -405,6 +405,9 @@ export function ALPRPropertyDetailPage({
   // The app's Requests badge (App.jsx: a tow company's open tows and photos
   // across every property, …). The phone bar hides the app's, so it shows it.
   requestsBadge = 0,
+  // App.jsx's re-count of that badge, called when this property's Requests
+  // list changes what it counts (as the app's own Requests page does).
+  onBadgeChange = null,
   // "View as Partner": the admin's token, the tow company's view. The tow
   // company's own "+ Parking pass" would 404 on that token, so it is left out.
   impersonating = false,
@@ -1013,6 +1016,17 @@ export function ALPRPropertyDetailPage({
   // removes or approves is read again at once instead of on the next minute's
   // poll (a no-op on the other pages, where the feeds do not read).
   const passesChanged = () => { feeds.loadPermits(); };
+  // This property's Requests hands up each active list it reads. When what the
+  // app's Requests badge counts in it changes (a tow placed, a photo sent), the
+  // app re-counts now, as after a write on its own Requests page.
+  const badgeKeyRef = useRef(null);
+  const { takeRequests } = feeds;
+  const takeActiveRequests = useCallback((items) => {
+    takeRequests(items);
+    const key = requestsBadgeKey(items);
+    if (badgeKeyRef.current !== null && key !== badgeKeyRef.current) onBadgeChange?.();
+    badgeKeyRef.current = key;
+  }, [takeRequests, onBadgeChange]);
   const appTabsList = Array.isArray(appTabs) ? appTabs : [];
   // The simplified page counts and lists plates (one row per plate, every
   // plate), the same set its "Needs attention" rows come from.
@@ -1055,7 +1069,7 @@ export function ALPRPropertyDetailPage({
             role={property?.role || (user?._role === 'partner' ? 'partner' : 'viewer')}
             onNeedVerify={onNeedVerify}
             request={simple ? (openRequestId ?? request) : request}
-            onActive={simple ? feeds.takeRequests : undefined}
+            onActive={simple ? takeActiveRequests : undefined}
             upload={upload}
             prefill={requestPrefill}
             addToast={addToast}
