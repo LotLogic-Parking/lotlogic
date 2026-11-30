@@ -58,7 +58,7 @@ import { sameVehicle } from "../camera-snapshot/plate_identity.ts";
 import { excludePaused, heldThroughPause, inList, type PauseRead } from "../_shared/pause.ts";
 import { GO_LIVE_TZ, startOfDayET, todayET } from "../_shared/go_live.ts";
 import { clockET, clockETFrom } from "./clock_et.ts";
-import { type ApprovalDeps, type ApprovalRequestRow, newApprovalCounters, readApprovalState, requestApproval, settleRequests } from "./boot_approval.ts";
+import { type ApprovalDeps, type ApprovalRequestRow, linkViolation, newApprovalCounters, readApprovalState, requestApproval, settleRequests } from "./boot_approval.ts";
 export { GO_LIVE_TZ, startOfDayET, todayET };
 
 export const GRACE_DISPATCH_MINUTES_DEFAULT = 10;
@@ -394,6 +394,14 @@ export async function bootDispatch(deps: BootDeps): Promise<{ dispatched: number
         return { kind: "send", pauseEndedAt };
       },
       send: (req, s, pauseEndedAt) => claimAndDispatch(deps, out, s, { pauseEndedAt, approvedAt: req.decided_at, requestId: req.id }),
+      bootViolationFor: async (s: OpenSession) => {
+        const r = await db.from("alpr_violations").select("id").eq("session_id", s.id).eq("action_channel", BOOT_CHANNEL).limit(1);
+        if (r.error) {
+          console.warn(`boot_approval_violation_read_failed session=${s.id} err=${String((r.error as { message?: string }).message ?? r.error).slice(0, 200)}`);
+          return "unknown";
+        }
+        return ((r.data ?? []) as Array<{ id: string }>)[0]?.id ?? null;
+      },
     });
   }
 
@@ -490,6 +498,11 @@ async function claimAndDispatch(
   }).select("id").single();
   if (vIns.error) throw vIns.error;
   const violationId = vIns.data.id as string;
+  // Link the approval request before anything else, so no crash after the text can leave it unlinked.
+  if (opts.requestId) {
+    const link = await linkViolation(db, opts.requestId, violationId, nowIso);
+    if (link.error) console.warn(`boot_approval_link_failed request=${opts.requestId} violation=${violationId} err=${String((link.error as { message?: string }).message ?? link.error).slice(0, 200)}`);
+  }
   const sUpd = await db.from("plate_sessions").update({ violation_id: violationId, updated_at: nowIso }).eq("id", s.id);
   if (sUpd.error) throw sUpd.error;
 

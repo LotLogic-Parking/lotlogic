@@ -266,6 +266,91 @@ Deno.test("approved during an active pause: held (still approved, no text), then
   assertEquals(t.boot_approval_requests[0].violation_id, t.alpr_violations[0].id);
 });
 
+// ── an approved request the sweep already texted (review 2026-11-29) ──────
+
+Deno.test("approved and already texted (the run died before linking): linked to that violation, never cancelled, no second text", async () => {
+  for (const after of [{}, { exited_at: "2026-11-11T20:40:00Z" }, { state: "registered" }]) {
+    const t = world([car("car1", "p1", "2026-11-11T20:12:00Z")]);
+    await tick(t, NOW);
+    decide(t, "car1", "approved", "2026-11-11T20:30:00Z");
+    // What a run that claimed, recorded and texted, then died before the link, leaves behind.
+    t.alpr_violations.push({ id: "vb1", session_id: "car1", action_channel: "boot_sms", status: "dispatched", property_id: "p1" });
+    Object.assign(t.plate_sessions[0], { state: "expired", violation_id: "vb1", ...after });
+    const r = await tick(t, at("2026-11-11T20:41:00Z"));
+    const req = t.boot_approval_requests[0];
+    assertEquals([req.status, req.cancel_reason ?? null, req.violation_id], ["approved", null, "vb1"], JSON.stringify(after));
+    assertEquals([r.sent.length, r.counters.cancelled, r.counters.expired, t.alpr_violations.length], [0, 0, 0, 1]);
+  }
+});
+
+Deno.test("approved, session claimed but no boot violation for it: still cancelled 'gone' (nothing was texted)", async () => {
+  const t = world([car("car1", "p1", "2026-11-11T20:12:00Z")]);
+  await tick(t, NOW);
+  decide(t, "car1", "approved", "2026-11-11T20:30:00Z");
+  t.alpr_violations.push({ id: "tow1", session_id: "car1", action_channel: "email", status: "pending", property_id: "p1" });
+  Object.assign(t.plate_sessions[0], { state: "expired", violation_id: "tow1" });
+  const r = await tick(t, at("2026-11-11T20:31:00Z"));
+  assertEquals([t.boot_approval_requests[0].status, t.boot_approval_requests[0].cancel_reason, t.boot_approval_requests[0].violation_id ?? null], ["cancelled", "gone", null]);
+  assertEquals([r.sent.length, r.counters.cancelled], [0, 1]);
+});
+
+Deno.test("approved, visit claimed, boot violations unreadable this tick: left approved (decided next tick), never cancelled", async () => {
+  const t = world([car("car1", "p1", "2026-11-11T20:12:00Z")]);
+  await tick(t, NOW);
+  decide(t, "car1", "approved", "2026-11-11T20:30:00Z");
+  Object.assign(t.plate_sessions[0], { state: "expired", violation_id: "vb1" });
+  const r = await tick(t, at("2026-11-11T20:31:00Z"), { readErrors: { alpr_violations: { code: "57014", message: "statement timeout" } } });
+  assertEquals([t.boot_approval_requests[0].status, r.counters.cancelled, r.sent.length], ["approved", 0, 0]);
+});
+
+Deno.test("approve: the request is linked to the violation before the boot team is texted", async () => {
+  const t = world([car("car1", "p1", "2026-11-11T20:12:00Z")]);
+  await tick(t, NOW);
+  decide(t, "car1", "approved", "2026-11-11T20:30:00Z");
+  const seen: unknown[] = [];
+  await bootDispatch({
+    db: fakeDb(t), phones: ["+19712957521"], twilio: null, now: at("2026-11-11T20:31:00Z"),
+    send: () => { seen.push(t.boot_approval_requests[0].violation_id ?? null); return Promise.resolve({ ok: true, status: 201 }); },
+    approval: { counters: newApprovalCounters(), sendEmail: () => Promise.resolve({ ok: true }) },
+  });
+  assertEquals(seen, [t.alpr_violations[0].id]);
+});
+
+Deno.test("overlapping ticks: another tick cancels the request while this one is texting; the link puts it back to approved", async () => {
+  const t = world([car("car1", "p1", "2026-11-11T20:12:00Z")]);
+  await tick(t, NOW);
+  decide(t, "car1", "approved", "2026-11-11T20:30:00Z");
+  const base = fakeDb(t);
+  // The other tick's close(..., 'cancelled', 'gone') lands between this tick's claim and its link.
+  const db = {
+    from(table: string) {
+      if (table === "alpr_violations" && t.boot_approval_requests[0].status === "approved" && t.plate_sessions[0].state === "expired") {
+        Object.assign(t.boot_approval_requests[0], { status: "cancelled", cancel_reason: "gone" });
+      }
+      return base.from(table);
+    },
+  // deno-lint-ignore no-explicit-any
+  } as any;
+  const sent: string[] = [];
+  await bootDispatch({
+    db, phones: ["+19712957521"], twilio: null, now: at("2026-11-11T20:31:00Z"),
+    send: (_to, body) => { sent.push(body); return Promise.resolve({ ok: true, status: 201 }); },
+    approval: { counters: newApprovalCounters(), sendEmail: () => Promise.resolve({ ok: true }) },
+  });
+  const req = t.boot_approval_requests[0];
+  assertEquals(sent.length, 1);
+  assertEquals([req.status, req.cancel_reason ?? null, req.violation_id], ["approved", null, t.alpr_violations[0].id]);
+});
+
+Deno.test("a denied request is never flipped to approved by a link", async () => {
+  const t = world([car("car1", "p1", "2026-11-11T20:12:00Z")]);
+  await tick(t, NOW);
+  decide(t, "car1", "denied", "2026-11-11T20:30:00Z");
+  const { linkViolation } = await import("./boot_approval.ts");
+  await linkViolation(fakeDb(t), t.boot_approval_requests[0].id as string, "vX", "2026-11-11T20:31:00Z");
+  assertEquals([t.boot_approval_requests[0].status, t.boot_approval_requests[0].violation_id ?? null], ["denied", null]);
+});
+
 // ── before the migration, and failed reads ──────────────────────────────
 
 Deno.test("migration not applied (column and table missing): no approval properties, the car is texted exactly as today", async () => {

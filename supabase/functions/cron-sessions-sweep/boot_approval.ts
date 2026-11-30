@@ -257,6 +257,20 @@ export function mootReason(s: ApprovalSession | null | undefined): "registered" 
   return null;
 }
 
+/**
+ * Link an approved request to the boot violation it was texted under. Called
+ * right after the violation is recorded, before the text (claimAndDispatch),
+ * and again after. It also sets the request back to approved: another tick
+ * may have read the claimed visit as gone and cancelled or expired the
+ * request in between, and the text is going out (review 2026-11-29). A
+ * denied request is never touched.
+ */
+export async function linkViolation(db: SupabaseClient, requestId: string, violationId: string, nowIso: string) {
+  return await db.from(BOOT_APPROVAL_TABLE)
+    .update({ violation_id: violationId, status: "approved", cancel_reason: null, updated_at: nowIso })
+    .eq("id", requestId).in("status", ["approved", "cancelled", "expired"]);
+}
+
 /** What to do with an approved request whose visit is still open, decided by bootDispatch's gates. */
 export type ApprovedGate = { kind: "hold" } | { kind: "late" } | { kind: "send"; pauseEndedAt: string | null };
 
@@ -269,6 +283,12 @@ export async function settleRequests<S extends ApprovalSession>(a: {
   gate: (req: ApprovalRequestRow, s: S) => ApprovedGate;
   /** Claim + text through bootDispatch's own path; the violation id, or null if the claim was lost. */
   send: (req: ApprovalRequestRow, s: S, pauseEndedAt: string | null) => Promise<{ violationId: string; sent: boolean } | null>;
+  /**
+   * The boot violation already recorded for this visit, if any: a run that
+   * texted it but died before linking the request, or one still mid-text in
+   * an overlapping tick. "unknown" when it could not be read.
+   */
+  bootViolationFor?: (s: S) => Promise<string | null | "unknown">;
 }): Promise<void> {
   const { db, now, counters } = a;
   const nowIso = now.toISOString();
@@ -293,13 +313,24 @@ export async function settleRequests<S extends ApprovalSession>(a: {
       continue;
     }
     if (req.status !== "approved") continue;
+    if (moot && s && a.bootViolationFor) {
+      // Already texted under this approval: done, not moot. Link it; never tell the office "will not be booted".
+      const v = await a.bootViolationFor(s);
+      if (v === "unknown") continue; // decide next tick
+      if (v) {
+        const link = await linkViolation(db, req.id, v, nowIso);
+        if (link.error) throw link.error;
+        console.log(`boot_approval_linked request=${req.id} session=${req.session_id} violation=${v}`);
+        continue;
+      }
+    }
     if (moot) { await close(req, "cancelled", moot); continue; }
     const g = a.gate(req, s!);
     if (g.kind === "hold") continue;
     if (g.kind === "late") { await close(req, "expired", "late"); continue; }
     const r = await a.send(req, s!, g.pauseEndedAt);
     if (!r) continue; // the visit moved under us; next tick it reads as moot
-    const link = await db.from(BOOT_APPROVAL_TABLE).update({ violation_id: r.violationId, updated_at: nowIso }).eq("id", req.id);
+    const link = await linkViolation(db, req.id, r.violationId, nowIso);
     if (link.error) throw link.error;
     if (r.sent) counters.sent_after_ok++;
   }
