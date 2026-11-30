@@ -16,16 +16,64 @@
 // later), so code that wants to scroll the page (RequestComposer's prefill)
 // never fights a lock.
 //
+// Pull-to-refresh: the iPhone app's WebView has the native pull-to-refresh on
+// (lotlogic-app/app/web.tsx `pullToRefreshEnabled`). With the body pinned, the
+// WebView's own scroll view always sits at its top while a pop-up is open, so
+// a downward drag anywhere that is not a scrollable box with room to scroll
+// up (a sheet's header, its footer, a short step) reaches the native refresh
+// control, which reloads the page and throws away a half-filled form. While
+// locked, a non-passive touchmove guard cancels any vertical drag that no box
+// under the finger can take (`touchMayScroll`), so the drag never reaches the
+// WebView's scroll view. Sideways drags and pinches are left alone.
+//
 // No React and no DOM at import time: `createScrollLock(win)` takes the window
 // it works on, so scripts/scrollLock.test.mjs can drive it with a fake one.
 
 const PROPS = ['position', 'top', 'left', 'right', 'width', 'overflow', 'paddingRight'];
 const queue = typeof queueMicrotask === 'function' ? queueMicrotask : (fn) => Promise.resolve().then(fn);
+const SCROLLS = /(auto|scroll|overlay)/;
+
+/**
+ * Can a drag of (dx, dy) pixels starting on `target` scroll something inside
+ * the page, short of `stop` (the body)? dy > 0 is the finger moving down, which
+ * scrolls a box toward its top. `overflowY(el)` gives an element's computed
+ * overflow-y. A sideways drag (|dx| > |dy|) or no vertical movement is always
+ * allowed: it cannot pull the page down.
+ */
+export function touchMayScroll(target, dx, dy, overflowY, stop) {
+  if (!dy || Math.abs(dx) > Math.abs(dy)) return true;
+  for (let el = target; el && el !== stop && el.nodeType === 1; el = el.parentElement) {
+    if (el.scrollHeight - el.clientHeight < 1) continue;
+    if (!SCROLLS.test(overflowY(el) || '')) continue;
+    if (dy > 0 ? el.scrollTop > 0 : el.scrollTop + el.clientHeight < el.scrollHeight - 1) return true;
+  }
+  return false;
+}
 
 export function createScrollLock(win) {
   let depth = 0;
   let saved = null;
   let waiters = [];
+  let touch = null;
+
+  const overflowY = (el) => {
+    try { return win.getComputedStyle(el).overflowY; } catch { return ''; }
+  };
+  function onTouchStart(e) {
+    const t = e.touches && e.touches[0];
+    touch = t && e.touches.length === 1 ? { x: t.clientX, y: t.clientY } : null;
+  }
+  function onTouchMove(e) {
+    const t = e.touches && e.touches[0];
+    if (!t || e.touches.length !== 1 || !touch) return; // a pinch: not ours
+    const dx = t.clientX - touch.x;
+    const dy = t.clientY - touch.y;
+    touch = { x: t.clientX, y: t.clientY };
+    if (e.cancelable === false) return; // a scroll already under way
+    if (!touchMayScroll(e.target, dx, dy, overflowY, win.document.body)) e.preventDefault();
+  }
+  const START = { passive: true, capture: true };
+  const MOVE = { passive: false, capture: true };
 
   function lock() {
     depth += 1;
@@ -47,6 +95,10 @@ export function createScrollLock(win) {
     body.style.overflow = 'hidden';
     if (gutter > 0) body.style.paddingRight = `${gutter}px`;
     if (body.setAttribute) body.setAttribute('data-scroll-locked', '');
+    if (doc.addEventListener) {
+      doc.addEventListener('touchstart', onTouchStart, START);
+      doc.addEventListener('touchmove', onTouchMove, MOVE);
+    }
   }
 
   function unlock() {
@@ -58,6 +110,12 @@ export function createScrollLock(win) {
     saved = null;
     for (const p of PROPS) body.style[p] = style[p];
     if (body.removeAttribute) body.removeAttribute('data-scroll-locked');
+    const doc = win.document;
+    if (doc.removeEventListener) {
+      doc.removeEventListener('touchstart', onTouchStart, START);
+      doc.removeEventListener('touchmove', onTouchMove, MOVE);
+    }
+    touch = null;
     // 'instant': a page with `scroll-behavior: smooth` would otherwise animate
     // back from the top, which reads as the very jump this lock prevents.
     try { win.scrollTo({ top: scrollY, left: scrollX, behavior: 'instant' }); }

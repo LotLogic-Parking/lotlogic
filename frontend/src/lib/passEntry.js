@@ -194,3 +194,18 @@ export function registerError(err) {
   }
   return { step: 3, field: null, message: COPY.errors.generic };
 }
+
+/**
+ * onKeyDown for the last step's text boxes. That step's form submit registers
+ * the pass (auto-approved, live at once), and a phone's "done" key is Enter:
+ * someone putting the keyboard away to pick how long would register a 1-day
+ * pass on the spot. So Enter there only puts the keyboard away; the footer
+ * button is the one way to register. Leaves an IME composition alone.
+ */
+export function enterClosesKeyboard(e) {
+  if (!e || e.key !== 'Enter') return;
+  const native = e.nativeEvent || e;
+  if (native.isComposing || native.keyCode === 229) return;
+  e.preventDefault();
+  if (e.currentTarget && typeof e.currentTarget.blur === 'function') e.currentTarget.blur();
+}

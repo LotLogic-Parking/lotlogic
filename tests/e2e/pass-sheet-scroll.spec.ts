@@ -271,3 +271,109 @@ test('a refusal from the server sends the user to the right step', async ({ page
   await expect(s.getByLabel('Model', { exact: true })).toBeFocused();
   expect(await s.innerText()).not.toContain('vehicle_required');
 });
+
+test('every step has a way out: Close sits next to Back on steps 2 and 3', async ({ page }) => {
+  await open(page);
+  await page.locator('#open').tap();
+  const s = sheet(page);
+  await expect(s.getByRole('button', { name: 'Back' })).toHaveCount(0);
+  await expect(s.getByRole('button', { name: 'Close' })).toHaveCount(1);
+  await s.getByLabel('What is the plate?').fill('ABC1234');
+  await s.getByRole('button', { name: 'Next' }).tap();
+  await expect(s.getByText('Step 2 of 3 · Norman Lofts')).toBeVisible();
+  await expect(s.getByRole('button', { name: 'Back' })).toBeVisible();
+  await expect(s.getByRole('button', { name: 'Close' })).toBeVisible();
+  await s.getByRole('button', { name: 'Black', exact: true }).tap();
+  await s.getByLabel('Make', { exact: true }).fill('Honda');
+  await s.getByLabel('Model', { exact: true }).fill('Civic');
+  await s.getByRole('button', { name: 'Next' }).tap();
+  await expect(s.getByText('Step 3 of 3 · Norman Lofts')).toBeVisible();
+  // Back on the left, Close on the right, both inside the screen.
+  const back = (await s.getByRole('button', { name: 'Back' }).boundingBox())!;
+  const close = (await s.getByRole('button', { name: 'Close' }).boundingBox())!;
+  expect(back.x).toBeLessThan(close.x);
+  expect(close.x + close.width).toBeLessThanOrEqual(page.viewportSize()!.width);
+  await s.getByRole('button', { name: 'Close' }).tap();
+  await expect(sheet(page)).toHaveCount(0);
+  expect(await page.evaluate(() => window.scrollY)).toBe(SCROLLED_TO);
+});
+
+test('the keyboard\'s done key in the last step does not register the pass', async ({ page }) => {
+  await open(page);
+  let posts = 0;
+  await page.route(`${API_ORIGIN}/visitor_passes/partner-register`, (route) => {
+    posts += 1;
+    return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ plate_text: 'ABC1234', reference_id: 'r1' }) });
+  });
+  await page.locator('#open').tap();
+  const s = sheet(page);
+  await s.getByLabel('What is the plate?').fill('ABC1234');
+  // Earlier steps: Enter is still Next.
+  await s.getByLabel('What is the plate?').press('Enter');
+  await expect(s.getByText('Step 2 of 3 · Norman Lofts')).toBeVisible();
+  await s.getByRole('button', { name: 'Black', exact: true }).tap();
+  await s.getByLabel('Make', { exact: true }).fill('Honda');
+  await s.getByLabel('Model', { exact: true }).fill('Civic');
+  await s.getByRole('button', { name: 'Next' }).tap();
+
+  const unit = s.getByLabel('Unit');
+  await unit.tap();
+  await page.keyboard.type('214');
+  await page.keyboard.press('Enter');
+  await expect(unit).not.toBeFocused();
+  await s.getByRole('button', { name: 'Add a name, phone or email' }).tap();
+  for (const box of [s.locator('.pass-contact input').nth(0), s.locator('.pass-contact input').nth(1), s.locator('.pass-contact input').nth(2)]) {
+    await box.tap();
+    await page.keyboard.press('Enter');
+  }
+  await page.waitForTimeout(300);
+  expect(posts).toBe(0);
+  await expect(s.getByText('Step 3 of 3 · Norman Lofts')).toBeVisible();
+
+  await s.getByRole('button', { name: '3 days' }).tap();
+  await s.getByRole('button', { name: 'Register parking pass' }).tap();
+  await expect(s.getByText('Registered', { exact: true })).toBeVisible();
+  expect(posts).toBe(1);
+});
+
+test('with a sheet open, a downward drag it cannot scroll is cancelled (no pull-to-refresh)', async ({ page }) => {
+  await open(page);
+  await page.locator('#open').tap();
+  await expect(sheet(page)).toBeVisible();
+  // Drag down on an element; report whether the page cancelled the move.
+  const drag = (selector: string, dy: number) => page.evaluate(([sel, d]) => {
+    const target = document.querySelector(sel as string)!;
+    const r = target.getBoundingClientRect();
+    const x = r.left + r.width / 2; const y = r.top + Math.min(r.height / 2, 20);
+    // WebKit has no Touch constructor: a plain event carrying a touch list.
+    const ev = (type: string, yy: number | null) => {
+      const e = new Event(type, { bubbles: true, cancelable: true });
+      const list = yy == null ? [] : [{ identifier: 1, target, clientX: x, clientY: yy }];
+      Object.defineProperty(e, 'touches', { value: list });
+      return e;
+    };
+    target.dispatchEvent(ev('touchstart', y));
+    const move = ev('touchmove', y + (d as number));
+    target.dispatchEvent(move);
+    target.dispatchEvent(ev('touchend', null));
+    return move.defaultPrevented;
+  }, [selector, dy] as const);
+
+  // Header, footer, and the short step-1 body: nothing there scrolls up.
+  expect(await drag('.sheet-head', 40)).toBe(true);
+  expect(await drag('.sheet-foot', 40)).toBe(true);
+  expect(await drag('.pass-step', 40)).toBe(true);
+  // A sheet body with room to scroll up takes the drag.
+  await page.evaluate(() => {
+    const b = document.querySelector('.sheet-body') as HTMLElement;
+    const pad = document.createElement('div'); pad.style.height = '2000px'; pad.id = 'pad';
+    b.appendChild(pad); b.scrollTop = 300;
+  });
+  expect(await drag('.pass-step', 40)).toBe(false);
+  await page.evaluate(() => document.getElementById('pad')!.remove());
+
+  // Closed, the guard is gone: the page scrolls as always.
+  await page.keyboard.press('Escape');
+  await expect(sheet(page)).toHaveCount(0);
+  expect(await drag('[data-row="40"]', 40)).toBe(false);
+});

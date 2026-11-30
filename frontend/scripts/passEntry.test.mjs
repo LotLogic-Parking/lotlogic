@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   COMMON_COLORS, COPY, DURATIONS, MORE_COLORS, emptyPass, firstBadStep, registerError, requestBody,
-  stepErrors, summaryLine, doneLine, colorLabel,
+  stepErrors, summaryLine, doneLine, colorLabel, enterClosesKeyboard,
 } from '../src/lib/passEntry.js';
 import { VEHICLE_COLORS } from '../src/shared/aptFlow.js';
 
@@ -95,4 +95,26 @@ test('no copy names a fee or uses a banned pass word', () => {
     assert.doesNotMatch(s, words, s);
     assert.doesNotMatch(s, /\$\s?\d/, s);
   }
+});
+
+test('last step: Enter (the phone keyboard\'s "done") puts the keyboard away instead of registering', () => {
+  const key = (k, extra = {}) => {
+    const e = { key: k, prevented: false, blurred: false, nativeEvent: { isComposing: false, keyCode: 13 }, ...extra };
+    e.preventDefault = () => { e.prevented = true; };
+    e.currentTarget = { blur: () => { e.blurred = true; } };
+    return e;
+  };
+  const enter = key('Enter');
+  enterClosesKeyboard(enter);
+  assert.equal(enter.prevented, true, 'no form submit, so no pass sent');
+  assert.equal(enter.blurred, true, 'the keyboard closes');
+
+  const typing = key('2');
+  enterClosesKeyboard(typing);
+  assert.equal(typing.prevented, false);
+  assert.equal(typing.blurred, false);
+
+  const composing = key('Enter', { nativeEvent: { isComposing: true, keyCode: 229 } });
+  enterClosesKeyboard(composing);
+  assert.equal(composing.prevented, false, 'an IME confirming a word is left alone');
 });

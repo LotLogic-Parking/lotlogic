@@ -17,11 +17,13 @@ import { keyboardFrame, revealDelta } from '../lib/keyboardFrame.js';
 //     bottom edge, where a thumb is on a phone. Children carry their own
 //     buttons.
 //   layout="form": the form container. Under 640 px it fills the screen
-//     (100dvh, safe-area padding) with a header (Back or close, the title, an
-//     optional step line and progress bar), a scrolling body, and `footer`, a
+//     (100dvh, safe-area padding) with a header (Back when `onBack` is set,
+//     the title, an optional step line and progress bar, and Close whenever
+//     the sheet is dismissible), a scrolling body, and `footer`, a
 //     button bar that stays above the keyboard. Wider, a centred dialog.
 //     With `onSubmit` the panel is a <form>, so a submit button in the footer
-//     and Enter in a field both submit it.
+//     and Enter in a field both submit it (a field that must not submit on
+//     Enter cancels the keydown itself; see RegisterPassModal's last step).
 //
 // `dismissible={false}` is the §5.9 "wall" variant: no ✕, no backdrop tap, no
 // ESC. The caller is then responsible for whatever way out it does offer.
@@ -127,11 +129,17 @@ export function Sheet({
   const Frame = onSubmit ? 'form' : 'div';
   const frameProps = onSubmit ? { onSubmit, noValidate: true } : {};
   const pct = progress == null ? null : `${Math.round(Math.max(0, Math.min(1, progress)) * 100)}%`;
+  // Back on the left when there is a step to go back to; Close always, while
+  // the sheet can be closed. Under 640 px the sheet is the whole screen, with
+  // no backdrop to tap and no Escape key, so a later step needs its own way
+  // out: Close moves to the right end of the header, next to Back.
+  const closeBtn = dismissible
+    ? <button type="button" className="sheet-back sheet-close" onClick={onClose} aria-label="Close"><span aria-hidden="true">✕</span></button>
+    : null;
   const lead = onBack
     ? <button type="button" className="sheet-back" onClick={onBack} aria-label="Back"><BackIcon /></button>
-    : dismissible
-      ? <button type="button" className="sheet-back" onClick={onClose} aria-label="Close"><span aria-hidden="true">✕</span></button>
-      : null;
+    : closeBtn;
+  const trail = onBack ? closeBtn : null;
 
   return (
     <div className="sheet-backdrop" style={frameStyle} onClick={dismissible ? onClose : undefined}>
@@ -152,6 +160,7 @@ export function Sheet({
               <h2 id={titleId} ref={titleRef} tabIndex={-1} className="sheet-title">{title}</h2>
               {step && <div className="sheet-step">{step}</div>}
             </div>
+            {trail}
           </div>
           {pct != null && <div className="sheet-progress" aria-hidden="true"><span style={{ width: pct }} /></div>}
           <div ref={bodyRef} className="sheet-body" onFocus={onFieldFocus}>{children}</div>

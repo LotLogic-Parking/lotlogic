@@ -7,7 +7,7 @@ import { useUid } from './focusTrap.js';
 import { plateSaved } from '../lib/plateEntry.js';
 import {
   COMMON_COLORS, COPY, DURATIONS, LIMITS, MORE_COLORS, STEP_COUNT, VEHICLE_MAKES,
-  colorLabel, doneLine, emptyPass, firstBadStep, registerError, requestBody, stepErrors, summaryLine,
+  colorLabel, doneLine, emptyPass, enterClosesKeyboard, firstBadStep, registerError, requestBody, stepErrors, summaryLine,
 } from '../lib/passEntry.js';
 
 // Partner-dashboard pass registration (N Style). Posts to the authenticated
@@ -244,6 +244,7 @@ export function RegisterPassModal({ prop, onClose }) {
             <input
               id={id('unit')} className="pass-input" value={f.unit} onChange={e => set('unit', e.target.value)}
               placeholder="214" maxLength={LIMITS.unit} autoComplete="off" autoCorrect="off" spellCheck={false} enterKeyHint="done"
+              onKeyDown={enterClosesKeyboard}
             />
           </div>
           <div className="pass-field">
@@ -264,18 +265,21 @@ export function RegisterPassModal({ prop, onClose }) {
               <div className="pass-field">
                 <label className="pass-label" htmlFor={id('name')}>{COPY.name}</label>
                 <input id={id('name')} className="pass-input" value={f.name} onChange={e => set('name', e.target.value)}
-                  placeholder={COPY.namePlaceholder} maxLength={LIMITS.name} autoComplete="off" />
+                  placeholder={COPY.namePlaceholder} maxLength={LIMITS.name} autoComplete="off"
+                  enterKeyHint="done" onKeyDown={enterClosesKeyboard} />
               </div>
               <div className="pass-field">
                 <label className="pass-label" htmlFor={id('phone')}>{COPY.phone}</label>
                 <input id={id('phone')} className="pass-input" type="tel" inputMode="tel" value={f.phone}
-                  onChange={e => set('phone', e.target.value)} placeholder="(704) 555-0100" maxLength={LIMITS.phone} autoComplete="off" />
+                  onChange={e => set('phone', e.target.value)} placeholder="(704) 555-0100" maxLength={LIMITS.phone} autoComplete="off"
+                  enterKeyHint="done" onKeyDown={enterClosesKeyboard} />
               </div>
               <div className="pass-field">
                 <label className="pass-label" htmlFor={id('email')}>{COPY.email}</label>
                 <input id={id('email')} className="pass-input" type="email" inputMode="email" value={f.email}
                   onChange={e => set('email', e.target.value)} placeholder="name@example.com" maxLength={LIMITS.email}
                   autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false}
+                  enterKeyHint="done" onKeyDown={enterClosesKeyboard}
                   aria-invalid={errors.email ? 'true' : undefined} aria-describedby={describe('email')} />
                 {err('email')}
               </div>
