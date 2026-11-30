@@ -642,7 +642,7 @@ async function sweepUnexitedPassesForOverstay(): Promise<number> {
     // backfill the actual exit camera + event ids onto the pass row.
     // Recent → dispatchable 'pending'. Stale → 'dismissed'/'no_tow', logged
     // only, never dispatched (vehicle presumed gone).
-    const row = kind === "before_go_live"
+    const row: Record<string, unknown> = kind === "before_go_live"
       ? {
           property_id: p.property_id,
           plate_text: p.plate_text,
