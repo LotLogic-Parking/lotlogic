@@ -55,15 +55,20 @@ as the simplified page's, `MoreMenu`), in this order:
 | Plate reads to check | The old Needs Review, one row per plate, Dismiss (count per plate in the menu) |
 | Tow notices not sent | The old Stuck Tows, one row per plate (count per plate in the menu) |
 | Requests | This property's requests, read-only (the composer is the office's) (count in the menu) |
-| Parking passes | The approval queue (titled "Approval queue") and, under it, the Plate list (+ Add, Approve, Remove) |
+| Parking passes | The approval queue (titled "Approval queue") and, under it, the Plate list (+ Add, Approve, Remove). At a property without parking passes (`features.passes === false`) the upsell card, titled "Parking passes" (`UpsellPanel title`; elsewhere it keeps the chip's label) |
 | History | Activity, and Visits and busy hours |
-| Send a boot request | The Enforcement tab's sending side for this property alone (`BootRequestsSection properties={[property]}`: it picks the one property, no picker) |
+| Send a boot request | The Enforcement tab's sending side for this property alone (`BootRequestsSection properties={[property]} cameraFree remember={false}`: it picks the one property, no picker; a car card's photo button reads "Open the photo of PLATE full screen") |
 
-Why the boot request place reuses `BootRequestsSection` as it is, rather than a link to Enforcement:
-it needs no change to the component (a one-property list is picked for you and shown by name), it
-keeps the admin on the property, and a link would need new App.jsx deep-link plumbing, would write
-Enforcement's remembered property by hand, and would not exist for an admin without the Enforcement
-tab. Opening it does remember this property for Enforcement (as picking it there would).
+Why the boot request place reuses `BootRequestsSection` rather than a link to Enforcement: a
+one-property list is picked for you and shown by name, it keeps the admin on the property, and a link
+would need new App.jsx deep-link plumbing, would write Enforcement's remembered property by hand, and
+would not exist for an admin without the Enforcement tab. It takes two optional props, the Enforcement
+tab's defaults unchanged: `cameraFree` (no camera word in the car cards' names) and `remember={false}`
+(it neither reads nor writes `lotlogic_boot_request_property`, so opening it leaves the property the
+Enforcement tab last had picked).
+
+Vehicles' "Open pass" and its foot button (which reads "Parking passes" here, "Registrations" for the
+office) open More › Parking passes, and the place's title takes the focus as from More.
 
 Copy (data-driven, the office's words unchanged): the tile *Waiting for an answer* (office: *Waiting for
 you*), *Needs an answer* (office: *Needs your answer*), *Waiting for approval* on a car's tag, filter

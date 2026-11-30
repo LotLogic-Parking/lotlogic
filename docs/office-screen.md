@@ -326,6 +326,7 @@ behind `audience="lotlogic"` / `cameraFree` (defaults `'office'` / `false`).
 | 5 | A boot request has no Approve boot / Deny for LotLogic. | Only the property office decides (`can_decide` is false for a platform admin; the decide route answers 404). |
 | 6 | A More menu beside the switch: Settings, Plate reads to check, Tow notices not sent, Requests, Parking passes, History, Send a boot request. | LotLogic's tools, one tap away, without stacking them on Today. |
 | 7 | No cameras anywhere: no camera tile, count, name or status, no Cameras item, no camera setup in Settings; the no-camera lines say "once LotLogic finishes setup" and "The next car to drive in appears here". | Gabe: "dont want cameras on there". Camera setup remains only on the classic page (Stevenson's, truck plazas); see `property-page.md`. |
+| 8 | Vehicles' foot button reads **Parking passes** for LotLogic (office: Registrations); it and **Open pass** move the focus to the Parking passes place's title. Send a boot request's car cards name their photo button without "camera", and opening that place leaves the Enforcement tab's remembered property alone. | The button names the place it opens; a tapped button that unmounts must not drop the focus to the page; "no cameras" covers screen-reader names too. |
 
 Tests: `tests/e2e/property-office-admin.spec.ts`; `office-today.spec.ts` and `office-pause.spec.ts`
 unchanged for the office.
