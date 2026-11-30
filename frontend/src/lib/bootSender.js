@@ -119,6 +119,15 @@ export function candidatePhoto(c, now = Date.now()) {
   };
 }
 
+/**
+ * The name of a car card's photo button. `cameraFree` (LotLogic's property
+ * screen, where Gabe wants no camera anywhere, 2026-11-30) drops the word;
+ * the Enforcement tab keeps it.
+ */
+export function candidatePhotoLabel(plate, { cameraFree = false } = {}) {
+  return `Open the ${cameraFree ? '' : 'camera '}photo of ${plate} full screen`;
+}
+
 /** Every candidate's camera photo, in list order: the viewer swipes car to car. */
 export function candidatePhotos(list, now = Date.now()) {
   return (Array.isArray(list) ? list : []).map(c => candidatePhoto(c, now)).filter(Boolean);

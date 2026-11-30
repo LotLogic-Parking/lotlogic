@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  addPhotos, addPhotosNote, candidatePhoto, candidatePhotos, candidateStatus, cleanCandidates, cleanSent, decidedLine,
+  addPhotos, addPhotosNote, candidatePhoto, candidatePhotoLabel, candidatePhotos, candidateStatus, cleanCandidates, cleanSent, decidedLine,
   defaultPropertyId, filterCandidates, isPhotoFile, loadErrorText, MAX_PHOTOS, NOTES_MAX, openRequestChip, patchPhoto,
   photoKeys, photoPercent, photosCountLine, reasonOptions, removePhoto, requestStatus, seenLine, sendBody, sendError,
   sendState, sentFlash, suggestedReason, upsertSent, uploadErrorText, whenLabel,
@@ -213,4 +213,12 @@ test('flash and load errors', () => {
   assert.equal(loadErrorText(new TypeError('Failed to fetch'), 'the cars'), "Couldn't load the cars: no connection. Try again.");
   assert.equal(loadErrorText(errorFromResponse(404, { detail: 'not_found' }), 'the cars'), "You can't send boot requests at this property.");
   assert.equal(loadErrorText(errorFromResponse(500, null), 'the sent requests'), "Couldn't load the sent requests. Try again.");
+});
+
+test('candidatePhotoLabel: the camera word for the Enforcement tab, none on LotLogic\'s property screen', () => {
+  assert.equal(candidatePhotoLabel('PNX4821'), 'Open the camera photo of PNX4821 full screen');
+  assert.equal(candidatePhotoLabel('PNX4821', { cameraFree: false }), 'Open the camera photo of PNX4821 full screen');
+  const free = candidatePhotoLabel('PNX4821', { cameraFree: true });
+  assert.equal(free, 'Open the photo of PNX4821 full screen');
+  assert.doesNotMatch(free, /camera/i);
 });

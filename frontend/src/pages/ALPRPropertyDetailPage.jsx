@@ -1491,7 +1491,7 @@ export function ALPRPropertyDetailPage({
       case 'boots': return lotlogic ? (
         <ErrorBoundary label="boot requests">
           <React.Suspense fallback={<SkeletonCards />}>
-            <BootRequestsSection properties={[property]} />
+            <BootRequestsSection properties={[property]} cameraFree remember={false} />
           </React.Suspense>
         </ErrorBoundary>
       ) : null;
