@@ -33,8 +33,14 @@ final say on each boot.
    pending: `cancelled`; the page says "No longer needed: the car registered /
    left".
 6. An approved request whose visit is gone by the time the sweep acts:
-   `cancelled`, no text. An approved request the sweep could not act on within
-   BOOT_MAX_LATE_MINUTES of approval: `expired` (no text hours later).
+   `cancelled`, no text. Not when the visit is "gone" because the sweep
+   already texted it under this approval (a run that died before linking, or
+   an overlapping tick): then the request is linked to that boot violation and
+   stays `approved`. The link is written right after the violation is
+   recorded, before the text, and it sets the request back to `approved` if
+   another tick closed it in between (never a `denied` one). An approved
+   request the sweep could not act on within BOOT_MAX_LATE_MINUTES of
+   approval: `expired` (no text hours later).
 
 ## Copy rules
 CLAUDE.md naming rule: email and page text never say resident, visitor,
@@ -70,5 +76,28 @@ Sessions with any request are excluded from the fresh pick so pending cars
 never fill the 10-row tick.
 
 ## Rollout (Gabe)
-Apply the migration, merge both PRs (backend first), then
-`update properties set boot_approval_emails = '{kromondt@rpmexpert.com}' where id = '16eb1e60-8cea-4e1a-aed4-a92bf8200cb8';`
+The old sweep never reads `boot_approval_emails`. If the column is set while
+the old sweep is the one deployed, the next unregistered car is texted to our
+boot team with no approval. So the setting goes on only after proof that the
+new sweep is live.
+
+1. Apply the migration.
+2. Merge the backend PR (Railway deploys it).
+3. Merge `fix/boot-dispatch-go-live` into `main` first (this branch is stacked
+   on it and it is not in `main`), then merge this PR into `main`, not into
+   the go-live branch. The sweep deploys only from `main`, through the
+   `auto-deploy-cron-sessions-sweep` GitHub Action.
+4. Confirm that Action run succeeded for the merge commit.
+5. Prove the new sweep is live: read the next tick's JSON (call the function,
+   or read its last response in the edge logs) and check that the
+   `boot_approval_requested` key is present. No key = old sweep: stop.
+6. Only then:
+   `update properties set boot_approval_emails = '{kromondt@rpmexpert.com}' where id = '16eb1e60-8cea-4e1a-aed4-a92bf8200cb8';`
+
+## Rollback
+Before any revert or redeploy of `cron-sessions-sweep` from a ref without
+this change, first run
+`update properties set boot_approval_emails = null where boot_approval_emails is not null;`
+(the office then gets no more requests, and that property dispatches as it
+did before). Approved requests left unlinked are then never acted on; tell
+the office. Turn the setting back on only after step 5 above passes again.
