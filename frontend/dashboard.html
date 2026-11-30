@@ -3602,6 +3602,97 @@
     .enf-prop-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
     .enf-prop { padding: 12px 14px; border: 1px solid var(--ll-line, #E2E8F0); border-radius: 10px; display: flex; flex-direction: column; gap: 4px; overflow-wrap: anywhere; }
     .enf-prop a { align-self: flex-start; font-weight: 700; min-height: 32px; display: inline-flex; align-items: center; }
+
+    /* ── Boot requests, the sending side (2026-11-30): LotLogic asks the
+       office about one car. The car cards and chips are the office's .oc-*;
+       a phone is the main screen, so every control is 44 px or more and
+       every field is 16 px text (iOS zooms into anything smaller). ── */
+    .br { margin-top: 16px; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+    .br .ls-card-head { margin-bottom: 0; }
+    .br-intro { margin: 0; }
+    .br-prop { margin: 0; max-width: 480px; }
+    .br-prop-name { margin: 0; font-size: 16px; font-weight: 800; color: var(--ll-text); }
+    .br-input {
+      width: 100%; box-sizing: border-box; min-height: 48px; padding: 10px 12px; border-radius: 10px;
+      border: 1px solid var(--border); background: var(--bg-inset); color: var(--text-primary); font: inherit; font-size: 16px;
+    }
+    textarea.br-input { resize: vertical; min-height: 88px; }
+    .br-input:focus { outline: 2px solid var(--accent); outline-offset: 1px; border-color: var(--accent); }
+    .br-input--plate { font-family: 'DM Mono', ui-monospace, 'Courier New', monospace; letter-spacing: .06em; text-transform: uppercase; max-width: 260px; }
+    .br-flash { padding: 10px 12px; border-radius: 10px; background: var(--oc-green-bg); color: var(--oc-green-ink); }
+    .br-sec { display: flex; flex-direction: column; gap: 10px; min-width: 0; padding-top: 14px; border-top: 1px solid var(--ll-line); }
+    .br-sec-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
+    .br-sec-title { margin: 0; font-size: 16px; font-weight: 800; color: var(--ll-text); }
+    .br-sec-note { margin: 0; }
+    .br-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+    .br-search { flex: 1 1 220px; }
+    .br-search input { font-size: 16px; }
+    .br-err { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; color: var(--ll-red-text); font-weight: 700; font-size: 14px; }
+    .br-nomatch { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+    .br-grid { margin-top: 2px; }
+    .br-cand .oc-body { gap: 6px; }
+    .oc-chip.br-open { align-self: flex-start; max-width: 100%; box-sizing: border-box; white-space: normal; }
+    .br-cta { margin-top: 2px; font-size: 13px; font-weight: 800; color: var(--ll-link); }
+    .oc-chip.is-muted { background: var(--bg-inset); color: var(--text-secondary); border: 1px solid var(--border); }
+    .br-sent-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+    .br-sent { display: flex; align-items: flex-start; gap: 14px; padding: 12px; min-width: 0; border: 1px solid var(--ll-line); border-radius: 12px; background: var(--ll-surface); }
+    .br-sent.is-pass { border-color: rgba(22,163,74,.55); }
+    .br-sent.is-none { border-color: var(--oc-red-line); }
+    .br-sent-photo.ls-thumb { position: relative; flex: 0 0 128px; width: 128px; height: 96px; border: 0; border-radius: 10px; background: var(--oc-photo-bg); }
+    .br-sent-count {
+      position: absolute; right: 6px; bottom: 6px; min-width: 22px; padding: 2px 6px; border-radius: 6px; box-sizing: border-box;
+      background: rgba(15,23,42,.78); color: #FFFFFF; font-size: 12px; font-weight: 700; text-align: center;
+    }
+    .br-sent-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 4px; overflow-wrap: anywhere; }
+    .br-sent-top { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+    .br-sent-plate { font-family: 'DM Mono', ui-monospace, 'Courier New', monospace; font-size: 18px; font-weight: 600; letter-spacing: .04em; color: var(--ll-text); }
+    .br-sent-top .oc-chip, .br-sheet-car .oc-chip { max-width: 100%; box-sizing: border-box; white-space: normal; }
+    .br-sent-reason { font-size: 14px; font-weight: 700; color: var(--ll-text); }
+    .br-sent-notes { font-size: 14px; line-height: 1.45; color: var(--ll-text); white-space: pre-line; }
+    .br-sent-line { font-size: 14px; line-height: 1.4; color: var(--ll-text); }
+    .br-sent-meta { font-size: 13px; color: var(--ll-text-2); }
+    .br-more { align-self: flex-start; }
+    @media (max-width: 640px) {
+      .br-sent { gap: 10px; padding: 10px; }
+      .br-sent-photo.ls-thumb { flex-basis: 96px; width: 96px; height: 72px; }
+      .br-tools > .pq-btn { flex: 1 1 100%; }
+      /* Two cars across on a phone; a long chip wraps inside its photo. */
+      .oc-grid.br-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 136px), 1fr)); }
+      .br-cand .oc-photo .oc-chip--on { max-width: calc(100% - 12px); box-sizing: border-box; white-space: normal; }
+      .br-cand .oc-body { padding: 10px; }
+    }
+    /* The sheet */
+    .br-form .pq-field { margin-bottom: 16px; }
+    .br-sheet-car { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-bottom: 14px; }
+    .br-sheet-seen { font-size: 13px; color: var(--text-secondary); }
+    .br-photos { min-width: 0; border: 0; padding: 0; }
+    .br-legend-n { font-weight: 700; letter-spacing: 0; text-transform: none; }
+    .br-photos-hint { margin: 0 0 10px; }
+    .br-shots { list-style: none; margin: 0 0 10px; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 10px; }
+    .br-shot-item { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+    .br-shot { position: relative; aspect-ratio: 4 / 3; overflow: hidden; border-radius: 10px; border: 1px solid var(--border); background: var(--oc-photo-bg); }
+    .br-shot-item.is-error .br-shot { border: 2px solid var(--oc-red-line); }
+    .br-shot img { display: block; width: 100%; height: 100%; object-fit: cover; }
+    .br-shot-empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #CBD5E1; font-size: 13px; font-weight: 700; }
+    .br-shot-remove {
+      position: absolute; top: 4px; right: 4px; width: 40px; height: 40px; display: inline-flex; align-items: center; justify-content: center;
+      border: 0; border-radius: 50%; background: rgba(15,23,42,.78); color: #FFFFFF; cursor: pointer;
+    }
+    .br-shot-remove:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
+    .br-shot-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 6px; background: rgba(15,23,42,.55); }
+    .br-shot-bar > span { display: block; height: 100%; background: var(--accent); transition: width .2s linear; }
+    @media (prefers-reduced-motion: reduce) { .br-shot-bar > span { transition: none; } }
+    .br-shot-state { font-size: 12px; line-height: 1.35; color: var(--text-secondary); }
+    .br-shot-state.is-done { color: var(--oc-green-ink); font-weight: 700; }
+    .br-shot-state.is-error { color: var(--red); font-weight: 700; }
+    .br-retry { align-self: flex-start; }
+    .br-add { display: flex; flex-wrap: wrap; gap: 8px; }
+    .br-add-btn { position: relative; flex: 1 1 150px; }
+    .br-add-btn:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .br-add-btn.is-off { opacity: .5; cursor: not-allowed; }
+    .br-file { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; font-size: 0; }
+    .br-add-btn.is-off .br-file { cursor: not-allowed; }
+    .br-exists-copy { color: var(--text-primary); }
     .ls-source { margin: 0; font-size: 13px; color: var(--ll-text-2); }
     .ls-source-main { font-weight: 800; color: var(--ll-text); }
     .ls-card { padding: 16px; background: var(--ll-surface); border: 1px solid var(--ll-line); border-radius: 12px; }

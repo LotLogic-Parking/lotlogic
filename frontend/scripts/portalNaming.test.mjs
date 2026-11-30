@@ -68,8 +68,11 @@ const TARGET_FILES = [
   'src/lib/bootRequests.js',
   'src/lib/photoViewer.js',
   'src/ui/PhotoViewer.jsx',
+  // Boot requests, the sending side (2026-11-30): the Enforcement tab's
+  // section lives in src/pages/enforcement below; this is its pure half.
+  'src/lib/bootSender.js',
 ];
-const TARGET_DIRS = ['src/pages/property', 'src/pages/permits', 'src/pages/lot', 'src/pages/office'];
+const TARGET_DIRS = ['src/pages/property', 'src/pages/permits', 'src/pages/lot', 'src/pages/office', 'src/pages/enforcement'];
 
 function exists(abs) {
   try { statSync(abs); return true; } catch { return false; }
