@@ -18,8 +18,12 @@ import { PlateTimeline } from '../lot/PlateTimeline.jsx';
 // The list is read by OfficeToday, which hides the whole section when the
 // route answers with an error (it may not be deployed yet). Pure half:
 // lib/bootRequests.js. Styles: .ob-* in dashboard.html.
+//
+// `audience` 'lotlogic' (LotLogic's own Today, a platform admin): the server
+// never gives LotLogic `can_decide` (only the property office answers), so a
+// waiting request reads "Waiting on the office to answer." with no buttons.
 
-export function BootRequestCard({ req, now, propertyId, onDecide, onOpenPhotos }) {
+export function BootRequestCard({ req, now, propertyId, onDecide, onOpenPhotos, audience = 'office' }) {
   const [sightings, setSightings] = useState(false);
   const photos = bootPhotos(req);
   const past = isPastDeadline(req, now);
@@ -41,7 +45,7 @@ export function BootRequestCard({ req, now, propertyId, onDecide, onOpenPhotos }
       <div className="ob-main">
         <div className="ob-tags">
           <span className="oc-chip is-boot">Boot request</span>
-          <span className="ob-exp">{expiryLine(req, now)}</span>
+          <span className="ob-exp">{expiryLine(req, now, { audience })}</span>
         </div>
         <span className="ob-plate">{plate}</span>
         <span className="ob-reason">{reasonLabel(req)}</span>
@@ -54,7 +58,9 @@ export function BootRequestCard({ req, now, propertyId, onDecide, onOpenPhotos }
               <button type="button" className="pq-btn ob-deny" aria-haspopup="dialog" onClick={() => onDecide(req, 'deny')}>Deny</button>
             </>
           )}
-          {!past && !req.can_decide && <span className="ob-who">An admin or manager of the property answers this.</span>}
+          {!past && !req.can_decide && (
+            <span className="ob-who">{audience === 'lotlogic' ? 'Waiting on the office to answer.' : 'An admin or manager of the property answers this.'}</span>
+          )}
           <button type="button" className="ot-link" aria-expanded={sightings} aria-controls={panelId} onClick={() => setSightings(v => !v)}>
             {sightings ? 'Hide the sightings' : 'See every sighting'}
           </button>

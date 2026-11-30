@@ -43,8 +43,15 @@ import { Tag } from '../permits/parts.jsx';
 // (one per active or scheduled pause, the running one first), and "Pause
 // enforcement" is the fourth action. Only an admin of the property sets, ends
 // or cancels a pause (the backend's rule); everyone else sees the banner
-// without its button. (A platform admin never sees Today: they set, end and
-// cancel pauses from the Properties panel, AdminPropertiesPage.)
+// without its button. A platform admin sees Today too since 2026-11-30
+// (`audience="lotlogic"`, LotLogic's own screen): the backend lets them pause
+// any property, as the Properties panel (AdminPropertiesPage) already does,
+// so Pause enforcement shows for them as well.
+//
+// `audience` ('office' by default) and `cameraFree` are for LotLogic's screen
+// (docs/property-page.md): "Needs an answer" and "Waiting for an answer"
+// instead of "your" / "for you", boot requests that wait on the office, and
+// no camera in any line. The office's screen is unchanged.
 
 const REFRESH_MS = 60000;
 const NOTE_MS = 20000;
@@ -79,19 +86,22 @@ function Tiles({ tiles, onOpen = {} }) {
 
 // "On the property now": the filter chips, the plate / unit search and the
 // photo cards. Each photo opens the viewer over the cards being shown.
-function CarsHere({ presence, failed, onRetry, now, bootPlates, openViewer }) {
+function CarsHere({ presence, failed, onRetry, now, bootPlates, openViewer, audience = 'office', cameraFree = false }) {
   const [filter, setFilter] = useState('all');
   const [q, setQ] = useState('');
   const rows = presence?.on_property;
   const counts = useMemo(() => carCounts(rows, now), [rows, now]);
   const shown = useMemo(() => filterCars(rows, { filter, q }, now), [rows, filter, q, now]);
-  const chips = filterChips(counts);
+  const chips = filterChips(counts, { audience });
   // A filter whose chip went away (the last car waiting for you left) falls back to All.
   useEffect(() => { if (!chips.some(c => c.key === filter)) setFilter('all'); }, [chips, filter]);
   const openPhoto = (row) => {
-    const photo = carPhoto(row, now);
-    if (photo) openViewer(carPhotos(shown, now), photo.key);
+    const photo = carPhoto(row, now, { audience });
+    if (photo) openViewer(carPhotos(shown, now, { audience }), photo.key);
   };
+  const nextCar = cameraFree
+    ? 'The next car to drive in appears here within a minute.'
+    : 'The next car the camera sees appears here within a minute.';
 
   let body;
   if (!presence && failed) {
@@ -110,7 +120,7 @@ function CarsHere({ presence, failed, onRetry, now, bootPlates, openViewer }) {
   } else if (shown.length === 0) {
     body = (
       <p className="ot-empty oc-empty">
-        {q.trim() ? `No car here matches “${q.trim()}”.` : counts.all === 0 ? 'No cars on the property right now. The next car the camera sees appears here within a minute.' : 'No cars here right now match this filter.'}
+        {q.trim() ? `No car here matches “${q.trim()}”.` : counts.all === 0 ? `No cars on the property right now. ${nextCar}` : 'No cars here right now match this filter.'}
       </p>
     );
   } else {
@@ -123,6 +133,7 @@ function CarsHere({ presence, failed, onRetry, now, bootPlates, openViewer }) {
             now={now}
             bootRequest={bootPlates.get(normalizePlate(row.plate)) || null}
             onOpenPhoto={openPhoto}
+            audience={audience}
           />
         ))}
       </ul>
@@ -223,10 +234,14 @@ export function PlateCheck({ property, presence, holds, canRequest, onTow, searc
   );
 }
 
-export default function OfficeToday({ property, cameras, onHold, onTow, onOpenRequests, onOpenVehicles, onStatus }) {
+export default function OfficeToday({ property, cameras, onHold, onTow, onOpenRequests, onOpenVehicles, onStatus, audience = 'office', cameraFree = false }) {
   const propertyId = property?.id;
+  const lotlogic = audience === 'lotlogic';
+  // Hold a car / Request a tow open the Requests composer, which renders for
+  // the property's admin and manager only (RequestsSection): a platform admin
+  // ('platform_admin' in /auth/me) does not get them, as on every other page.
   const canRequest = ['admin', 'manager'].includes(property?.role);
-  const canPause = property?.role === 'admin' && property?.property_type !== 'truck_plaza';
+  const canPause = (property?.role === 'admin' || lotlogic) && property?.property_type !== 'truck_plaza';
   const now = useNowTick();
 
   const [presence, setPresence] = useState(null);
@@ -359,7 +374,7 @@ export default function OfficeToday({ property, cameras, onHold, onTow, onOpenRe
   }, [propertyId]);
 
   const bootsWaiting = Array.isArray(boots) ? boots.filter(r => !isPastDeadline(r, now)).length : null;
-  const tiles = todayTiles({ presence, counts, summary, cameras, goLiveDate: property?.go_live_date, boots: bootsWaiting, now });
+  const tiles = todayTiles({ presence, counts, summary, cameras, goLiveDate: property?.go_live_date, boots: bootsWaiting, now, audience });
   const holds = (requests || []).filter(r => r?.kind === 'hold');
   const open = requests ? requests.length : null;
   const banners = pauseBanners(pauses, now);
@@ -394,7 +409,7 @@ export default function OfficeToday({ property, cameras, onHold, onTow, onOpenRe
 
       <section className="ot-card ot-needs" aria-labelledby="ot-needs-title" data-testid="today-needs">
         <div className="ot-card-head ot-needs-head">
-          <h2 id="ot-needs-title" className="ot-sec-title">Needs your answer</h2>
+          <h2 id="ot-needs-title" className="ot-sec-title">{lotlogic ? 'Needs an answer' : 'Needs your answer'}</h2>
           {needCount > 0 && <span className="ot-count" data-testid="needs-count">{needCount}</span>}
         </div>
         <div className="pq-sr" role="status" aria-live="polite">{bootNote}</div>
@@ -409,6 +424,7 @@ export default function OfficeToday({ property, cameras, onHold, onTow, onOpenRe
                 propertyId={propertyId}
                 onDecide={(r, decision) => setDecide({ req: r, decision })}
                 onOpenPhotos={openViewer}
+                audience={audience}
               />
             ))}
           </ul>
@@ -444,7 +460,7 @@ export default function OfficeToday({ property, cameras, onHold, onTow, onOpenRe
       )}
 
       {hasCameras && (
-        <CarsHere presence={presence} failed={presenceFailed} onRetry={loadPresence} now={now} bootPlates={bootPlates} openViewer={openViewer} />
+        <CarsHere presence={presence} failed={presenceFailed} onRetry={loadPresence} now={now} bootPlates={bootPlates} openViewer={openViewer} audience={audience} cameraFree={cameraFree} />
       )}
 
       {pauseSheet?.kind === 'new' && overlay(

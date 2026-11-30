@@ -14,7 +14,7 @@ import { UnitHistory } from '../permits/UnitHistory.jsx';
 import { detailSections, findPermitsRow, liveDocumentCards, rowKey, towRow } from '../../lib/presence.js';
 import { PASSES_COPY } from '../../lib/passes.js';
 import {
-  CAR_KINDS, GROUP_TITLES, carLine, carPhoto, carPhotos, carStatus, filterCars, groupCars,
+  CAR_KINDS, carLine, carPhoto, carPhotos, carStatus, filterCars, groupCars, groupTitle,
 } from '../../lib/officeCars.js';
 import { usePhotoViewer } from '../../ui/PhotoViewer.jsx';
 import { PhotoFrame } from '../lot/Photo.jsx';
@@ -35,28 +35,31 @@ import { CarCard } from './CarCard.jsx';
 // / Open pass. As before: polls every 30 s while visible, "As of … · Refresh",
 // the week's numbers under the list, Registrations at the foot, and at a
 // property with no camera one muted line over the registered vehicles. Every
-// other role keeps the Passes screen (pages/lot/PassesTab.jsx).
+// other role keeps the Passes screen (pages/lot/PassesTab.jsx), except
+// LotLogic's platform admins at an apartment, who get this screen too
+// (`audience="lotlogic"`: "Waiting for approval"; `cameraFree`: no camera in
+// any line, docs/property-page.md).
 
 const REFRESH_MS = 30000;
 const METRIC_DAYS = 7;
 const WIDE_QUERY = '(min-width: 1024px)';
 
-function CarPanel({ row, now, propertyId, permitsRow, onZoom, onOpenPass, onRequestTow, onHold, onClose, wide }) {
+function CarPanel({ row, now, propertyId, permitsRow, onZoom, onOpenPass, onRequestTow, onHold, onClose, wide, audience = 'office' }) {
   const [openViewer, viewer] = usePhotoViewer();
   const [events, setEvents] = useState([]);
   const groups = useMemo(() => detailSections(row, { permitsRow, list: 'on_property', now }), [row, permitsRow, now]);
   const unit = String(row.pass?.unit ?? permitsRow?.unit_number ?? permitsRow?.host_unit ?? '').trim();
   const cards = permitsRow ? liveDocumentCards(permitsRow) : [];
-  const status = carStatus(row, now);
+  const status = carStatus(row, now, { audience });
   const plate = String(row.plate ?? '').trim() || '—';
   // The car's photos: the entry photo, then every visit's camera photo.
   const photos = useMemo(() => {
-    const entry = carPhoto(row, now);
+    const entry = carPhoto(row, now, { audience });
     const seen = (events || []).filter(e => e?.photo_url).map(e => ({ key: e.photo_url, url: e.photo_url, plate, at: e.at ?? null }));
     const all = entry ? [entry, ...seen] : seen;
     const urls = new Set();
     return all.filter(p => (urls.has(p.url) ? false : (urls.add(p.url), true)));
-  }, [row, events, plate, now]);
+  }, [row, events, plate, now, audience]);
   const headRef = useRef(null);
   useEffect(() => {
     if (wide) return;
@@ -81,7 +84,7 @@ function CarPanel({ row, now, propertyId, permitsRow, onZoom, onOpenPass, onRequ
           <span className={`oc-chip is-${status.key}`}>{status.text}</span>
           {onClose && <button type="button" className="ot-link ov-panel-close" onClick={onClose}>Close</button>}
         </div>
-        <p className="ov-panel-line">{carLine(row, now)}</p>
+        <p className="ov-panel-line">{carLine(row, now, { audience })}</p>
         {photos.length > 1 && (
           <div className="ov-strip" role="group" aria-label="Photos">
             {photos.slice(0, 4).map((p, k) => (
@@ -120,7 +123,7 @@ function CarPanel({ row, now, propertyId, permitsRow, onZoom, onOpenPass, onRequ
   );
 }
 
-export function OfficeVehicles({ propertyId, onRequestTow, onOpenPass, onHold, onOpenRegistrations, noCameraList = null }) {
+export function OfficeVehicles({ propertyId, onRequestTow, onOpenPass, onHold, onOpenRegistrations, noCameraList = null, audience = 'office', cameraFree = false }) {
   const [data, setData] = useState(null);
   const [permits, setPermits] = useState(null);
   const [visits, setVisits] = useState([]);
@@ -197,8 +200,8 @@ export function OfficeVehicles({ propertyId, onRequestTow, onOpenPass, onHold, o
   const selectedRow = useMemo(() => (selected ? (rows || []).find(r => rowKey(r, 'on_property') === selected) || null : null), [rows, selected]);
   const closeDocView = useCallback(() => setDocView(null), []);
   const openPhoto = (row) => {
-    const photo = carPhoto(row, now);
-    if (photo) openViewer(carPhotos(CAR_KINDS.flatMap(k => groups[k]), now), photo.key);
+    const photo = carPhoto(row, now, { audience });
+    if (photo) openViewer(carPhotos(CAR_KINDS.flatMap(k => groups[k]), now, { audience }), photo.key);
   };
   const select = (row) => {
     const key = rowKey(row, 'on_property');
@@ -219,6 +222,7 @@ export function OfficeVehicles({ propertyId, onRequestTow, onOpenPass, onHold, o
         onRequestTow={onRequestTow}
         onHold={onHold}
         onClose={() => setSelected(null)}
+        audience={audience}
       />
     </div>
   ) : null;
@@ -239,7 +243,7 @@ export function OfficeVehicles({ propertyId, onRequestTow, onOpenPass, onHold, o
     // registered vehicles (the page passes the list) sit under one muted line.
     body = (
       <>
-        <p className="ls-note">{PASSES_COPY.no_camera}</p>
+        <p className="ls-note">{cameraFree ? PASSES_COPY.not_set_up : PASSES_COPY.no_camera}</p>
         {noCameraList && <div className="ot-nocam">{noCameraList}</div>}
       </>
     );
@@ -263,7 +267,7 @@ export function OfficeVehicles({ propertyId, onRequestTow, onOpenPass, onHold, o
           <div className="ov-groups">
             {!any && (
               <p className="ot-empty oc-empty">
-                {q.trim() ? `No car here matches “${q.trim()}”.` : 'No cars on the property right now. The next car the camera sees appears here within a minute.'}
+                {q.trim() ? `No car here matches “${q.trim()}”.` : `No cars on the property right now. ${cameraFree ? 'The next car to drive in appears here within a minute.' : 'The next car the camera sees appears here within a minute.'}`}
               </p>
             )}
             {CAR_KINDS.filter(k => groups[k].length > 0).map(k => {
@@ -271,14 +275,14 @@ export function OfficeVehicles({ propertyId, onRequestTow, onOpenPass, onHold, o
               return (
                 <section key={k} className={`ov-group is-${k}`} aria-labelledby={`ov-g-${k}`} data-testid={`vehicles-group-${k}`}>
                   <h3 id={`ov-g-${k}`} className="ov-group-title">
-                    <span className={`ov-dot is-${k}`} aria-hidden="true" />{GROUP_TITLES[k]} · {groups[k].length}
+                    <span className={`ov-dot is-${k}`} aria-hidden="true" />{groupTitle(k, { audience })} · {groups[k].length}
                   </h3>
                   <ul className={view === 'list' ? 'oc-rows' : 'oc-grid oc-grid--sm'}>
                     {groups[k].map(row => {
                       const key = rowKey(row, 'on_property');
                       return (
                         <CarCard key={key} row={row} now={now} list={view === 'list'} onOpenPhoto={openPhoto}
-                          onSelect={select} selected={selected === key} panelId={panelId} />
+                          onSelect={select} selected={selected === key} panelId={panelId} audience={audience} />
                       );
                     })}
                   </ul>
