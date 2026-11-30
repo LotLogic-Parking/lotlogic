@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   ATTENTION_PREVIEW, CAR_STATUS_TEXT, PP_TABS, allowedView, attentionShown, bottomNavItems, buildAttention, buildHistory,
-  carLineFor, checkVerdict, headerLine, historyViewsFor, moreItemsFor, nowChips, nowViewsFor, pageModeFor, pagePolls, reviewEvents,
+  carLineFor, checkVerdict, headerLine, historyViewsFor, moreItemsFor, nowChips, nowViewsFor, pageModeFor, pagePolls, reviewEvents, reviewPlates, stuckPlates,
   reviewLabel, viewForSection, whenLabel,
 } from '../src/lib/propertyPage.js';
 
@@ -262,4 +262,39 @@ test('pagePolls: the page stops a read while the open view reads it itself and h
   // Requests polls its own list every 30 s.
   assert.deepEqual(pagePolls({ view: 'requests' }), { ...all, requests: false });
   assert.deepEqual(pagePolls(null), all);
+});
+
+test('plate reads and stuck tow notices: one unit (plates), one set, for Needs attention, More and the place', () => {
+  // 12 plates to check (more than the old page's 10), one of them read three times.
+  const events = [
+    ...Array.from({ length: 12 }, (_, i) => ({ id: `e${i}`, plate_text: `RVW${1000 + i}`, match_status: 'low_confidence', created_at: ago(10 + i * 7) })),
+    { id: 'e0b', plate_text: 'RVW1000', match_status: 'review_needed', created_at: ago(200) },
+    { id: 'e0c', plate_text: 'rvw-1000', match_status: 'overstay', created_at: ago(300) },
+    { id: 'ok', plate_text: 'OK12345', match_status: 'matched', created_at: ago(1) },
+  ];
+  const reads = reviewPlates(events);
+  assert.equal(reads.length, 12);
+  assert.equal(reads[0].id, 'e0');                                       // the newest read of each plate
+  assert.deepEqual(reads.map(e => e.id), reads.slice().sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at)).map(e => e.id));
+  // 30 notices (more than the old page's 25) for 27 plates.
+  const stuck = [
+    ...Array.from({ length: 27 }, (_, i) => ({ id: `v${i}`, plate_text: `STK${2000 + i}`, created_at: ago(30 + i * 11) })),
+    { id: 'v0b', plate_text: 'STK2000', created_at: ago(900) },
+    { id: 'v1b', plate_text: 'STK2001', created_at: ago(950) },
+    { id: 'v1c', plate_text: 'STK 2001', created_at: ago(990) },
+  ];
+  const notices = stuckPlates(stuck);
+  assert.equal(notices.length, 27);
+  assert.deepEqual(notices.slice(0, 2).map(v => v.id), ['v0', 'v1']);
+
+  const rows = buildAttention({ now: NOW, events, stuck });
+  const review = rows.filter(r => r.kind === 'review');
+  const stuckRows = rows.filter(r => r.kind === 'stuck');
+  assert.equal(review.length, reads.length);                             // the More count is reads.length
+  assert.equal(stuckRows.length, notices.length);                        // the More count is notices.length
+  // Every row's plate is in the list its row opens.
+  assert.deepEqual(new Set(review.map(r => r.plate)), new Set(reads.map(e => e.plate_text)));
+  assert.deepEqual(new Set(stuckRows.map(r => r.plate)), new Set(notices.map(v => v.plate_text)));
+  assert.deepEqual(reviewPlates(null), []);
+  assert.deepEqual(stuckPlates(undefined), []);
 });

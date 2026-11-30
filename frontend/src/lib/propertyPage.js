@@ -212,6 +212,35 @@ export function reviewEvents(events) {
     .sort((a, b) => (ms(b.created_at) ?? 0) - (ms(a.created_at) ?? 0));
 }
 
+/**
+ * One plate to check per plate: its newest read, newest first, every plate
+ * (no cap). "Needs attention", the More count and the place's list all use
+ * this one set, so a row never opens a list that leaves its plate out.
+ */
+export function reviewPlates(events) {
+  const seen = new Set();
+  return reviewEvents(events).filter((e) => {
+    const k = plateKey(e.plate_text);
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+}
+
+/** The tow notices not sent, one per plate (its newest), newest first, every plate. Same rule as reviewPlates. */
+export function stuckPlates(stuck) {
+  const seen = new Set();
+  return (Array.isArray(stuck) ? stuck : [])
+    .filter(Boolean)
+    .sort((a, b) => (ms(b.created_at) ?? 0) - (ms(a.created_at) ?? 0))
+    .filter((v) => {
+      const k = plateKey(v.plate_text);
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+}
+
 /** "Low confidence" and the like, said without the word camera. */
 export function reviewLabel(status) {
   switch (status) {
@@ -304,8 +333,7 @@ export function buildAttention({ boots = null, cars = null, permits = null, requ
     }));
   }
 
-  for (const v of Array.isArray(stuck) ? stuck : []) {
-    if (!v) continue;
+  for (const v of stuckPlates(stuck)) {
     out.push(row('stuck', {
       key: `stuck:${v.id}`, plate: str(v.plate_text), at: ms(v.created_at),
       text: 'tow notice not sent to the tow company', action: 'Open', target: { view: 'stuck' },
@@ -342,11 +370,7 @@ export function buildAttention({ boots = null, cars = null, permits = null, requ
     }));
   }
 
-  const seenReview = new Set();
-  for (const e of reviewEvents(events)) {
-    const k = plateKey(e.plate_text);
-    if (seenReview.has(k)) continue;
-    seenReview.add(k);
+  for (const e of reviewPlates(events)) {
     const t = ms(e.created_at);
     out.push(row('review', {
       key: `review:${e.id}`, plate: str(e.plate_text), at: -(t ?? 0),

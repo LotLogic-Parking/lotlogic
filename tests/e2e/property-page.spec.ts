@@ -313,6 +313,55 @@ test.describe('Property page, simplified @desktop-only', () => {
       expectClean(world);
     });
 
+    test('plate reads and tow notices count plates, the same in Needs attention, More and the list each row opens', async ({ page }) => {
+      const world = createWorld('admin');
+      const at = (minAgo: number) => new Date(world.now.getTime() - minAgo * 60_000).toISOString();
+      // 12 plates to check (the old list stopped at 10), one read three times; 30 notices for 27 plates (it stopped at 25).
+      const reads = [
+        ...Array.from({ length: 12 }, (_, i) => ({ plate: `RVW${1000 + i}`, ago: 5 + i * 7 })),
+        { plate: 'RVW1000', ago: 200 }, { plate: 'RVW1000', ago: 300 },
+      ].map((r, i) => ({
+        id: `00000000-0000-4000-8099-${String(i + 1).padStart(12, '0')}`, property_id: MAYFIELD.id, plate_text: r.plate, normalized_plate: r.plate,
+        confidence: 0.41, image_url: null, event_type: 'entry', camera_id: null, created_at: at(r.ago), visitor_pass_id: null, resident_plate_id: null,
+        match_status: 'low_confidence', match_reason: null, matched_at: null, session_id: null, plate_sessions: null, alpr_cameras: null,
+      }));
+      world.tables.plate_events.push(...reads);
+      world.tables.alpr_violations = [
+        ...Array.from({ length: 27 }, (_, i) => ({ plate: `STK${2000 + i}`, ago: 30 + i * 11 })),
+        { plate: 'STK2000', ago: 900 }, { plate: 'STK2001', ago: 950 }, { plate: 'STK2001', ago: 990 },
+      ].map((v, i) => ({
+        id: `00000000-0000-4000-8098-${String(i + 1).padStart(12, '0')}`, property_id: MAYFIELD.id, plate_text: v.plate, status: 'dispatch_failed',
+        created_at: at(v.ago), dispatch_attempts: 3, last_dispatch_error: 'timeout', plate_events: null,
+      }));
+      await enter(page, server.origin, world, { path: `/app?property=${MAYFIELD.id}` });
+      await expect(simple(page)).toBeVisible({ timeout: 30_000 });
+      await expect(attention(page).getByRole('button', { name: /^See all/ })).toBeVisible({ timeout: 30_000 });
+      await settle(page, world);
+      await attention(page).getByRole('button', { name: /^See all/ }).click();
+      await expect(attention(page).locator('[data-kind="review"]').first()).toBeVisible();
+      const plates = async (kind: string) => (await attention(page).locator(`[data-kind="${kind}"] .pp-att-plate`).allInnerTexts()).map((t) => t.trim()).sort();
+      const reviewPlates = await plates('review');
+      const stuckPlates = await plates('stuck');
+      expect(reviewPlates).toHaveLength(12);
+      expect(stuckPlates).toHaveLength(27);
+
+      const more = page.getByRole('button', { name: 'More', exact: true });
+      await more.click();
+      await expect(page.getByTestId('pp-more-menu').getByRole('button', { name: /^Plate reads to check/ })).toHaveText('Plate reads to check · 12');
+      await expect(page.getByTestId('pp-more-menu').getByRole('button', { name: /^Tow notices not sent/ })).toHaveText('Tow notices not sent · 27');
+      await page.getByTestId('pp-more-menu').getByRole('button', { name: /^Plate reads to check/ }).click();
+      const listed = async (id: string) => (await page.getByTestId(id).locator('[data-plate]').evaluateAll((els) => els.map((e) => e.getAttribute('data-plate')))).sort();
+      expect(await listed('pp-panel-review')).toEqual(reviewPlates);
+
+      await page.getByRole('button', { name: 'Back', exact: true }).click();
+      await attention(page).getByRole('button', { name: /^See all/ }).click();
+      await attention(page).locator('[data-kind="stuck"]').last().getByRole('button').click();
+      await expect(page.getByTestId('pp-panel-stuck')).toBeVisible();
+      expect(await listed('pp-panel-stuck')).toEqual(stuckPlates);
+      await settle(page, world);
+      expectClean(world);
+    });
+
     test('a deep link to an old section lands in its new place', async ({ page }) => {
       const world = await openAsAdmin(page, VOLAIRE, '&section=requests');
       await expect(page.getByTestId('pp-panel-requests')).toBeVisible();

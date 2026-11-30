@@ -35,7 +35,7 @@ import { OfficeVehicles } from './office/OfficeVehicles.jsx';
 import { RegisterPassModal } from '../ui/RegisterPassModal.jsx';
 import {
   PLACE_TITLES, TAB_IDS, allowedView, buildAttention, buildHistory, headerLine, historyViewsFor, moreItemsFor, nowViewsFor,
-  pageModeFor, pagePolls, reviewEvents, reviewLabel, viewForSection,
+  pageModeFor, pagePolls, reviewLabel, reviewPlates, stuckPlates, viewForSection,
 } from '../lib/propertyPage.js';
 import {
   AttentionList, HistoryList, NowCards, PlaceHead, PropertyBottomNav, PropertyHeader, PropertyTabs, SubSwitch,
@@ -988,7 +988,10 @@ export function ALPRPropertyDetailPage({
   });
   const enfStatusPp = useEnforcementStatus(simple ? feeds.pauses : null, property?.go_live_date, nowTick);
   const appTabsList = Array.isArray(appTabs) ? appTabs : [];
-  const reviewList = useMemo(() => reviewEvents(events), [events]);
+  // The simplified page counts and lists plates (one row per plate, every
+  // plate), the same set its "Needs attention" rows come from.
+  const reviewList = useMemo(() => reviewPlates(events), [events]);
+  const stuckList = useMemo(() => stuckPlates(stuckDispatch), [stuckDispatch]);
   const attention = useMemo(() => (simple ? buildAttention({
     boots: feeds.boots,
     cars: feeds.presence?.on_property ?? null,
@@ -1263,16 +1266,16 @@ export function ALPRPropertyDetailPage({
           <div className="pd-section-head">
             <div style={{display:'flex',alignItems:'baseline',gap:8}}>
               <span className="pd-section-title">Stuck Tows</span>
-              <span className="pd-section-count">{stuckDispatch.length}</span>
+              <span className="pd-section-count">{simple ? stuckList.length : stuckDispatch.length}</span>
             </div>
             <div className="pd-section-meta" style={{color:'#f87171'}}>Dispatch failed — partner not notified</div>
           </div>
           <div style={{display:'flex',flexDirection:'column',gap:6,marginBottom:16}}>
-            {stuckDispatch.slice(0, 25).map(v => {
+            {(simple ? stuckList : stuckDispatch.slice(0, 25)).map(v => {
               const ev = Array.isArray(v.plate_events) ? v.plate_events[0] : v.plate_events;
               const camName = ev?.alpr_cameras?.name;
               return (
-                <div key={v.id} style={{background:'var(--bg-card)',border:'1px solid rgba(248,113,113,.3)',borderRadius:8,padding:'10px 12px',display:'flex',alignItems:'center',gap:12}}>
+                <div key={v.id} data-plate={simple ? v.plate_text : undefined} style={{background:'var(--bg-card)',border:'1px solid rgba(248,113,113,.3)',borderRadius:8,padding:'10px 12px',display:'flex',alignItems:'center',gap:12}}>
                   {ev?.image_url && <img src={ev.image_url} alt="plate" loading="lazy" style={{width:60,height:46,objectFit:'cover',borderRadius:6,border:'1px solid var(--border-subtle)',flexShrink:0}} />}
                   <div style={{minWidth:0,flex:1}}>
                     <div style={{display:'flex',alignItems:'center',gap:8,flexWrap:'wrap'}}>
@@ -1292,7 +1295,7 @@ export function ALPRPropertyDetailPage({
         </>
   );
   const reviewEl = (() => {
-        const reviewable = events.filter(e => ['low_confidence','review_needed','camera_suspended','overstay'].includes(e.match_status));
+        const reviewable = simple ? reviewList : events.filter(e => ['low_confidence','review_needed','camera_suspended','overstay'].includes(e.match_status));
         if (reviewable.length === 0) return null;
         const statusLabel = {
           low_confidence:      { label: 'Low confidence', color: 'var(--accent-text)' },
@@ -1312,14 +1315,14 @@ export function ALPRPropertyDetailPage({
               <div className="pd-section-meta" style={{color:'var(--accent-text)'}}>No enforcement until cleared</div>
             </div>
             <div style={{display:'flex',flexDirection:'column',gap:6,marginBottom:16}}>
-              {reviewable.slice(0, 10).map(ev => {
+              {(simple ? reviewable : reviewable.slice(0, 10)).map(ev => {
                 const cam = cameraById[ev.camera_id];
                 const conf = typeof ev.confidence === 'number' ? Math.round(ev.confidence * (ev.confidence <= 1 ? 100 : 1)) : null;
                 const s0 = statusLabel[ev.match_status] || { label: ev.match_status, color: 'var(--text-faint)' };
                 // The simplified page never names a camera (decision 2026-11-30).
                 const s = simple ? { ...s0, label: reviewLabel(ev.match_status) } : s0;
                 return (
-                  <div key={ev.id} style={{background:'var(--bg-card)',border:'1px solid var(--border)',borderRadius:8,padding:'10px 12px',display:'flex',alignItems:'center',gap:12}}>
+                  <div key={ev.id} data-plate={simple ? ev.plate_text : undefined} style={{background:'var(--bg-card)',border:'1px solid var(--border)',borderRadius:8,padding:'10px 12px',display:'flex',alignItems:'center',gap:12}}>
                     {ev.image_url && <img src={ev.image_url} alt="plate" loading="lazy" style={{width:60,height:46,objectFit:'cover',borderRadius:6,border:'1px solid var(--border-subtle)',flexShrink:0}} />}
                     <div style={{minWidth:0,flex:1}}>
                       <div style={{display:'flex',alignItems:'center',gap:8,flexWrap:'wrap'}}>
@@ -1393,7 +1396,7 @@ export function ALPRPropertyDetailPage({
     const canAddPass = isPartner ? !impersonating : isOwner;
     const moreItems = moreItemsFor(ppRole).map(i => ({
       ...i,
-      count: i.id === 'requests' ? (feeds.requests?.length || 0) : i.id === 'review' ? reviewList.length : i.id === 'stuck' ? stuckDispatch.length : 0,
+      count: i.id === 'requests' ? (feeds.requests?.length || 0) : i.id === 'review' ? reviewList.length : i.id === 'stuck' ? stuckList.length : 0,
     }));
     const backToTab = () => goPp({ view: TAB_IDS.includes(lastTabRef.current) ? lastTabRef.current : 'now' });
     const toPanel = () => requestAnimationFrame(() => {
