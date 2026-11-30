@@ -206,10 +206,15 @@ export function AttentionList({ rows, loading, onOpen }) {
 export function PropertyTabs({ view, onTab, moreItems, onMore }) {
   const [open, setOpen] = useState(false);
   const wrap = useRef(null);
+  const moreBtn = useRef(null);
+  // "More" is a disclosure (a button that shows a list of buttons), not an
+  // ARIA menu: aria-expanded + aria-controls, Tab moves through the list,
+  // Escape closes it and gives the focus back to the button, a click
+  // anywhere else closes it.
   useEffect(() => {
     if (!open) return undefined;
     const close = (e) => { if (!wrap.current?.contains(e.target)) setOpen(false); };
-    const esc = (e) => { if (e.key === 'Escape') setOpen(false); };
+    const esc = (e) => { if (e.key === 'Escape') { setOpen(false); moreBtn.current?.focus(); } };
     document.addEventListener('pointerdown', close);
     document.addEventListener('keydown', esc);
     return () => { document.removeEventListener('pointerdown', close); document.removeEventListener('keydown', esc); };
@@ -217,9 +222,12 @@ export function PropertyTabs({ view, onTab, moreItems, onMore }) {
   const onTabKey = (e) => {
     const i = PP_TABS.findIndex(t => t.id === view);
     const step = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
-    if (!step) return;
+    let next = null;
+    if (e.key === 'Home') next = PP_TABS[0];
+    else if (e.key === 'End') next = PP_TABS[PP_TABS.length - 1];
+    else if (step) next = PP_TABS[(Math.max(0, i) + step + PP_TABS.length) % PP_TABS.length];
+    if (!next) return;
     e.preventDefault();
-    const next = PP_TABS[(Math.max(0, i) + step + PP_TABS.length) % PP_TABS.length];
     onTab(next.id);
     requestAnimationFrame(() => document.getElementById(`pp-tab-${next.id}`)?.focus());
   };
@@ -245,9 +253,9 @@ export function PropertyTabs({ view, onTab, moreItems, onMore }) {
       </div>
       {moreItems.length > 0 && (
         <div className="pp-more" ref={wrap}>
-          <button type="button" className="pq-btn pp-more-btn" aria-expanded={open} aria-haspopup="true" onClick={() => setOpen(v => !v)}>More</button>
+          <button ref={moreBtn} type="button" className="pq-btn pp-more-btn" aria-expanded={open} aria-controls={open ? 'pp-more-list' : undefined} onClick={() => setOpen(v => !v)}>More</button>
           {open && (
-            <ul className="pp-more-menu" data-testid="pp-more-menu">
+            <ul id="pp-more-list" className="pp-more-menu" data-testid="pp-more-menu">
               {moreItems.map(i => (
                 <li key={i.id}>
                   <button type="button" className="pp-more-item" onClick={() => { setOpen(false); onMore(i.id); }}>
@@ -275,12 +283,17 @@ export function SubSwitch({ label, items, value, onChange }) {
   );
 }
 
-/** The title line of a place that is not a tab (Requests, Settings …), with the way back. */
+/**
+ * The title line of a place that is not a tab (Requests, Settings …), with the
+ * way back. The title takes the focus when a place is opened from More, a
+ * row or the bar (`#pp-place-title`, tabIndex -1), so the keyboard and a
+ * screen reader land where the page now is instead of on the page body.
+ */
 export function PlaceHead({ title, onBack }) {
   return (
     <div className="pp-place-head">
       <button type="button" className="pp-back" onClick={onBack}><span aria-hidden="true">← </span>Back</button>
-      <h2 className="ot-sec-title">{title}</h2>
+      <h2 id="pp-place-title" className="ot-sec-title" tabIndex={-1}>{title}</h2>
     </div>
   );
 }

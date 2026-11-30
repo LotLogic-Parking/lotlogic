@@ -362,6 +362,51 @@ test.describe('Property page, simplified @desktop-only', () => {
       expectClean(world);
     });
 
+    test('the keyboard: More is a disclosure, a place takes the focus, Back returns it to the tab, Home and End', async ({ page }) => {
+      const world = await openAsAdmin(page);
+      const more = page.getByRole('button', { name: 'More', exact: true });
+      const list = page.getByTestId('pp-more-menu');
+      await expect(more).not.toHaveAttribute('aria-haspopup', /.*/);
+      await expect(more).toHaveAttribute('aria-expanded', 'false');
+
+      // Escape closes it and gives the focus back to More; a click elsewhere closes it.
+      await more.click();
+      await expect(more).toHaveAttribute('aria-expanded', 'true');
+      await expect(list).toHaveAttribute('id', (await more.getAttribute('aria-controls'))!);
+      await list.getByRole('button').first().focus();
+      await page.keyboard.press('Escape');
+      await expect(list).toHaveCount(0);
+      await expect(more).toBeFocused();
+      await more.click();
+      await page.getByRole('heading', { level: 1, name: MAYFIELD.name }).click();
+      await expect(list).toHaveCount(0);
+
+      // A place from More: its title takes the focus. Back: the tab it came from does.
+      await tab(page, 'History').click();
+      await more.click();
+      await list.getByRole('button', { name: /^Requests/ }).click();
+      await expect(page.getByTestId('pp-panel-requests').locator('.pp-place-head h2')).toBeFocused();
+      await page.getByRole('button', { name: 'Back', exact: true }).click();
+      await expect(page.locator('#pp-tab-history')).toBeFocused();
+      await expect(tab(page, 'History')).toHaveAttribute('aria-selected', 'true');
+      await page.getByRole('button', { name: 'Settings', exact: true }).click();
+      await expect(page.getByTestId('pp-panel-settings').locator('.pp-place-head h2')).toBeFocused();
+      await page.getByRole('button', { name: 'Back', exact: true }).click();
+      await expect(page.locator('#pp-tab-history')).toBeFocused();
+
+      // The tablist: arrows, then Home and End.
+      await page.keyboard.press('Home');
+      await expect(page.locator('#pp-tab-now')).toBeFocused();
+      await expect(tab(page, 'On the property now')).toHaveAttribute('aria-selected', 'true');
+      await page.keyboard.press('End');
+      await expect(page.locator('#pp-tab-history')).toBeFocused();
+      await expect(tab(page, 'History')).toHaveAttribute('aria-selected', 'true');
+      await page.keyboard.press('ArrowLeft');
+      await expect(page.locator('#pp-tab-passes')).toBeFocused();
+      await settle(page, world);
+      expectClean(world);
+    });
+
     test('a deep link to an old section lands in its new place', async ({ page }) => {
       const world = await openAsAdmin(page, VOLAIRE, '&section=requests');
       await expect(page.getByTestId('pp-panel-requests')).toBeVisible();

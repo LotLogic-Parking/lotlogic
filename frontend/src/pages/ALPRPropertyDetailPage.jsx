@@ -514,6 +514,22 @@ export function ALPRPropertyDetailPage({
     if (next.view === 'requests') setOpenRequestId(target?.request ?? null);
     if (next.view === 'settings') setSettingsDraft(settingsBaseline(property));
   }, [isOwner, isPartner, property]);
+  // Where the keyboard focus goes once a move the person made has drawn:
+  // 'place' (the place's title) or a tab id (that tab). A move nobody asked
+  // for (a deep link, the remembered tab) leaves the focus alone.
+  const focusAfterRef = useRef(null);
+  useEffect(() => {
+    const f = focusAfterRef.current;
+    if (!f) return;
+    focusAfterRef.current = null;
+    const el = document.getElementById(f === 'place' ? 'pp-place-title' : `pp-tab-${f}`);
+    try { el?.focus({ preventScroll: f === 'place' }); } catch { el?.focus(); }
+  }, [pp]);
+  const goPpFocused = useCallback((target) => {
+    const next = allowedView(target, { isOwner, isPartner });
+    focusAfterRef.current = TAB_IDS.includes(next.view) ? next.view : 'place';
+    goPp(target);
+  }, [goPp, isOwner, isPartner]);
 
   // Top-of-page section filter. Lets the operator focus on one surface
   // instead of scrolling past everything, and persists across reloads.
@@ -1398,7 +1414,7 @@ export function ALPRPropertyDetailPage({
       ...i,
       count: i.id === 'requests' ? (feeds.requests?.length || 0) : i.id === 'review' ? reviewList.length : i.id === 'stuck' ? stuckList.length : 0,
     }));
-    const backToTab = () => goPp({ view: TAB_IDS.includes(lastTabRef.current) ? lastTabRef.current : 'now' });
+    const backToTab = () => goPpFocused({ view: TAB_IDS.includes(lastTabRef.current) ? lastTabRef.current : 'now' });
     const toPanel = () => requestAnimationFrame(() => {
       try { document.getElementById('pp-panel')?.scrollIntoView({ block: 'start', behavior: 'smooth' }); } catch { /* old browser */ }
     });
@@ -1411,7 +1427,9 @@ export function ALPRPropertyDetailPage({
         } catch { /* history blocked: the queue still opens, unsearched */ }
         setPassesKey(k => k + 1);
       }
-      goPp(target);
+      // A place takes the focus; a tab (the cars, the queue) keeps it on the row's list.
+      if (TAB_IDS.includes(allowedView(target, ppRole).view)) goPp(target);
+      else goPpFocused(target);
       toPanel();
     };
     const addPass = () => {
@@ -1428,7 +1446,7 @@ export function ALPRPropertyDetailPage({
     const navGo = (to) => {
       if (to.back) { onBack?.(); return; }
       if (to.nav) { onNavigate?.(to.nav); return; }
-      goPp(to);
+      goPpFocused(to);
       toPanel();
     };
 
@@ -1542,7 +1560,7 @@ export function ALPRPropertyDetailPage({
           line={headerLine({ address: property.address, towName, units: property.units })}
           status={enfStatusPp}
           onAdd={canAddPass ? addPass : null}
-          onSettings={() => (pp.view === 'settings' ? backToTab() : goPp({ view: 'settings' }))}
+          onSettings={() => (pp.view === 'settings' ? backToTab() : goPpFocused({ view: 'settings' }))}
           settingsOpen={pp.view === 'settings'}
           presence={feeds.presence}
           permitsRows={feeds.permits}
@@ -1553,7 +1571,7 @@ export function ALPRPropertyDetailPage({
         {tabView && (
           <AttentionList rows={attention} loading={feeds.permits === null && feeds.requests === null} onOpen={openAttention} />
         )}
-        <PropertyTabs view={pp.view} onTab={(id) => goPp({ view: id })} moreItems={moreItems} onMore={(id) => { goPp({ view: id }); toPanel(); }} />
+        <PropertyTabs view={pp.view} onTab={(id) => goPp({ view: id })} moreItems={moreItems} onMore={(id) => { goPpFocused({ view: id }); toPanel(); }} />
         <section
           id="pp-panel"
           className="pp-panel"
