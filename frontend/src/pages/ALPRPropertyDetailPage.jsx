@@ -1433,7 +1433,8 @@ export function ALPRPropertyDetailPage({
                company gets no such button. Same role rule RequestsSection
                applies to its composer. */
             onRequestTow={canRequestTow ? requestTow : undefined}
-            title={managerOnly ? 'Registrations' : ppPage ? 'Parking passes' : undefined}
+            /* LotLogic's screen: the place is already titled "Parking passes". */
+            title={managerOnly ? 'Registrations' : lotlogic ? 'Approval queue' : simple ? 'Parking passes' : undefined}
             onRows={ppPage ? feeds.takePermitRows : undefined}
             pollMs={ppPage ? 60000 : 0}
           />
