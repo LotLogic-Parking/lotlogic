@@ -909,7 +909,8 @@ const API_ROUTES: ApiRoute[] = [
       ...world.guests.filter((g) => g.property_id === p.id).map((g) => ({ kind: 'short_term', id: g.id, status: g.status, plate: g.plate_text, name: g.visitor_name, unit: g.host_unit, created_at: g.created_at, valid_from: g.valid_from, valid_until: g.valid_until, vehicle: g.vehicle })),
     ].filter((e) => (plate && e.plate === plate) || (unit && String(e.unit).toLowerCase() === unit) || (name && e.name.toLowerCase().includes(name)))
       .sort((a, b) => b.created_at.localeCompare(a.created_at));
-    return ok({ entries });
+    // `manager_activity.for_subject`: the tow company gets no names or units.
+    return ok(world.who === 'partner' ? redact({ entries }) : { entries });
   }],
   ['GET', /^\/apartment\/passes\/metrics$/, 'passes.metrics', ({ world, q }) => {
     const p = inScope(world, q.get('property_id'));
@@ -1161,7 +1162,7 @@ const API_ROUTES: ApiRoute[] = [
 
   // ── the tow-company side of an agent's account (routers/partner_properties.py, partner_team.py, partner_slack.py) ──
   ['GET', /^\/partner\/properties$/, 'partner.properties', ({ world }) => (world.who === 'agent' ? ok({ properties: [] })
-    : world.who === 'partner' ? ok({ items: [] })                    // nothing waiting for the tow company to confirm
+    : world.who === 'partner' ? ok({ properties: [] })               // nothing waiting for the tow company to confirm
       : detail(403, 'partner_only'))],
   ['GET', /^\/partner\/team$/, 'partner.team', ({ world }) => (world.who === 'agent'
     ? ok({ members: world.boots.agents.map((a) => ({ id: a.id, name: a.name, email: a.email, phone: a.phone, role: a.role, last_login_at: a.last_login_at, has_password: a.has_password, slack_linked: false, properties: a.properties })) })
