@@ -43,6 +43,7 @@ import { findStaleGroups, flushGroup } from "../camera-snapshot/weak_plate_reads
 import { handleSystemPaused, heartbeat, redactError } from "./heartbeat.ts";
 import { APARTMENT_GRACE_STALE_HOURS_DEFAULT, graceDecision, holdGraceForPause } from "./grace_policy.ts";
 import { BOOT_CHANNEL, BOOT_MAX_LATE_MINUTES_DEFAULT, GRACE_DISPATCH_MINUTES_DEFAULT, BOOT_STALE_HOURS_DEFAULT, bootDispatch, bootRegistrations, bootStandDowns, exitCameraProperties, parsePhoneList, type BootDeps } from "./boot_dispatch.ts";
+import { approvalHours, BACKEND_URL_DEFAULT, FROM_EMAIL_DEFAULT, newApprovalCounters } from "./boot_approval.ts";
 import { EXIT_SWEEP_LOOKBACK_MINUTES_DEFAULT, EXIT_SWEEP_MIN_SCORE_DEFAULT, sweepStrayApartmentExits } from "./exit_sweep.ts";
 import { beforeGoLiveFields, closeCoveredViolation, coverCloseHealth, dismissBeforeGoLive, goLiveDateOf, overstayAction, overstayCandidates, passOverstayKind, pendingDecision, pendingDispatchCandidates, repointSession } from "./pause_hold.ts";
 import { pauseHealth, readPauses, type PauseRead } from "../_shared/pause.ts";
@@ -74,13 +75,27 @@ const BOOT_MAX_LATE_MINUTES = Number(Deno.env.get("BOOT_MAX_LATE_MINUTES") ?? St
 // against every open visit at the property (exit_sweep.ts).
 const EXIT_SWEEP_LOOKBACK_MINUTES = Number(Deno.env.get("EXIT_SWEEP_LOOKBACK_MINUTES") ?? String(EXIT_SWEEP_LOOKBACK_MINUTES_DEFAULT));
 const EXIT_SWEEP_MIN_SCORE = Number(Deno.env.get("EXIT_SWEEP_MIN_SCORE") ?? String(EXIT_SWEEP_MIN_SCORE_DEFAULT));
+// Boot approval by the property office (boot_approval.ts): how long the
+// office has to answer (junk -> 3), and the email settings tow-dispatch-email uses.
+const BOOT_APPROVAL_HOURS = approvalHours(Deno.env.get("BOOT_APPROVAL_HOURS"));
+// This tick's approval counters, reset at the start of every tick (bootDispatch fills them in).
+let approvalCounters = newApprovalCounters();
 const bootDeps = (): BootDeps => {
   const accountSid = Deno.env.get("TWILIO_ACCOUNT_SID") ?? "";
   const authToken = Deno.env.get("TWILIO_AUTH_TOKEN") ?? "";
   const from = Deno.env.get("TWILIO_FROM_NUMBER") ?? "";
+  const resendKey = Deno.env.get("RESEND_API_KEY") ?? "";
   return {
     db, phones: BOOT_DRIVER_PHONES, dispatchMinutes: GRACE_DISPATCH_MINUTES, staleHours: BOOT_STALE_HOURS, maxLateMinutes: BOOT_MAX_LATE_MINUTES,
     twilio: accountSid && authToken && from ? { accountSid, authToken, from } : null,
+    approval: {
+      counters: approvalCounters,
+      hours: BOOT_APPROVAL_HOURS,
+      backendUrl: Deno.env.get("BACKEND_URL") || BACKEND_URL_DEFAULT,
+      resend: resendKey ? { apiKey: resendKey, from: Deno.env.get("FROM_EMAIL") || FROM_EMAIL_DEFAULT } : null,
+      overrideTo: Deno.env.get("EMAIL_OVERRIDE_TO") ?? null,
+      emailsDisabled: (Deno.env.get("DISPATCH_EMAILS_DISABLED") || "").toLowerCase() === "true",
+    },
   };
 };
 
@@ -114,6 +129,7 @@ Deno.serve(async (_req: Request) => {
     // plazas (where no pause can exist) keep going, and the heartbeat records
     // the failure so a lasting one is seen. readPauses retries once first.
     const tickAt = new Date();
+    approvalCounters = newApprovalCounters();
     const pauses = await readPauses(db, tickAt, { recentHours: APARTMENT_GRACE_STALE_HOURS });
     if (!pauses.ok) console.error(`pause_lookup_failed err=${pauses.error} holding apartment enforcement this tick`);
     else if (pauses.missing) console.error("pause_table_missing: enforcement_pauses not found; treating as no pauses (heartbeat fails until it is there)");
@@ -155,6 +171,11 @@ Deno.serve(async (_req: Request) => {
       boot_registered: bootRegistered,
       boot_stood_down: bootStandDown.stood_down,
       boot_stale: bootStandDown.stale,
+      boot_approval_requested: approvalCounters.requested,
+      boot_approval_sent_after_ok: approvalCounters.sent_after_ok,
+      boot_approval_expired: approvalCounters.expired,
+      boot_approval_cancelled: approvalCounters.cancelled,
+      boot_approval_email_failed: approvalCounters.email_failed,
       grace_thrown_away: grace.thrown_away,
       overstay_expired: overstayExpired,
       pass_overstay_fired: passOverstay,

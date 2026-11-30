@@ -55,8 +55,10 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { sameVehicle } from "../camera-snapshot/plate_identity.ts";
-import { excludePaused, heldThroughPause, type PauseRead } from "../_shared/pause.ts";
+import { excludePaused, heldThroughPause, inList, type PauseRead } from "../_shared/pause.ts";
 import { GO_LIVE_TZ, startOfDayET, todayET } from "../_shared/go_live.ts";
+import { clockET, clockETFrom } from "./clock_et.ts";
+import { type ApprovalDeps, type ApprovalRequestRow, newApprovalCounters, readApprovalState, requestApproval, settleRequests } from "./boot_approval.ts";
 export { GO_LIVE_TZ, startOfDayET, todayET };
 
 export const GRACE_DISPATCH_MINUTES_DEFAULT = 10;
@@ -78,6 +80,8 @@ export type BootDeps = {
   send?: (to: string, body: string, mediaUrls: string[]) => Promise<{ ok: boolean; status: number; error?: string }>;
   /** The tick's enforcement-pause read (_shared/pause.ts). Absent = no pause filter. */
   pauses?: PauseRead;
+  /** Boot approval by the property office (boot_approval.ts). Read every tick whether or not this is set. */
+  approval?: ApprovalDeps;
 };
 
 /** "+1 (971) 295-7521", "9712957521" → "+19712957521"; junk → null. */
@@ -104,27 +108,6 @@ export function shortId(violationId: string): string {
   return String(violationId).replace(/-/g, "").slice(0, 12).toUpperCase();
 }
 
-function clockET(iso: string | null | undefined): string {
-  if (!iso) return "?";
-  try {
-    return new Date(iso).toLocaleString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" });
-  } catch {
-    return "?";
-  }
-}
-
-const dayET = (t: Date) => t.toLocaleDateString("en-US", { timeZone: "America/New_York" });
-
-/** "7:00 PM" when `iso` falls on the same Eastern day as `now`, else "Fri 7:00 PM" (a car held by a pause can be days old). */
-function clockETFrom(iso: string | null | undefined, now: Date): string {
-  if (!iso) return "?";
-  const t = new Date(iso);
-  if (!Number.isFinite(t.getTime())) return "?";
-  if (dayET(t) === dayET(now)) return clockET(iso);
-  const day = t.toLocaleString("en-US", { timeZone: "America/New_York", weekday: "short" });
-  return `${day} ${clockET(iso)}`;
-}
-
 /** When the posted window ends: entered_at + 15 min. The driver may not boot before it. */
 export function bootAllowedAfter(enteredAtIso: string): string {
   return new Date(new Date(enteredAtIso).getTime() + SIGN_WINDOW_MINUTES * 60_000).toISOString();
@@ -144,6 +127,8 @@ export type BootContext = {
    * pause held, which go out once, at its end.
    */
   pauseEndedAt?: string | null;
+  /** Set when the property office approved this boot (boot_approval.ts): when it did. */
+  approvedAt?: string | null;
 };
 
 /** The dispatch text. Short, every line a fact the driver acts on. */
@@ -154,6 +139,7 @@ export function bootMessage(c: BootContext): string {
     `[BOOT] ${c.propertyName}`,
     `Plate ${c.plate}`,
     `In since ${clockETFrom(c.enteredAt, now)} (${c.minutesHere}m). No parking pass.`,
+    ...(c.approvedAt ? [`Approved by the office at ${clockETFrom(c.approvedAt, now)}.`] : []),
     ...(c.pauseEndedAt ? [`Held by an enforcement pause that ended at ${clockETFrom(c.pauseEndedAt, now)}. It may have left unseen.`] : []),
     ...(c.address ? [c.address] : []),
     `Do not boot before ${clockETFrom(bootAllowedAfter(c.enteredAt), now)}. Check it is still there and still unregistered.`,
@@ -306,6 +292,13 @@ const BOOT_TALLY_ROWS = 50;
  * run after a pause ends picks its cars up. An unknown pause state holds
  * every apartment. The skipped_* counts come from one capped read of the
  * waiting cars at live apartments.
+ *
+ * Boot approval (boot_approval.ts, 2026-11-29): at a property whose office
+ * approves boots, a car that would be texted gets an approval request and an
+ * email instead, and is texted only once the office approves, through the
+ * same claim + text path (claimAndDispatch) with the approval time in the
+ * text. A visit with any request never takes a slot in the fresh pick. A
+ * property whose approval setting could not be read texts nothing this tick.
  */
 export async function bootDispatch(deps: BootDeps): Promise<{ dispatched: number; failed: number; skipped_no_exit_camera: number; skipped_not_live: number; skipped_too_late: number }> {
   const out = { dispatched: 0, failed: 0, skipped_no_exit_camera: 0, skipped_not_live: 0, skipped_too_late: 0 };
@@ -320,6 +313,20 @@ export async function bootDispatch(deps: BootDeps): Promise<{ dispatched: number
   const cutoff = new Date(now.getTime() - minutesMs).toISOString();
   // A car that entered before this is more than maxLateMinutes past its dispatch minute.
   const freshFloor = new Date(now.getTime() - minutesMs - maxLateMs).toISOString();
+
+  const canDispatch = await allExitCameraProperties(db);
+  // The oldest entry the fresh pick below can read: the lateness floor, or the
+  // start of a pause-held span. Requests for visits from before it cannot matter.
+  let floorMs = now.getTime() - minutesMs - maxLateMs;
+  if (deps.pauses?.ok) {
+    for (const from of deps.pauses.recentlyEndedFrom?.values() ?? []) {
+      const f = isoMs(from);
+      if (Number.isFinite(f)) floorMs = Math.min(floorMs, f - minutesMs);
+    }
+  }
+  const approval = await readApprovalState(db, [...canDispatch], new Date(floorMs).toISOString());
+  const counters = deps.approval?.counters ?? newApprovalCounters();
+
   const base = () => {
     let q = db
       .from("plate_sessions")
@@ -331,6 +338,8 @@ export async function bootDispatch(deps: BootDeps): Promise<{ dispatched: number
       .lt("entered_at", cutoff)
       .eq("properties.property_type", "apartment");
     if (deps.pauses) q = excludePaused(q, deps.pauses, "properties.property_type");
+    // A visit that already has an approval request is handled by its request, never picked again.
+    if (approval.excludedSessions.size > 0) q = q.not("id", "in", inList(approval.excludedSessions));
     // Go-live, property half: in SQL, before the limit.
     return q.not("properties.go_live_date", "is", null).lte("properties.go_live_date", todayET(now));
   };
@@ -339,7 +348,6 @@ export async function bootDispatch(deps: BootDeps): Promise<{ dispatched: number
     return ((r.data ?? []) as GraceRow[]).filter(s => one(s.properties)?.property_type === "apartment");
   };
 
-  const canDispatch = await allExitCameraProperties(db);
   // Whether one car goes out now, and if not, which tally it counts in.
   const verdict = (s: GraceRow): { skip: "not_live" | "no_exit_camera" | "too_late" | "wait" } | { pauseEndedAt: string | null } => {
     if (!pastDispatchWindow(s.entered_at, now, minutes)) return { skip: "wait" };
@@ -360,14 +368,44 @@ export async function bootDispatch(deps: BootDeps): Promise<{ dispatched: number
     if ("skip" in v && v.skip !== "wait") out[`skipped_${v.skip}`]++;
   }
 
-  const bootable = [...canDispatch];
+  // Approval requests already open: cancel moot pending, expire overdue
+  // pending, then act on approved (text, or cancel / expire).
+  if (approval.open.length > 0) {
+    const ids = [...new Set(approval.open.map(r => r.session_id))];
+    const sr = await db.from("plate_sessions")
+      .select("id,property_id,normalized_plate,plate_text,entered_at,entry_plate_event_id,state,exited_at,exit_hinted_at,violation_id,properties!inner(property_type,name,address,go_live_date)")
+      .in("id", ids);
+    if (sr.error) throw sr.error;
+    type OpenSession = GraceRow & { state: string; exited_at: string | null; exit_hinted_at: string | null; violation_id: string | null };
+    const sessions = new Map(((sr.data ?? []) as OpenSession[]).map(s => [s.id, s]));
+    await settleRequests({
+      db, now, open: approval.open, counters, sessions,
+      gate: (req: ApprovalRequestRow, s: OpenSession) => {
+        // An enforcement pause in force now (or an unknown pause state) holds an approved car; it goes after.
+        if (deps.pauses && (!deps.pauses.ok || deps.pauses.active.has(s.property_id))) return { kind: "hold" };
+        // Due when the office approved, or at the end of a pause that held it since.
+        const decided = req.decided_at ?? "";
+        const pauseEndedAt = Number.isFinite(isoMs(decided)) ? heldByPause(deps.pauses, s.property_id, new Date(isoMs(decided)).toISOString()) : null;
+        const dueMs = isoMs(pauseEndedAt ?? decided);
+        if (!Number.isFinite(dueMs) || now.getTime() - dueMs > maxLateMs) return { kind: "late" };
+        if (approval.held.has(s.property_id)) return { kind: "hold" };
+        if (!liveForSession(one(s.properties)?.go_live_date, s.entered_at, now)) return { kind: "hold" };
+        if (!canDispatch.has(s.property_id)) return { kind: "hold" };
+        return { kind: "send", pauseEndedAt };
+      },
+      send: (req, s, pauseEndedAt) => claimAndDispatch(deps, out, s, { pauseEndedAt, approvedAt: req.decided_at, requestId: req.id }),
+    });
+  }
+
+  // A property whose approval step could not be read texts nothing this tick.
+  const bootable = [...canDispatch].filter(p => !approval.held.has(p));
   // Only cars that can go out now take one of the tick's slots (review 2026-11-28:
   // pre-go-live cars held through a pause must not fill the tick and starve others).
   const rows: GraceRow[] = [];
   const take = (found: GraceRow[]) => {
     for (const s of found) {
       if (rows.length >= BOOT_MAX_PER_TICK) return;
-      if (rows.some(r => r.id === s.id) || "skip" in verdict(s)) continue;
+      if (rows.some(r => r.id === s.id) || approval.excludedSessions.has(s.id) || "skip" in verdict(s)) continue;
       rows.push(s);
     }
   };
@@ -376,7 +414,7 @@ export async function bootDispatch(deps: BootDeps): Promise<{ dispatched: number
     if (deps.pauses?.ok) {
       for (const [pid, end] of deps.pauses.recentlyEnded) {
         const endMs = isoMs(end), fromMs = isoMs(deps.pauses.recentlyEndedFrom?.get(pid));
-        if (!canDispatch.has(pid) || deps.pauses.active.has(pid)) continue;
+        if (!canDispatch.has(pid) || approval.held.has(pid) || deps.pauses.active.has(pid)) continue;
         if (!Number.isFinite(endMs) || !Number.isFinite(fromMs) || now.getTime() - endMs > maxLateMs) continue;
         // Newest first, so cars from before go-live (the oldest) sort last.
         take(rowsOf(await base().eq("property_id", pid)
@@ -400,52 +438,77 @@ export async function bootDispatch(deps: BootDeps): Promise<{ dispatched: number
     const prop = one(s.properties)!;
     const v = verdict(s);
     if ("skip" in v) continue; // take() let only sendable cars in; tallied above
-    const { pauseEndedAt } = v;
-    // Claim first; another tick, the camera, or a registration may have moved it.
-    const claim = await db.from("plate_sessions")
-      .update({ state: "expired", updated_at: now.toISOString() })
-      .eq("id", s.id).eq("state", "grace").is("exited_at", null).is("violation_id", null)
-      .select("id");
-    if (claim.error) throw claim.error;
-    if (!claim.data || claim.data.length === 0) continue;
-
-    const minutesHere = Math.max(0, Math.round((now.getTime() - new Date(s.entered_at).getTime()) / 60_000));
-    const nowIso = now.toISOString();
-    const vIns = await db.from("alpr_violations").insert({
-      property_id: s.property_id,
-      plate_event_id: s.entry_plate_event_id,
-      plate_text: s.plate_text,
-      status: "dispatched",
-      violation_type: "unregistered",
-      session_id: s.id,
-      action_channel: BOOT_CHANNEL,
-      dispatched_at: nowIso,
-      sms_sent_at: nowIso,
-      dispatch_attempts: 1,
-      notes: `Boot dispatch to LotLogic drivers at ${minutes} min with no parking pass. Sign window ${SIGN_WINDOW_MINUTES} min: boot allowed after ${bootAllowedAfter(s.entered_at)}. Entered ${s.entered_at}. cron-sessions-sweep.`,
-    }).select("id").single();
-    if (vIns.error) throw vIns.error;
-    const violationId = vIns.data.id as string;
-    const sUpd = await db.from("plate_sessions").update({ violation_id: violationId, updated_at: nowIso }).eq("id", s.id);
-    if (sUpd.error) throw sUpd.error;
-
-    const { data: ev } = await db.from("plate_events").select("image_url").eq("id", s.entry_plate_event_id).maybeSingle();
-    const photo = (ev as { image_url?: string | null } | null)?.image_url ?? null;
-    const body = bootMessage({
-      propertyName: prop.name || "Property", address: prop.address ?? null, plate: s.plate_text,
-      enteredAt: s.entered_at, minutesHere, violationId, pauseEndedAt,
-    });
-    const r = await sendToAll(deps, body, photo ? [photo] : []);
-    if (r.sent > 0) {
-      out.dispatched++;
-      console.log(`boot_dispatch violation=${violationId} session=${s.id} drivers=${r.sent}`);
-    } else {
-      out.failed++;
-      await db.from("alpr_violations").update({ status: "dispatch_failed", last_dispatch_error: r.error }).eq("id", violationId);
-      console.warn(`boot_dispatch SMS failed violation=${violationId} err=${r.error}`);
+    const emails = approval.emails.get(s.property_id);
+    if (emails) {
+      // The office decides: a request and one email, no text.
+      await requestApproval({ db, now, approval: deps.approval ?? {}, counters, car: s, propertyName: prop.name || "Property", emails });
+      continue;
     }
+    await claimAndDispatch(deps, out, s, { pauseEndedAt: v.pauseEndedAt });
   }
   return out;
+}
+
+/**
+ * Claim one grace visit to expired, record the boot dispatch, text the
+ * drivers. The one path every boot text takes, approved or not. Null when
+ * the claim was lost (another tick, the camera or a registration moved it).
+ */
+async function claimAndDispatch(
+  deps: BootDeps,
+  out: { dispatched: number; failed: number },
+  s: GraceRow,
+  opts: { pauseEndedAt: string | null; approvedAt?: string | null; requestId?: string },
+): Promise<{ violationId: string; sent: boolean } | null> {
+  const { db } = deps;
+  const now = deps.now ?? new Date();
+  const minutes = deps.dispatchMinutes ?? GRACE_DISPATCH_MINUTES_DEFAULT;
+  const prop = one(s.properties)!;
+  // Claim first; another tick, the camera, or a registration may have moved it.
+  const claim = await db.from("plate_sessions")
+    .update({ state: "expired", updated_at: now.toISOString() })
+    .eq("id", s.id).eq("state", "grace").is("exited_at", null).is("violation_id", null)
+    .select("id");
+  if (claim.error) throw claim.error;
+  if (!claim.data || claim.data.length === 0) return null;
+
+  const minutesHere = Math.max(0, Math.round((now.getTime() - new Date(s.entered_at).getTime()) / 60_000));
+  const nowIso = now.toISOString();
+  const approvedNote = opts.approvedAt ? ` Approved by the office at ${opts.approvedAt} (boot approval request ${opts.requestId ?? "?"}).` : "";
+  const vIns = await db.from("alpr_violations").insert({
+    property_id: s.property_id,
+    plate_event_id: s.entry_plate_event_id,
+    plate_text: s.plate_text,
+    status: "dispatched",
+    violation_type: "unregistered",
+    session_id: s.id,
+    action_channel: BOOT_CHANNEL,
+    dispatched_at: nowIso,
+    sms_sent_at: nowIso,
+    dispatch_attempts: 1,
+    notes: `Boot dispatch to LotLogic drivers at ${minutes} min with no parking pass. Sign window ${SIGN_WINDOW_MINUTES} min: boot allowed after ${bootAllowedAfter(s.entered_at)}. Entered ${s.entered_at}.${approvedNote} cron-sessions-sweep.`,
+  }).select("id").single();
+  if (vIns.error) throw vIns.error;
+  const violationId = vIns.data.id as string;
+  const sUpd = await db.from("plate_sessions").update({ violation_id: violationId, updated_at: nowIso }).eq("id", s.id);
+  if (sUpd.error) throw sUpd.error;
+
+  const { data: ev } = await db.from("plate_events").select("image_url").eq("id", s.entry_plate_event_id).maybeSingle();
+  const photo = (ev as { image_url?: string | null } | null)?.image_url ?? null;
+  const body = bootMessage({
+    propertyName: prop.name || "Property", address: prop.address ?? null, plate: s.plate_text,
+    enteredAt: s.entered_at, minutesHere, violationId, pauseEndedAt: opts.pauseEndedAt, approvedAt: opts.approvedAt ?? null,
+  });
+  const r = await sendToAll(deps, body, photo ? [photo] : []);
+  if (r.sent > 0) {
+    out.dispatched++;
+    console.log(`boot_dispatch violation=${violationId} session=${s.id} drivers=${r.sent}${opts.requestId ? ` approval=${opts.requestId}` : ""}`);
+  } else {
+    out.failed++;
+    await db.from("alpr_violations").update({ status: "dispatch_failed", last_dispatch_error: r.error }).eq("id", violationId);
+    console.warn(`boot_dispatch SMS failed violation=${violationId} err=${r.error}`);
+  }
+  return { violationId, sent: r.sent > 0 };
 }
 
 type BootViolation = {

@@ -7,20 +7,31 @@
 // as PostgREST's max-rows does (the first rows in table order).
 // Filters on "properties.<col>" read the embedded properties object, as
 // PostgREST's !inner embed filters do; order() sorts by one column.
+// readErrors gives a table's reads a specific error (e.g. a Postgres code);
+// unique names columns an insert must not repeat (it then fails with 23505
+// and inserts nothing), as a unique index does.
 
 export type Row = Record<string, unknown>;
-export function fakeDb(tables: Record<string, Row[]>, opts: { failUpdates?: string[]; failReads?: string[]; maxRows?: number } = {}) {
+export function fakeDb(tables: Record<string, Row[]>, opts: {
+  failUpdates?: string[]; failReads?: string[]; maxRows?: number;
+  readErrors?: Record<string, { code?: string; message: string }>;
+  unique?: Record<string, string[]>;
+} = {}) {
   let seq = 0;
   return {
     from(table: string) {
       const all = tables[table] ?? (tables[table] = []);
       let rows = [...all];
       let patch: Row | null = null;
+      let insertError: { code: string; message: string } | null = null;
+      let inserted = false;
       const b: Record<string, unknown> = {};
       // deno-lint-ignore no-explicit-any
       const self = b as Record<string, (...a: any[]) => unknown>;
       const col = (r: Row, c: string) => (c.startsWith("properties.") ? (r.properties as Row)?.[c.slice(11)] : r[c]);
       const finish = () => {
+        if (insertError) return { data: null, error: insertError };
+        if (!patch && !inserted && opts.readErrors?.[table]) return { data: null, error: opts.readErrors[table] };
         if (patch && opts.failUpdates?.includes(table)) return { data: null, error: { message: `fake update failed on ${table}` } };
         if (!patch && opts.failReads?.includes(table)) return { data: null, error: { message: `fake read failed on ${table}` } };
         if (patch) for (const r of rows) Object.assign(r, patch);
@@ -29,7 +40,12 @@ export function fakeDb(tables: Record<string, Row[]>, opts: { failUpdates?: stri
       // Any point in the chain can be awaited, as with supabase-js.
       self.then = (res: (v: unknown) => unknown, rej?: (e: unknown) => unknown) => Promise.resolve(finish()).then(res, rej);
       self.select = () => Object.assign(Object.create(b), { then: (res: (v: unknown) => unknown) => Promise.resolve(finish()).then(res) });
-      self.insert = (row: unknown) => { const r = { id: `v${++seq}`, ...(row as Row) }; all.push(r); rows = [r]; return b; };
+      self.insert = (row: unknown) => {
+        const r: Row = { id: `v${++seq}`, ...(row as Row) };
+        const clash = (opts.unique?.[table] ?? []).find(c => r[c] != null && all.some(x => x[c] === r[c]));
+        if (clash) { insertError = { code: "23505", message: `duplicate key value violates unique constraint on ${table}.${clash}` }; rows = []; return b; }
+        all.push(r); rows = [r]; inserted = true; return b;
+      };
       self.update = (p: unknown) => { patch = p as Row; return b; };
       self.eq = (c: unknown, v: unknown) => { rows = rows.filter(r => col(r, c as string) === v); return b; };
       self.is = (c: unknown, _v: unknown) => { rows = rows.filter(r => col(r, c as string) == null); return b; };
