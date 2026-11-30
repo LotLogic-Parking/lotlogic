@@ -82,6 +82,10 @@ export function RequestsSection({
   // `{kind, plate, nonce}` from the page's "Request tow" on a parking pass;
   // handed to the composer, which fills itself in on each new nonce.
   prefill = null,
+  // Optional: hears each active list this section loads, so a page that shows
+  // the same requests elsewhere (the simplified property page's header and
+  // More count) need not read them a second time while this is open.
+  onActive = null,
 }) {
   const [active, setActive] = useState(null);     // null = never loaded
   const [recent, setRecent] = useState([]);
@@ -117,6 +121,10 @@ export function RequestsSection({
   const isPending = property?.verification_status === 'pending';
   const rules = property?.hold_rules;
 
+  // After each load and each change made here (a new request, an Undo, an Extend).
+  const onActiveRef = useRef(onActive);
+  onActiveRef.current = onActive;
+  useEffect(() => { if (active !== null) onActiveRef.current?.(active); }, [active]);
   const load = useCallback(async () => {
     const gate = loadGateRef.current;
     const ticket = gate.take();

@@ -54,9 +54,16 @@ function Column({ id, title, count, empty, rows, rowProps, status }) {
   );
 }
 
-export function PassesTab({ propertyId, propertyName = '', onRequestTow, onOpenPass, onOpenRegistrations, needsReview = 0, noCameraList = null }) {
+export function PassesTab({ propertyId, propertyName = '', onRequestTow, onOpenPass, onOpenRegistrations, needsReview = 0, noCameraList = null, cameraFree = false, permits: permitsIn, onPresence }) {
   const [data, setData] = useState(null);
-  const [permits, setPermits] = useState(null);
+  const [ownPermits, setPermits] = useState(null);
+  // The page that holds the permits already (the simplified property page)
+  // passes them in; then this tab does not read them again.
+  const permits = permitsIn !== undefined ? permitsIn : ownPermits;
+  // Each answer goes up to a page that shows the same cars elsewhere, so it
+  // need not read them a second time while this tab is open.
+  const onPresenceRef = useRef(onPresence);
+  onPresenceRef.current = onPresence;
   const [visits, setVisits] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadErr, setLoadErr] = useState(null);
@@ -81,6 +88,7 @@ export function PassesTab({ propertyId, propertyName = '', onRequestTow, onOpenP
       ]);
       if (mine !== token.current) return;
       setData(res);
+      onPresenceRef.current?.(res);
       setVisits(vis);
       setLoadErr(null);
       lastLoad.current = Date.now();
@@ -102,12 +110,12 @@ export function PassesTab({ propertyId, propertyName = '', onRequestTow, onOpenP
   }, [refresh]);
 
   useEffect(() => {
-    if (!propertyId) return undefined;
+    if (!propertyId || permitsIn !== undefined) return undefined;
     let alive = true;
     setPermits(null);
     getPermits(propertyId).then(res => { if (alive) setPermits(res); }).catch(() => {});
     return () => { alive = false; };
-  }, [propertyId]);
+  }, [propertyId, permitsIn !== undefined]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     const visible = () => typeof document === 'undefined' || document.visibilityState === 'visible';
@@ -160,7 +168,7 @@ export function PassesTab({ propertyId, propertyName = '', onRequestTow, onOpenP
     // registered vehicles (the page passes the list) sit under one muted line.
     body = (
       <>
-        <p className="ls-note">{PASSES_COPY.no_camera}</p>
+        <p className="ls-note">{cameraFree ? PASSES_COPY.not_set_up : PASSES_COPY.no_camera}</p>
         {noCameraList && <div className="ot-nocam">{noCameraList}</div>}
       </>
     );

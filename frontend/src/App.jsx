@@ -18,7 +18,7 @@ import { requestsApi } from './lib/requestsApi.js';
 import { VerifyBanner } from './ui/VerifyBanner.jsx';
 import { VerifyEmailSheet } from './pages/property/VerifyEmailSheet.jsx';
 import { pendingMembershipState } from './lib/membership.js';
-import { badgeCount, countActionable } from './lib/partnerRequests.js';
+import { badgeCount, countActionable, pendingPropertiesFrom } from './lib/partnerRequests.js';
 import { parseSlackRedirect, cleanSlackRedirectUrl } from './pages/account/slackSection.js';
 import { EarningsPage } from './pages/EarningsPage.jsx';
 import { InvoicesPage } from './pages/InvoicesPage.jsx';
@@ -763,9 +763,8 @@ export function App() {
       if (cancelled) return;
       const items = Array.isArray(active?.items) ? active.items : [];
       const { tows, photos } = countActionable(items);
-      const pendingList = Array.isArray(pendingProps?.items)
-        ? pendingProps.items
-        : (Array.isArray(pendingProps) ? pendingProps : []);
+      // routers/partner_properties.py answers `{properties: [...]}`; `{items}` and a bare array too.
+      const pendingList = pendingPropertiesFrom(pendingProps);
       const joins = Number(me?.pending_joins) || 0;
       setPendingJoins(joins);
       setRequestsBadge(badgeCount({ tows, photos, pendingProps: pendingList.length, pendingJoins: joins }));
@@ -1194,6 +1193,7 @@ export function App() {
             partners={partners}
             onViewAs={handleViewAs}
             onNavigate={setTab}
+            appTabs={navTabs.map(t => t.id)}
             initialOpenId={deepLink.property || null}
             initialSection={deepLink.section}
             request={deepLink.request}
@@ -1210,6 +1210,12 @@ export function App() {
           {tab === 'lots' && !truck && !adminTable && <ALPRPropertiesPage
             user={effectiveUser}
             impersonating={!!viewAs}
+            appTabs={navTabs.map(t => t.id)}
+            // The app's own Requests badge: a property page's phone bar hides
+            // the app's bar, so it carries the same count on its Requests.
+            requestsBadge={requestsBadge}
+            onBadgeChange={bumpRequestsBadge}
+            onNavigate={(id) => { clearDeepLink(); setTab(id); }}
             initialSelectedId={deepLink.property || ((isOwner && !isPlatformAdmin && (properties || []).length === 1 && !isClassicOffice(properties[0])) ? properties[0].id : undefined)}
             initialSection={deepLink.section}
             request={deepLink.request}

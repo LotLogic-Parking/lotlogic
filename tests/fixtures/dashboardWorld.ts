@@ -25,6 +25,7 @@ import fs from 'node:fs';
 import zlib from 'node:zlib';
 import type { Page, Route, Request as PwRequest, WebSocketRoute } from '@playwright/test';
 import { buildOps, type OpsInput } from '../../supabase/functions/admin-ops/ops';
+import { redact } from './passesWorld';
 
 // ── Hosts the bundle calls ───────────────────────────────────
 export const API_ORIGIN = 'https://lotlogic-backend-production.up.railway.app';   // frontend/src/lib/api.js PRODUCTION_API
@@ -151,6 +152,8 @@ export const OPEN_REQUESTS = {
 } as const;
 
 export const AGENT = { member_id: uid(6, 1), name: 'Dana Reyes', email: 'dana@lotlogic.example' } as const;
+/** The tow company's login: N Style Towing's admin (the tow company of Mayfield, cameras, and Fort Mill, none). */
+export const TOW_ADMIN = { member_id: uid(6, 9), name: PARTNERS.nstyle.contact_name, email: PARTNERS.nstyle.email } as const;
 
 // ── Row shapes ───────────────────────────────────────────────
 type Row = Record<string, any>;
@@ -187,7 +190,7 @@ export interface Override {
   respond: (call: { method: string; url: URL; body: any }) => { status?: number; json?: unknown; body?: string; contentType?: string } | unknown;
 }
 
-export type Who = 'office' | 'officeCameras' | 'officeTwo' | 'classic' | 'admin' | 'agent';
+export type Who = 'office' | 'officeCameras' | 'officeTwo' | 'classic' | 'admin' | 'agent' | 'partner';
 
 export interface World {
   who: Who;
@@ -562,10 +565,10 @@ export function createWorld(who: Who, opts: { now?: Date } = {}): World {
 
   const visibleKeys: Record<Who, PropertyKey[]> = {
     office: ['volaire'], officeCameras: ['mayfield'], officeTwo: ['fortMill', 'volaire'], classic: ['stevensons'],
-    admin: ['plaza', 'fortMill', 'mayfield', 'stevensons', 'volaire'], agent: [],
+    admin: ['plaza', 'fortMill', 'mayfield', 'stevensons', 'volaire'], agent: [], partner: ['mayfield', 'fortMill'],
   };
   const properties = visibleKeys[who].map((k) => P[k]);
-  const ownerOf: Record<Who, keyof typeof OWNERS> = { office: 'volaire', officeCameras: 'mayfield', officeTwo: 'volaire', classic: 'stevensons', admin: 'admin', agent: 'admin' };
+  const ownerOf: Record<Who, keyof typeof OWNERS> = { office: 'volaire', officeCameras: 'mayfield', officeTwo: 'volaire', classic: 'stevensons', admin: 'admin', agent: 'admin', partner: 'admin' };
 
   let session: Row; let authMe: Row; let startTab = 'lots';
   if (who === 'agent') {
@@ -580,6 +583,22 @@ export function createWorld(who: Who, opts: { now?: Date } = {}): World {
       type: 'partner', id: PARTNERS.lotlogic.id, email: AGENT.email, display_name: 'LotLogic', company_name: 'LotLogic', phone: PARTNERS.lotlogic.phone,
       signup_slug: null, is_admin: false, is_platform_admin: false, pending_joins: 0, pending_properties: 0, lots: [], properties: [],
       member: { id: AGENT.member_id, name: AGENT.name, role: 'driver', properties: [{ id: P.mayfield.id, name: P.mayfield.name }], admin_names: ['Gabe'] },
+    };
+  } else if (who === 'partner') {
+    // The tow company (N Style Towing LLC), signed in as its admin, as LoginPage stores a partner
+    // member (passesWorld.ts 'partner'). `/auth/me` lists its properties with role 'partner'.
+    const n = PARTNERS.nstyle;
+    session = {
+      id: n.id, email: TOW_ADMIN.email, member_id: TOW_ADMIN.member_id, member_role: 'admin', member_name: TOW_ADMIN.name,
+      company_name: n.company_name, business_name: n.company_name, is_admin: false, is_platform_admin: false, _role: 'partner',
+      _token: jwt({ sub: TOW_ADMIN.member_id, account_type: 'partner', partner_id: n.id, partner_member_id: TOW_ADMIN.member_id, partner_role: 'admin' }),
+      _expires_in: 604800, email_verified: true, signup_source: undefined, created_at: undefined, email_verify_sent_at: null,
+    };
+    authMe = {
+      type: 'partner', id: n.id, email: TOW_ADMIN.email, display_name: n.company_name, company_name: n.company_name, phone: n.phone,
+      signup_slug: 'n-style', is_admin: false, is_platform_admin: false, pending_joins: 0, pending_properties: 0, lots: [],
+      properties: properties.map((p) => ({ ...authMeProperty(p, 'admin'), role: 'partner' })),
+      member: { id: TOW_ADMIN.member_id, name: TOW_ADMIN.name, role: 'admin', properties: [], admin_names: [TOW_ADMIN.name] },
     };
   } else {
     const owner = OWNERS[ownerOf[who]];
@@ -872,13 +891,16 @@ const API_ROUTES: ApiRoute[] = [
     const pick = <T extends Row>(rows: T[]) => rows.filter((r) => r.property_id === p.id && (!status || r.status === status)).map(({ property_id, ...r }) => r);
     const residents = pick(world.residents).sort((a, b) => b.created_at.localeCompare(a.created_at));
     const guests = pick(world.guests).sort((a, b) => String(a.valid_until ?? '9').localeCompare(String(b.valid_until ?? '9')));
+    // `_with_vehicle(office=False)`: the tow company's rows drop `reviewed_by` (passesWorld.ts).
+    if (world.who === 'partner') return ok({ residents: residents.map(({ reviewed_by: _r, ...r }) => r), guests: guests.map(({ reviewed_by: _r, ...r }) => r) });
     return ok({ residents, guests });
   }],
   ['GET', /^\/apartment\/passes\/presence$/, 'passes.presence', ({ world, q }) => {
     const p = inScope(world, q.get('property_id'));
     if (!p) return detail(404, 'Property not found');
     const { property_id, has_cameras, counts, on_property, recent_exits } = world.presence[p.id];
-    return ok({ property_id, as_of: world.now.toISOString(), has_cameras, counts, on_property, recent_exits });
+    const out = { property_id, as_of: world.now.toISOString(), has_cameras, counts, on_property, recent_exits };
+    return ok(world.who === 'partner' ? redact(out) : out);     // the tow company: no names, units, phones or documents
   }],
   ['GET', /^\/apartment\/passes\/timeline$/, 'passes.timeline', ({ world, q }) => {
     const p = inScope(world, q.get('property_id'));
@@ -894,7 +916,8 @@ const API_ROUTES: ApiRoute[] = [
       ...world.guests.filter((g) => g.property_id === p.id).map((g) => ({ kind: 'short_term', id: g.id, status: g.status, plate: g.plate_text, name: g.visitor_name, unit: g.host_unit, created_at: g.created_at, valid_from: g.valid_from, valid_until: g.valid_until, vehicle: g.vehicle })),
     ].filter((e) => (plate && e.plate === plate) || (unit && String(e.unit).toLowerCase() === unit) || (name && e.name.toLowerCase().includes(name)))
       .sort((a, b) => b.created_at.localeCompare(a.created_at));
-    return ok({ entries });
+    // `manager_activity.for_subject`: the tow company gets no names or units.
+    return ok(world.who === 'partner' ? redact({ entries }) : { entries });
   }],
   ['GET', /^\/apartment\/passes\/metrics$/, 'passes.metrics', ({ world, q }) => {
     const p = inScope(world, q.get('property_id'));
@@ -1154,7 +1177,9 @@ const API_ROUTES: ApiRoute[] = [
   ['GET', /^\/quickbooks\/status$/, 'quickbooks.status', () => ok({ connected: false })],
 
   // ── the tow-company side of an agent's account (routers/partner_properties.py, partner_team.py, partner_slack.py) ──
-  ['GET', /^\/partner\/properties$/, 'partner.properties', ({ world }) => (world.who === 'agent' ? ok({ properties: [] }) : detail(403, 'partner_only'))],
+  ['GET', /^\/partner\/properties$/, 'partner.properties', ({ world }) => (world.who === 'agent' ? ok({ properties: [] })
+    : world.who === 'partner' ? ok({ properties: [] })               // nothing waiting for the tow company to confirm
+      : detail(403, 'partner_only'))],
   ['GET', /^\/partner\/team$/, 'partner.team', ({ world }) => (world.who === 'agent'
     ? ok({ members: world.boots.agents.map((a) => ({ id: a.id, name: a.name, email: a.email, phone: a.phone, role: a.role, last_login_at: a.last_login_at, has_password: a.has_password, slack_linked: false, properties: a.properties })) })
     : detail(403, 'partner_only'))],

@@ -279,6 +279,8 @@ function SkeletonRows() {
 
 export function AdminPropertiesPage({
   user, properties = [], partners = [], onViewAs, onNavigate,
+  // The app's bottom-nav tab ids, for the property page's phone navigation.
+  appTabs = [],
   // A `/app?property=<id>` link (Admin › Today's "Open property", an email): open that property.
   initialOpenId = null, initialSection = null, request = null, upload = false, firstrun = false, verify = false, onNeedVerify,
 }) {
@@ -384,6 +386,8 @@ export function AdminPropertiesPage({
             firstrun={openId === initialOpenId ? firstrun : false}
             verify={openId === initialOpenId ? verify : false}
             onNeedVerify={onNeedVerify}
+            appTabs={appTabs}
+            onNavigate={onNavigate}
           />
         </React.Suspense>
       </ErrorBoundary>

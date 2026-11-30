@@ -10,13 +10,16 @@ import { carKind, carLine, carStatus, seenLabel } from '../../lib/officeCars.js'
 // is a second button that opens the car's details beside the list (`onSelect`).
 // `list`: the compact row Vehicles shows in its List view. Pure half:
 // lib/officeCars.js. Styles: .oc-* in dashboard.html.
+// `statusText` / `lineText` (the property page for LotLogic and the tow
+// company, lib/propertyPage.js): their own words in place of the office's
+// ("Waiting for approval", not "Waiting for you"). The office passes neither.
 
-export function CarCard({ row, now, bootRequest = null, onOpenPhoto, onSelect = null, selected = false, list = false, panelId }) {
+export function CarCard({ row, now, bootRequest = null, onOpenPhoto, onSelect = null, selected = false, list = false, panelId, statusText = null, lineText = null }) {
   const kind = carKind(row, now);
-  const status = carStatus(row, now);
+  const status = statusText ? { ...carStatus(row, now), text: statusText } : carStatus(row, now);
   const plate = String(row?.plate ?? '').trim() || '—';
   const seen = seenLabel(row?.entered_at, now);
-  const line = carLine(row, now, { bootRequest });
+  const line = lineText ?? carLine(row, now, { bootRequest });
   const body = (
     <>
       <span className="oc-top">

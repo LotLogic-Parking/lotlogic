@@ -32,6 +32,15 @@ import { plateText, writeQueueQuery } from '../lib/permitsQueue.js';
 import { displayPartnerName, towPartnerName } from '../lib/towPartner.js';
 import OfficeToday from './office/OfficeToday.jsx';
 import { OfficeVehicles } from './office/OfficeVehicles.jsx';
+import { RegisterPassModal } from '../ui/RegisterPassModal.jsx';
+import {
+  PLACE_TITLES, TAB_IDS, allowedView, buildAttention, buildHistory, headerLine, historyViewsFor, moreItemsFor, nowViewsFor,
+  pageModeFor, pagePolls, requestsBadgeKey, reviewLabel, reviewPlates, stuckPlates, viewForSection,
+} from '../lib/propertyPage.js';
+import {
+  AttentionList, HistoryList, NowCards, PlaceHead, PropertyBottomNav, PropertyHeader, PropertyTabs, SubSwitch,
+  useEnforcementStatus, useSimpleFeeds,
+} from './property/SimpleProperty.jsx';
 
 // Heavy — lazy-loaded so opening a property doesn't pull in the full
 // parking-log bundle before the operator ever scrolls to it.
@@ -173,10 +182,12 @@ function SnapsLightbox({ snaps, startIndex, plate, onClose }) {
 // the match_status and rolling OCR confidence so an operator can glance
 // at a pass and see whether anything looks wrong before it ever becomes a
 // tow candidate.
-function SightingStrip({ sightings, cameras, nowTick }) {
+// `noCameras` (the simplified page, decision 2026-11-30): the hover text says
+// when, never which camera, and the empty line does not say ALPR.
+function SightingStrip({ sightings, cameras, nowTick, noCameras = false }) {
   if (!sightings || sightings.length === 0) {
     return (
-      <div style={{fontSize:11,color:'var(--text-faint)',fontStyle:'italic'}}>No ALPR sightings yet.</div>
+      <div style={{fontSize:11,color:'var(--text-faint)',fontStyle:'italic'}}>{noCameras ? 'Not seen on the property yet.' : 'No ALPR sightings yet.'}</div>
     );
   }
   const cameraById = Object.fromEntries((cameras || []).map(c => [c.id, c]));
@@ -206,7 +217,9 @@ function SightingStrip({ sightings, cameras, nowTick }) {
             : ev.match_status === 'low_confidence' ? 'var(--accent-text)'
             : ev.match_status === 'camera_suspended' ? '#f87171'
             : 'var(--text-faint)';
-          const title = `${cam?.name || 'camera'} · ${new Date(ev.created_at).toLocaleString()} · ${ev.match_status}${conf != null ? ` · ${conf}%` : ''}`;
+          const title = noCameras
+            ? `Seen ${new Date(ev.created_at).toLocaleString()}`
+            : `${cam?.name || 'camera'} · ${new Date(ev.created_at).toLocaleString()} · ${ev.match_status}${conf != null ? ` · ${conf}%` : ''}`;
           return (
             <div key={ev.id} title={title} style={{flexShrink:0,width:72,display:'flex',flexDirection:'column',gap:2}}>
               <div style={{position:'relative',width:72,height:54,borderRadius:6,overflow:'hidden',border:'1px solid var(--border-subtle)',background:'var(--bg-inset)'}}>
@@ -324,6 +337,10 @@ function LockGlyph() {
 // section opens the More menu so its chips are there to come back with.
 const HOME_SECTIONS = ['today', 'passes'];
 
+// The simplified page remembers its tab for the browser tab only, like the
+// office: a refresh keeps its place, a new visit opens on Now.
+const PP_TAB_KEY = 'lotlogic_pp_tab';
+
 // Where the page remembers its section. The office remembers it for the
 // browser tab only: a refresh keeps its place, a new visit opens on Today
 // (and the "passes" every office stored before Today existed cannot hide it).
@@ -380,6 +397,20 @@ export function ALPRPropertyDetailPage({
   // Task 23's VerifyEmailSheet opener. Until it lands the default no-op leaves
   // the composer's inline "Confirm your email…" copy as the whole answer.
   onNeedVerify = () => {},
+  // The app's bottom-nav tabs for this login and the way to open one: the
+  // simplified page's phone navigation (Properties · Requests · Boots ·
+  // Account) maps onto them and leaves out what this login does not have.
+  appTabs = [],
+  onNavigate = null,
+  // The app's Requests badge (App.jsx: a tow company's open tows and photos
+  // across every property, …). The phone bar hides the app's, so it shows it.
+  requestsBadge = 0,
+  // App.jsx's re-count of that badge, called when this property's Requests
+  // list changes what it counts (as the app's own Requests page does).
+  onBadgeChange = null,
+  // "View as Partner": the admin's token, the tow company's view. The tow
+  // company's own "+ Parking pass" would 404 on that token, so it is left out.
+  impersonating = false,
 }) {
   // QR codes + camera registration are owner-only surfaces. Partners see
   // the property + plates + parking log but not the operational chrome.
@@ -459,6 +490,52 @@ export function ALPRPropertyDetailPage({
   const isTruckPlaza = property?.property_type === 'truck_plaza';
   // The office at an apartment: Today is its home (spec 2026-11-16 Part 1).
   const officeHome = managerOnly && !!property && !isTruckPlaza;
+  // Everyone else at an apartment (a platform admin, a tow company, View as
+  // Partner), except an owner session at Stevenson's: the simplified page
+  // (mockup approved 2026-11-30; docs/property-page.md). One "Needs
+  // attention" list and three tabs instead of every section stacked.
+  const isPartner = user?._role === 'partner';
+  const platformAdmin = !!user?._platformAdmin;
+  const simple = !!property && pageModeFor({ propertyType: property.property_type, isOwner, platformAdmin, classic }) === 'simple';
+  // Where the simplified page is: a tab ('now' | 'passes' | 'history') or a
+  // place ('requests' | 'review' | 'stuck' | 'settings'), and the view inside
+  // the tab. Resolved once the property lands (deep link, else the tab this
+  // browser tab last had, else Now).
+  const [pp, setPp] = useState({ view: 'now', sub: 'cards' });
+  const [nowFilter, setNowFilter] = useState('all');
+  const [nowQ, setNowQ] = useState('');
+  // Bumped to remount the approval queue on a new `?status=&q=` (it reads them as it mounts).
+  const [passesKey, setPassesKey] = useState(0);
+  const [platesOpen, setPlatesOpen] = useState(false);
+  const [openRequestId, setOpenRequestId] = useState(null);
+  const [registerOpen, setRegisterOpen] = useState(false);
+  const ppRole = { isOwner, isPartner };
+  const lastTabRef = useRef('now');
+  useEffect(() => { if (TAB_IDS.includes(pp.view)) lastTabRef.current = pp.view; }, [pp.view]);
+  const goPp = useCallback((target) => {
+    const next = allowedView(target, { isOwner, isPartner });
+    setPp(next.view === 'now' || next.view === 'history' ? { ...next, sub: next.sub || (next.view === 'now' ? 'cards' : 'activity') } : next);
+    if (next.view === 'now' && target?.filter) setNowFilter(target.filter);
+    if (next.view === 'now') setNowQ(target?.q || '');
+    if (next.view === 'requests') setOpenRequestId(target?.request ?? null);
+    if (next.view === 'settings') setSettingsDraft(settingsBaseline(property));
+  }, [isOwner, isPartner, property]);
+  // Where the keyboard focus goes once a move the person made has drawn:
+  // 'place' (the place's title) or a tab id (that tab). A move nobody asked
+  // for (a deep link, the remembered tab) leaves the focus alone.
+  const focusAfterRef = useRef(null);
+  useEffect(() => {
+    const f = focusAfterRef.current;
+    if (!f) return;
+    focusAfterRef.current = null;
+    const el = document.getElementById(f === 'place' ? 'pp-place-title' : `pp-tab-${f}`);
+    try { el?.focus({ preventScroll: f === 'place' }); } catch { el?.focus(); }
+  }, [pp]);
+  const goPpFocused = useCallback((target) => {
+    const next = allowedView(target, { isOwner, isPartner });
+    focusAfterRef.current = TAB_IDS.includes(next.view) ? next.view : 'place';
+    goPp(target);
+  }, [goPp, isOwner, isPartner]);
 
   // Top-of-page section filter. Lets the operator focus on one surface
   // instead of scrolling past everything, and persists across reloads.
@@ -485,7 +562,23 @@ export function ALPRPropertyDetailPage({
     });
     setSectionFilter(next);
     if (managerOnly && !HOME_SECTIONS.includes(next)) setMoreOpen(true);
-  }, [property, features, initialSection, user?._role, user?._platformAdmin, managerOnly, classic]);
+    if (pageModeFor({ propertyType: property.property_type, isOwner, platformAdmin: !!user?._platformAdmin, classic }) === 'simple') {
+      // A deep link wins; then the tab this browser tab last showed; then Now.
+      let target = viewForSection(initialSection);
+      if (!target && request) target = { view: 'requests', request };
+      if (!target) {
+        let last = null;
+        try { last = window.sessionStorage.getItem(PP_TAB_KEY); } catch { /* blocked storage */ }
+        target = TAB_IDS.includes(last) ? { view: last } : { view: 'now' };
+      }
+      if (target.view === 'requests' && request) target = { ...target, request };
+      goPp(target);
+    }
+  }, [property, features, initialSection, user?._role, user?._platformAdmin, managerOnly, classic]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!simple || !TAB_IDS.includes(pp.view)) return;
+    try { window.sessionStorage.setItem(PP_TAB_KEY, pp.view); } catch { /* blocked storage */ }
+  }, [simple, pp.view]);
   useEffect(() => {
     if (!sectionFilter || !property) return;
     try { sectionStore(managerOnly).setItem(sectionStorageKey(property.property_type), sectionFilter); } catch { /* blocked storage */ }
@@ -512,7 +605,12 @@ export function ALPRPropertyDetailPage({
     setShowSettings(false);
     setSectionFilter(id);
     if (managerOnly && !HOME_SECTIONS.includes(id)) setMoreOpen(true);
-  }, [managerOnly]);
+    // The simplified page has no chips: the old section id names its tab or place.
+    if (simple) {
+      if (id === 'log') setPassesKey(k => k + 1);
+      goPp(viewForSection(id) || { view: 'now' });
+    }
+  }, [managerOnly, simple, goPp]);
 
   // A Lot status row tap: a hold goes to Requests; a pass goes to the Parking
   // Passes queue, searched for the plate (it reads `?status=&q=` as it mounts).
@@ -698,7 +796,7 @@ export function ALPRPropertyDetailPage({
     draw(tempQrRef.current, regLinks.shortTermUrl, 'temp');
     draw(permQrRef.current, regLinks.longTermUrl, 'perm');
     // `showSettings`: the office's tiles mount only when Settings opens.
-  }, [regLinks?.shortTermUrl, regLinks?.longTermUrl, isOwner, requestsOnly, loading, showSettings]);
+  }, [regLinks?.shortTermUrl, regLinks?.longTermUrl, isOwner, requestsOnly, loading, showSettings, simple && pp.view]);
 
   // ── Permanent plates (new /perm submissions land here) ──
   // Same live pattern as parking regs and plate events so the admin doesn't
@@ -835,6 +933,7 @@ export function ALPRPropertyDetailPage({
         delete payload.plate_expiration;
       }
       await db.addResidentPlate(payload);
+      passesChanged();
       setNewPlate({ plate_text: '', unit_number: '', holder_name: '', vehicle_description: '', phone: '' });
       setShowAddPlate(false);
       const pl = await db.getResidentPlates(propertyId);
@@ -871,6 +970,7 @@ export function ALPRPropertyDetailPage({
     // but an unhandled rejection in the console. Mirrors handleApprovePlate.
     try {
       await db.removeResidentPlate(id);
+      passesChanged();
       // Use functional setState so a realtime event landing between click and
       // commit doesn't get clobbered by the closure-captured `plates`.
       setPlates(prev => prev.filter(p => p.id !== id));
@@ -883,6 +983,7 @@ export function ALPRPropertyDetailPage({
   async function handleApprovePlate(id) {
     try {
       await db.approveResidentPlate(id);
+      passesChanged();
       setPlates(prev => prev.map(p => p.id === id ? { ...p, status: 'approved', active: true } : p));
       addToast('Plate approved', 'success');
     } catch (err) {
@@ -903,6 +1004,47 @@ export function ALPRPropertyDetailPage({
     setSaving(false);
   }
 
+  // ── The simplified page's reads (lib/propertyPage.js, property/SimpleProperty.jsx) ──
+  // Hooks run on every render; they read only once the page is the simplified one.
+  const ppCameras = features?.cameras ?? property?.features?.cameras;
+  const feeds = useSimpleFeeds({
+    propertyId: simple ? propertyId : null, isOwner, isPartner, platformAdmin, cameras: ppCameras,
+    polls: pagePolls(pp, { passesQueue: features?.passes !== false }),
+  });
+  const enfStatusPp = useEnforcementStatus(simple ? feeds.pauses : null, property?.go_live_date, nowTick);
+  // Check a plate answers from feeds.permits, so a pass this page adds,
+  // removes or approves is read again at once instead of on the next minute's
+  // poll (a no-op on the other pages, where the feeds do not read).
+  const passesChanged = () => { feeds.loadPermits(); };
+  // This property's Requests hands up each active list it reads. When what the
+  // app's Requests badge counts in it changes (a tow placed, a photo sent), the
+  // app re-counts now, as after a write on its own Requests page.
+  const badgeKeyRef = useRef(null);
+  const { takeRequests } = feeds;
+  const takeActiveRequests = useCallback((items) => {
+    takeRequests(items);
+    const key = requestsBadgeKey(items);
+    if (badgeKeyRef.current !== null && key !== badgeKeyRef.current) onBadgeChange?.();
+    badgeKeyRef.current = key;
+  }, [takeRequests, onBadgeChange]);
+  const appTabsList = Array.isArray(appTabs) ? appTabs : [];
+  // The simplified page counts and lists plates (one row per plate, every
+  // plate), the same set its "Needs attention" rows come from.
+  const reviewList = useMemo(() => reviewPlates(events), [events]);
+  const stuckList = useMemo(() => stuckPlates(stuckDispatch), [stuckDispatch]);
+  const attention = useMemo(() => (simple ? buildAttention({
+    boots: feeds.boots,
+    cars: feeds.presence?.on_property ?? null,
+    permits: feeds.permits,
+    requests: feeds.requests,
+    stuck: isOwner && !isPartner ? stuckDispatch : null,
+    events: isOwner && !isPartner ? events : null,
+    bootsTab: appTabsList.includes('enforcement') && !!onNavigate,
+    now: nowTick,
+  }) : []), [simple, feeds.boots, feeds.presence, feeds.permits, feeds.requests, stuckDispatch, events, isOwner, isPartner, appTabsList.join(','), onNavigate, nowTick]); // eslint-disable-line react-hooks/exhaustive-deps
+  const historyRows = useMemo(() => (simple && pp.view === 'history' ? buildHistory({ events, permits: feeds.permits, requests: feeds.requests, now: nowTick }) : []), [simple, pp.view, events, feeds.permits, feeds.requests, nowTick]);
+  const pageRef = useRef(null);
+
   if (loading) return <div className="page-enter"><div style={{textAlign:'center',padding:40,color:'var(--text-muted)'}}>Loading...</div></div>;
   if (!property) return <div className="page-enter"><div style={{textAlign:'center',padding:40,color:'var(--text-muted)'}}>Lot not found</div></div>;
 
@@ -911,6 +1053,581 @@ export function ALPRPropertyDetailPage({
   // An apartment's two tiles are its /apt/ entry in its two roles; a plaza's
   // are its own two pages and keep their own names.
   const isApartment = property.property_type === 'apartment';
+
+  // The page's sections as elements, so the classic tree below and the
+  // simplified one (further down) place the same code, each where it belongs.
+  const requestsEl = (
+        <ErrorBoundary label="requests">
+          <RequestsSection
+            property={property}
+            user={user}
+            /* With no `/auth/me` entry for this property (an older backend,
+               or `db.getProperties`' PostgREST fallback) the member role is
+               unknown. 'viewer' is the safe default: the server 404s a write
+               either way, and showing a composer that cannot post is worse
+               than showing the view-only line. */
+            role={property?.role || (user?._role === 'partner' ? 'partner' : 'viewer')}
+            onNeedVerify={onNeedVerify}
+            request={simple ? (openRequestId ?? request) : request}
+            onActive={simple ? takeActiveRequests : undefined}
+            upload={upload}
+            prefill={requestPrefill}
+            addToast={addToast}
+          />
+        </ErrorBoundary>
+  );
+  const settingsFormEl = settingsDraft && (
+        <form onSubmit={handleSaveSettings} style={{background:'var(--bg-card)',border:'1px solid var(--border)',borderRadius:10,padding:14,marginBottom:16,display:'flex',flexDirection:'column',gap:8}}>
+          {/* Read-only, set by LotLogic: not shown to the office, which cannot change it. */}
+          {!managerOnly && <>
+          <label style={{fontSize:11,color:'var(--text-muted)',fontWeight:700,letterSpacing:'.04em',textTransform:'uppercase'}}>Property Type</label>
+          <div style={{padding:'10px 12px',background:'var(--bg-inset)',border:'1px solid var(--border)',borderRadius:8,color:'var(--text-primary)',fontSize:14,opacity:0.8}}>
+            {settingsDraft.property_type === 'truck_plaza' ? 'Truck Plaza' : 'Apartment'}
+          </div>
+          {/* Not spec copy: wording from the G2b brief. */}
+          <div style={{fontSize:11,color:'var(--text-faint)'}}>{PROPERTY_TYPE_READONLY_NOTE}</div>
+          </>}
+          {settingsDraft.property_type === 'truck_plaza' && (
+            <>
+              <label style={{fontSize:11,color:'var(--text-muted)',fontWeight:700,letterSpacing:'.04em',textTransform:'uppercase',marginTop:4}}>Parking Policy Text</label>
+              <textarea
+                value={settingsDraft.policy_text}
+                onChange={e => setSettingsDraft({...settingsDraft, policy_text: e.target.value})}
+                rows={10}
+                style={{padding:'10px 12px',background:'var(--bg-inset)',border:'1px solid var(--border)',borderRadius:8,color:'var(--text-primary)',fontSize:12,fontFamily:'monospace',resize:'vertical'}}
+              />
+              <button type="button" onClick={() => setSettingsDraft({...settingsDraft, policy_text: DEFAULT_TRUCK_PLAZA_POLICY})} className="pd-share-btn" style={{alignSelf:'flex-start'}}>Reset to default</button>
+              <label style={{fontSize:11,color:'var(--text-muted)',fontWeight:700,letterSpacing:'.04em',textTransform:'uppercase',marginTop:4}}>Towing Contact Phone</label>
+              <input type="tel" value={settingsDraft.policy_phone} onChange={e => setSettingsDraft({...settingsDraft, policy_phone: e.target.value})} placeholder="+12692176208" style={{padding:'10px 12px',background:'var(--bg-inset)',border:'1px solid var(--border)',borderRadius:8,color:'var(--text-primary)',fontSize:14}} />
+            </>
+          )}
+          {/* Parking rules — apartments only. What the registration forms ask
+              for and what the Passes queue checks against; saved through the
+              same PATCH as the fields above. */}
+          {settingsDraft.property_type !== 'truck_plaza' && (
+            <fieldset style={{border:'none',padding:0,margin:0,display:'flex',flexDirection:'column',gap:8}}>
+              <legend style={{fontSize:11,color:'var(--text-muted)',fontWeight:700,letterSpacing:'.04em',textTransform:'uppercase',marginTop:4,padding:0}}>Parking rules</legend>
+              <div role="radiogroup" aria-labelledby="pd-rule-shortterm" style={{display:'flex',flexDirection:'column',gap:6}}>
+                <span id="pd-rule-shortterm" style={{fontSize:13,color:'var(--text-primary)',fontWeight:700}}>Short-term passes</span>
+                <label style={{display:'flex',alignItems:'center',gap:8,fontSize:14,color:'var(--text-primary)'}}>
+                  <input type="radio" name="pd-guest-auto-approve" checked={settingsDraft.guest_auto_approve === true} onChange={() => setSettingsDraft({...settingsDraft, guest_auto_approve: true})} />
+                  Approved automatically
+                </label>
+                <label style={{display:'flex',alignItems:'center',gap:8,fontSize:14,color:'var(--text-primary)'}}>
+                  <input type="radio" name="pd-guest-auto-approve" checked={settingsDraft.guest_auto_approve !== true} onChange={() => setSettingsDraft({...settingsDraft, guest_auto_approve: false})} />
+                  Reviewed by the office
+                </label>
+              </div>
+              <label htmlFor="pd-max-vehicles" style={{fontSize:13,color:'var(--text-primary)',fontWeight:700,marginTop:4}}>Vehicles per unit</label>
+              <select
+                id="pd-max-vehicles"
+                value={settingsDraft.max_vehicles_per_unit == null ? '' : String(settingsDraft.max_vehicles_per_unit)}
+                onChange={e => setSettingsDraft({...settingsDraft, max_vehicles_per_unit: e.target.value === '' ? null : Number(e.target.value)})}
+                style={{padding:'10px 12px',background:'var(--bg-inset)',border:'1px solid var(--border)',borderRadius:8,color:'var(--text-primary)',fontSize:14,alignSelf:'flex-start',minWidth:160}}
+              >
+                <option value="">No limit</option>
+                {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(n => <option key={n} value={String(n)}>{n}</option>)}
+              </select>
+              <label style={{display:'flex',alignItems:'center',gap:8,fontSize:14,color:'var(--text-primary)',marginTop:4}}>
+                <input type="checkbox" checked={settingsDraft.require_lease === true} onChange={e => setSettingsDraft({...settingsDraft, require_lease: e.target.checked})} />
+                Require a copy of the lease with long-term requests
+              </label>
+              <label style={{display:'flex',alignItems:'center',gap:8,fontSize:14,color:'var(--text-primary)'}}>
+                <input type="checkbox" checked={settingsDraft.require_vehicle_registration === true} onChange={e => setSettingsDraft({...settingsDraft, require_vehicle_registration: e.target.checked})} />
+                Require the vehicle registration card with long-term requests
+              </label>
+              {/* Not spec copy. */}
+              <div style={{fontSize:11,color:'var(--text-faint)'}}>Changes apply to new requests right away.</div>
+            </fieldset>
+          )}
+          <button type="submit" disabled={saving} style={{background:'var(--accent)',color:'#fff',border:'none',borderRadius:8,padding:'10px',fontSize:14,fontWeight:700,cursor:'pointer',marginTop:4}}>{saving ? 'Saving...' : 'Save Settings'}</button>
+        </form>
+  );
+  const qrTilesEl = (
+        <div className="pd-qr-grid">
+          <div className="pd-qr-tile">
+            <div className="pd-qr-head">
+              <span className="pd-share-label" style={{color:'#3b82f6'}}>{isApartment ? 'Short-term parking pass' : 'Self-serve pass'}</span>
+              <span className="pd-qr-sub">{isApartment ? 'up to 72 hrs' : 'up to 48 hrs'}</span>
+            </div>
+            <div className="pd-qr-canvas-wrap"><canvas ref={tempQrRef} /></div>
+            {qrLibFailed && <div className="pd-qr-fallback" data-testid="qr-unavailable">QR unavailable &mdash; use Copy link</div>}
+            <div className="pd-qr-url">{tempUrl}</div>
+            <button className="pd-share-btn" onClick={() => { navigator.clipboard.writeText(tempUrl); addToast(isApartment ? 'Short-term link copied' : 'Self-serve link copied', 'success'); }}>Copy link</button>
+          </div>
+          {/* Long-term (owner-approved) QR is apartment-only. On a truck plaza
+              the /perm form short-circuits to a dead end, so don't surface the
+              tile — employees are added via the Approved Plates editor instead. */}
+          {!isTruckPlaza && (
+          <div className="pd-qr-tile">
+            <div className="pd-qr-head">
+              <span className="pd-share-label" style={{color:'#4ade80'}}>{isApartment ? 'Long-term parking pass' : 'Long-term pass'}</span>
+              <span className="pd-qr-sub">owner-approved</span>
+            </div>
+            <div className="pd-qr-canvas-wrap"><canvas ref={permQrRef} /></div>
+            {qrLibFailed && <div className="pd-qr-fallback" data-testid="qr-unavailable">QR unavailable &mdash; use Copy link</div>}
+            <div className="pd-qr-url">{permUrl}</div>
+            <button className="pd-share-btn" onClick={() => { navigator.clipboard.writeText(permUrl); addToast('Long-term link copied', 'success'); }}>Copy link</button>
+          </div>
+          )}
+        </div>
+  );
+  const platesHeadEl = (() => {
+        const pendingCount = plates.filter(p => p.status === 'pending').length;
+        const label = isTruckPlaza ? 'Approved Plates (Employees)' : 'Approved Plates';
+        return (
+          <div className="pd-section-head">
+            <div style={{display:'flex',alignItems:'baseline',gap:8}}>
+              <span className="pd-section-title">{label}</span>
+              <span className="pd-section-count">{plates.length}</span>
+              {pendingCount > 0 && <span style={{fontSize:10,fontWeight:700,letterSpacing:'.06em',padding:'2px 7px',borderRadius:20,background:'var(--accent-tint)',color:'var(--accent-text)',border:'1px solid var(--accent-line)'}}>{pendingCount} PENDING</span>}
+            </div>
+            <button onClick={() => setShowAddPlate(!showAddPlate)} className="pd-share-btn" style={{color:'#4ade80'}}>{showAddPlate ? 'Cancel' : '+ Add'}</button>
+          </div>
+        );
+  })();
+  const addPlateFormEl = (
+        <form onSubmit={handleAddPlate} style={{background:'var(--bg-card)',border:'1px solid var(--border)',borderRadius:10,padding:14,marginBottom:12,display:'flex',flexDirection:'column',gap:8}}>
+          <input value={newPlate.plate_text} onChange={e => setNewPlate({...newPlate, plate_text: e.target.value})} placeholder="Plate (e.g. ABC1234)" required style={{padding:'8px 10px',background:'var(--bg-inset)',border:'1px solid var(--border)',borderRadius:6,color:'var(--text-primary)',fontSize:14,textTransform:'uppercase'}} />
+          <input value={newPlate.holder_name} onChange={e => setNewPlate({...newPlate, holder_name: e.target.value})} placeholder={isTruckPlaza ? 'Employee name' : 'Holder name'} style={{padding:'8px 10px',background:'var(--bg-inset)',border:'1px solid var(--border)',borderRadius:6,color:'var(--text-primary)',fontSize:14}} />
+          {isTruckPlaza && (
+            <input type="tel" value={newPlate.phone} onChange={e => setNewPlate({...newPlate, phone: e.target.value})} placeholder="Phone" style={{padding:'8px 10px',background:'var(--bg-inset)',border:'1px solid var(--border)',borderRadius:6,color:'var(--text-primary)',fontSize:14}} />
+          )}
+          <input value={newPlate.vehicle_description} onChange={e => setNewPlate({...newPlate, vehicle_description: e.target.value})} placeholder={isTruckPlaza ? 'Vehicle (e.g. Freightliner Cascadia)' : 'Vehicle (e.g. Blue Honda Civic)'} style={{padding:'8px 10px',background:'var(--bg-inset)',border:'1px solid var(--border)',borderRadius:6,color:'var(--text-primary)',fontSize:14}} />
+          {!isTruckPlaza && (
+            <input value={newPlate.unit_number || ''} onChange={e => setNewPlate({...newPlate, unit_number: e.target.value})} placeholder="Unit number (optional)" style={{padding:'8px 10px',background:'var(--bg-inset)',border:'1px solid var(--border)',borderRadius:6,color:'var(--text-primary)',fontSize:14}} />
+          )}
+          <button type="submit" disabled={saving} style={{background:'var(--accent)',color:'#fff',border:'none',borderRadius:6,padding:'8px',fontSize:13,fontWeight:700,cursor:'pointer'}}>{saving ? 'Saving...' : 'Add Plate'}</button>
+        </form>
+  );
+  const platesListEl = (
+        <div style={{display:'flex',flexDirection:'column',gap:6}}>
+          {plates.map(p => {
+            const mySightings = events.filter(e => e.resident_plate_id === p.id);
+            return (
+              <div key={p.id} style={{background:'var(--bg-card)',border:'1px solid var(--border)',borderRadius:8,padding:'10px 12px',display:'flex',flexDirection:'column',gap:8}}>
+                <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',gap:8}}>
+                  <div style={{minWidth:0,flex:1}}>
+                    <span style={{fontWeight:800,fontSize:15,color:'var(--text-primary)',letterSpacing:'.03em',fontFamily:"'Courier New',monospace"}}>{p.plate_text}</span>
+                    {p.status === 'pending' && <span style={{fontSize:10,fontWeight:700,color:'var(--accent-text)',background:'var(--accent-tint)',padding:'2px 6px',borderRadius:4,marginLeft:6,border:'1px solid var(--accent-line)'}}>PENDING</span>}
+                    {p.usdot_number && (
+                      <span title={`USDOT ${p.usdot_number}`} style={{marginLeft:6,fontSize:10,fontWeight:700,textTransform:'uppercase',letterSpacing:'.06em',padding:'2px 6px',borderRadius:14,background:'#1d4ed820',color:'#60a5fa',border:'1px solid #3b82f640'}}>USDOT</span>
+                    )}
+                    {p.mc_number && (
+                      <span title={`MC ${p.mc_number}`} style={{marginLeft:6,fontSize:10,fontWeight:700,textTransform:'uppercase',letterSpacing:'.06em',padding:'2px 6px',borderRadius:14,background:'#1d4ed820',color:'#60a5fa',border:'1px solid #3b82f640'}}>MC#</span>
+                    )}
+                    <span style={{fontSize:12,color:'var(--text-muted)',marginLeft:8}}>{p.holder_name || ''}{p.phone ? ` · ${p.phone}` : ''}</span>
+                    {p.back_plate && <div style={{fontSize:11,fontWeight:700,fontFamily:"'Courier New',monospace",letterSpacing:'.05em',color:'var(--text-muted)',marginTop:2}}>Trailer · {p.back_plate}</div>}
+                    {p.usdot_number && <div style={{fontSize:11,color:'var(--text-muted)',marginTop:2}}>USDOT {p.usdot_number}</div>}
+                    {p.mc_number && <div style={{fontSize:11,color:'var(--text-muted)',marginTop:2}}>MC {p.mc_number}</div>}
+                  </div>
+                  <div style={{display:'flex',gap:6,flexShrink:0}}>
+                    {p.status === 'pending' && (
+                      <button onClick={() => handleApprovePlate(p.id)} style={{background:'rgba(74,222,128,.12)',color:'#4ade80',border:'1px solid rgba(74,222,128,.3)',borderRadius:6,padding:'4px 10px',fontSize:11,fontWeight:700,cursor:'pointer',fontFamily:'inherit'}}>Approve</button>
+                    )}
+                    <button onClick={() => setConfirmRemove(p)} aria-label={`Remove ${p.plate_text}`} style={{background:'rgba(239,68,68,.1)',color:'#ef4444',border:'1px solid rgba(239,68,68,.3)',borderRadius:6,padding:'4px 10px',fontSize:11,fontWeight:700,cursor:'pointer'}}>Remove</button>
+                  </div>
+                </div>
+                <SightingStrip sightings={mySightings} cameras={cameras} nowTick={nowTick} noCameras={simple} />
+              </div>
+            );
+          })}
+          {plates.length === 0 && <div className="pd-empty">No approved plates yet</div>}
+        </div>
+  );
+  const camerasEl = (
+        <>
+          <div className="pd-section-head">
+            <div style={{display:'flex',alignItems:'baseline',gap:8}}>
+              <span className="pd-section-title">ALPR Cameras</span>
+              <span className="pd-section-count">{cameras.length}</span>
+            </div>
+            <button onClick={() => { setShowAddCam(!showAddCam); setNewApiKey(null); }} className="pd-share-btn" style={{color:'#3b82f6'}}>{showAddCam ? 'Cancel' : '+ Register'}</button>
+          </div>
+
+          {newApiKey && (
+            <div style={{background:'rgba(74,222,128,.08)',border:'1px solid rgba(74,222,128,.3)',borderRadius:8,padding:12,marginBottom:12}}>
+              <div style={{fontSize:12,fontWeight:700,color:'#4ade80',marginBottom:4}}>Camera registered! Save this API key (shown once):</div>
+              <div style={{fontSize:13,fontFamily:'monospace',color:'var(--text-primary)',wordBreak:'break-all',background:'var(--bg-inset)',padding:8,borderRadius:6}}>{newApiKey}</div>
+            </div>
+          )}
+
+          {showAddCam && (
+            <form onSubmit={handleAddCamera} style={{background:'var(--bg-card)',border:'1px solid var(--border)',borderRadius:10,padding:14,marginBottom:12,display:'flex',flexDirection:'column',gap:8}}>
+              <input value={newCam.name} onChange={e => setNewCam({...newCam, name: e.target.value})} placeholder="Camera name" required style={{padding:'8px 10px',background:'var(--bg-inset)',border:'1px solid var(--border)',borderRadius:6,color:'var(--text-primary)',fontSize:14}} />
+              <input value={newCam.location_description} onChange={e => setNewCam({...newCam, location_description: e.target.value})} placeholder="Location (e.g. Main entrance)" style={{padding:'8px 10px',background:'var(--bg-inset)',border:'1px solid var(--border)',borderRadius:6,color:'var(--text-primary)',fontSize:14}} />
+              <button type="submit" disabled={saving} style={{background:'var(--accent)',color:'#fff',border:'none',borderRadius:6,padding:'8px',fontSize:13,fontWeight:700,cursor:'pointer'}}>{saving ? 'Registering...' : 'Register Camera'}</button>
+            </form>
+          )}
+
+          <div style={{display:'flex',flexDirection:'column',gap:6}}>
+            {cameras.map(c => {
+              // Health badge: a camera flagged active is only truly healthy if
+              // it has phoned home recently. last_seen_at is written by
+              // camera-snapshot on every accepted POST. A disabled camera shows
+              // a flat "Disabled"; an active one with no/old heartbeat surfaces
+              // the brownout (solar/RUT) so dead cameras stop showing green.
+              const seenMs = c.last_seen_at ? new Date(c.last_seen_at).getTime() : null;
+              const ageMin = seenMs ? (nowTick - seenMs) / 60000 : null;
+              let badge;
+              if (!c.active) {
+                badge = { label: 'Disabled', color: '#ef4444', bg: 'rgba(239,68,68,.12)' };
+              } else if (ageMin == null) {
+                badge = { label: 'No heartbeat', color: '#ef4444', bg: 'rgba(239,68,68,.12)' };
+              } else if (ageMin > 60) {
+                badge = { label: 'Stale', color: '#ef4444', bg: 'rgba(239,68,68,.12)' };
+              } else if (ageMin > 15) {
+                badge = { label: 'Delayed', color: 'var(--accent-text)', bg: 'var(--accent-tint)' };
+              } else {
+                badge = { label: 'Active', color: '#4ade80', bg: 'rgba(74,222,128,.12)' };
+              }
+              return (
+              <div key={c.id} style={{background:'var(--bg-card)',border:'1px solid var(--border)',borderRadius:8,padding:'10px 12px'}}>
+                <div style={{display:'flex',justifyContent:'space-between',alignItems:'center'}}>
+                  <div style={{fontWeight:700,fontSize:14,color:'var(--text-primary)'}}>{c.name}</div>
+                  <div style={{display:'flex',gap:6,alignItems:'center'}}>
+                    <span style={{fontSize:10,fontWeight:700,padding:'2px 7px',borderRadius:6,background:badge.bg,color:badge.color}}>{badge.label}</span>
+                    <button onClick={async () => { if (!confirm('Remove camera "' + c.name + '"?')) return; try { await db.removeALPRCamera(c.id); const cams = await db.getALPRCameras(propertyId); setCameras(cams); } catch (err) { addToast('Failed to remove camera. ' + (err.message || ''), 'error'); } }} style={{background:'rgba(239,68,68,.1)',color:'#ef4444',border:'1px solid rgba(239,68,68,.3)',borderRadius:6,padding:'2px 8px',fontSize:10,fontWeight:700,cursor:'pointer'}}>Remove</button>
+                  </div>
+                </div>
+                {c.location_description && <div style={{fontSize:12,color:'var(--text-muted)',marginTop:2}}>{c.location_description}</div>}
+                {c.last_seen_at
+                  ? <div style={{fontSize:11,color:'var(--text-faint)',marginTop:2}}>Last seen: {new Date(c.last_seen_at).toLocaleString()}</div>
+                  : c.active && <div style={{fontSize:11,color:'#ef4444',marginTop:2}}>No heartbeat received yet</div>}
+              </div>
+              );
+            })}
+            {cameras.length === 0 && <div className="pd-empty">No cameras registered</div>}
+          </div>
+        </>
+  );
+  const stuckEl = (
+        <>
+          <div className="pd-section-head">
+            <div style={{display:'flex',alignItems:'baseline',gap:8}}>
+              <span className="pd-section-title">Stuck Tows</span>
+              <span className="pd-section-count">{simple ? stuckList.length : stuckDispatch.length}</span>
+            </div>
+            <div className="pd-section-meta" style={{color:'#f87171'}}>Dispatch failed — partner not notified</div>
+          </div>
+          <div style={{display:'flex',flexDirection:'column',gap:6,marginBottom:16}}>
+            {(simple ? stuckList : stuckDispatch.slice(0, 25)).map(v => {
+              const ev = Array.isArray(v.plate_events) ? v.plate_events[0] : v.plate_events;
+              const camName = ev?.alpr_cameras?.name;
+              return (
+                <div key={v.id} data-plate={simple ? v.plate_text : undefined} style={{background:'var(--bg-card)',border:'1px solid rgba(248,113,113,.3)',borderRadius:8,padding:'10px 12px',display:'flex',alignItems:'center',gap:12}}>
+                  {ev?.image_url && <img src={ev.image_url} alt="plate" loading="lazy" style={{width:60,height:46,objectFit:'cover',borderRadius:6,border:'1px solid var(--border-subtle)',flexShrink:0}} />}
+                  <div style={{minWidth:0,flex:1}}>
+                    <div style={{display:'flex',alignItems:'center',gap:8,flexWrap:'wrap'}}>
+                      <span style={{fontFamily:"'Courier New',monospace",background:'var(--bg-card)',color:'var(--text-primary)',border:'1.5px solid var(--border)',fontWeight:800,letterSpacing:'.08em',fontSize:13,padding:'3px 9px',borderRadius:4}}>{v.plate_text}</span>
+                      <span style={{fontSize:10,fontWeight:700,textTransform:'uppercase',letterSpacing:'.06em',padding:'3px 8px',borderRadius:20,background:'rgba(248,113,113,.12)',color:'#f87171',border:'1px solid rgba(248,113,113,.4)'}}>Dispatch failed</span>
+                      {typeof v.dispatch_attempts === 'number' && <span style={{fontSize:11,color:'var(--text-faint)'}}>{v.dispatch_attempts} attempts</span>}
+                    </div>
+                    <div style={{fontSize:11,color:'var(--text-muted)',marginTop:3}}>
+                      {camName && !simple ? camName + ' · ' : ''}{new Date(v.created_at).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}
+                    </div>
+                    {v.last_dispatch_error && <div style={{fontSize:10,color:'var(--text-faint)',marginTop:2,fontStyle:'italic',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{v.last_dispatch_error}</div>}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </>
+  );
+  const reviewEl = (() => {
+        const reviewable = simple ? reviewList : events.filter(e => ['low_confidence','review_needed','camera_suspended','overstay'].includes(e.match_status));
+        if (reviewable.length === 0) return null;
+        const statusLabel = {
+          low_confidence:      { label: 'Low confidence', color: 'var(--accent-text)' },
+          review_needed:       { label: 'Ambiguous match', color: 'var(--accent-text)' },
+          camera_suspended:    { label: 'Camera suspended', color: '#f87171' },
+          overstay:            { label: 'Overstay', color: '#f87171' },
+          partner_truck:       { label: 'Partner truck', color: '#4ade80' },
+          visitor_pass_fuzzy:  { label: 'Pass (fuzzy)', color: '#4ade80' },
+        };
+        return (
+          <>
+            <div className="pd-section-head">
+              <div style={{display:'flex',alignItems:'baseline',gap:8}}>
+                <span className="pd-section-title">Needs Review</span>
+                <span className="pd-section-count">{reviewable.length}</span>
+              </div>
+              <div className="pd-section-meta" style={{color:'var(--accent-text)'}}>No enforcement until cleared</div>
+            </div>
+            <div style={{display:'flex',flexDirection:'column',gap:6,marginBottom:16}}>
+              {(simple ? reviewable : reviewable.slice(0, 10)).map(ev => {
+                const cam = cameraById[ev.camera_id];
+                const conf = typeof ev.confidence === 'number' ? Math.round(ev.confidence * (ev.confidence <= 1 ? 100 : 1)) : null;
+                const s0 = statusLabel[ev.match_status] || { label: ev.match_status, color: 'var(--text-faint)' };
+                // The simplified page never names a camera (decision 2026-11-30).
+                const s = simple ? { ...s0, label: reviewLabel(ev.match_status) } : s0;
+                return (
+                  <div key={ev.id} data-plate={simple ? ev.plate_text : undefined} style={{background:'var(--bg-card)',border:'1px solid var(--border)',borderRadius:8,padding:'10px 12px',display:'flex',alignItems:'center',gap:12}}>
+                    {ev.image_url && <img src={ev.image_url} alt="plate" loading="lazy" style={{width:60,height:46,objectFit:'cover',borderRadius:6,border:'1px solid var(--border-subtle)',flexShrink:0}} />}
+                    <div style={{minWidth:0,flex:1}}>
+                      <div style={{display:'flex',alignItems:'center',gap:8,flexWrap:'wrap'}}>
+                        <span style={{fontFamily:"'Courier New',monospace",background:'var(--bg-card)',color:'var(--text-primary)',border:'1.5px solid var(--border)',fontWeight:800,letterSpacing:'.08em',fontSize:13,padding:'3px 9px',borderRadius:4}}>{ev.plate_text}</span>
+                        <span style={{fontSize:10,fontWeight:700,textTransform:'uppercase',letterSpacing:'.06em',padding:'3px 8px',borderRadius:20,background:`${s.color}20`,color:s.color,border:`1px solid ${s.color}40`}}>{s.label}</span>
+                        {conf != null && <span style={{fontSize:11,color:'var(--text-faint)'}}>{conf}%</span>}
+                      </div>
+                      <div style={{fontSize:11,color:'var(--text-muted)',marginTop:3}}>
+                        {simple ? 'Seen' : (cam ? cam.name : 'Camera') + ' ·'} {new Date(ev.created_at).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}
+                      </div>
+                      {ev.match_reason && <div style={{fontSize:10,color:'var(--text-faint)',marginTop:2,fontStyle:'italic'}}>{ev.match_reason}</div>}
+                    </div>
+                    <div style={{display:'flex',gap:6,flexShrink:0}}>
+                      <button
+                        onClick={async () => {
+                          try {
+                            const fd = new FormData();
+                            fd.append('reason', 'operator review');
+                            await apiFetch(`/alpr/events/${ev.id}/dismiss`, { method: 'POST', body: fd });
+                            addToast('Event dismissed', 'success');
+                            refreshEvents();
+                          } catch (err) { addToast('Dismiss failed: ' + (err.message || ''), 'error'); }
+                        }}
+                        style={{background:'rgba(148,163,184,.12)',color:'var(--text-muted)',border:'1px solid var(--border)',borderRadius:6,padding:'4px 10px',fontSize:11,fontWeight:700,cursor:'pointer'}}>Dismiss</button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </>
+        );
+  })();
+  const passesUpsellEl = (
+
+        // Portal-only (spec §5.6): this property has never had a pass flow
+        // switched on, so there is no roster to show — the chip itself
+        // read as locked "Visitor passes" above. Same upsell card the locked
+        // "QR codes" and "Cameras" chips render.
+        <UpsellPanel feature="passes" propertyName={property.name} propertyId={propertyId} />
+
+  );
+  const permitsEl = (
+
+        // Apartment permit registry (M3): pending approval queue + resident /
+        // guest rosters with doc viewing, approve/reject, extend, void.
+        <ErrorBoundary label="apartment permits">
+          <ApartmentPermits
+            property={property}
+            /* "Request tow" only where the composer it opens will render: the
+               office (admin / manager) places requests; a viewer or the tow
+               company gets no such button. Same role rule RequestsSection
+               applies to its composer. */
+            onRequestTow={canRequestTow ? requestTow : undefined}
+            title={managerOnly ? 'Registrations' : simple ? 'Parking passes' : undefined}
+            onRows={simple ? feeds.takePermitRows : undefined}
+            pollMs={simple ? 60000 : 0}
+          />
+        </ErrorBoundary>
+
+  );
+
+  // ── The simplified page (platform admins and tow companies at an apartment) ──
+  // Header and plate check, "Needs attention", then three tabs; every other
+  // section moved into a tab, behind "More", or behind Settings
+  // (docs/property-page.md has the table of where each one went).
+  if (simple) {
+    const tabView = TAB_IDS.includes(pp.view);
+    const towName = displayPartnerName(property.partner_name || property.tow_company_name) ? towPartnerName(property, user) : '';
+    const holds = (feeds.requests || []).filter(r => r?.kind === 'hold');
+    const noCamera = ppCameras === false || feeds.presence?.has_cameras === false;
+    const canAddPass = isPartner ? !impersonating : isOwner;
+    const moreItems = moreItemsFor(ppRole).map(i => ({
+      ...i,
+      count: i.id === 'requests' ? (feeds.requests?.length || 0) : i.id === 'review' ? reviewList.length : i.id === 'stuck' ? stuckList.length : 0,
+    }));
+    const backToTab = () => goPpFocused({ view: TAB_IDS.includes(lastTabRef.current) ? lastTabRef.current : 'now' });
+    const toPanel = () => requestAnimationFrame(() => {
+      try { document.getElementById('pp-panel')?.scrollIntoView({ block: 'start', behavior: 'smooth' }); } catch { /* old browser */ }
+    });
+    const openAttention = (target) => {
+      if (target?.nav) { onNavigate?.(target.nav); return; }
+      if (target?.view === 'passes' && target.segment) {
+        try {
+          const { pathname, search, hash } = window.location;
+          window.history.replaceState(window.history.state, '', `${pathname}${writeQueueQuery(search, { status: target.segment, q: target.q || '' })}${hash}`);
+        } catch { /* history blocked: the queue still opens, unsearched */ }
+        setPassesKey(k => k + 1);
+      }
+      // A place takes the focus; a tab (the cars, the queue) keeps it on the row's list.
+      if (TAB_IDS.includes(allowedView(target, ppRole).view)) goPp(target);
+      else goPpFocused(target);
+      toPanel();
+    };
+    const addPass = () => {
+      if (isPartner) { setRegisterOpen(true); return; }
+      goPp({ view: 'passes' });
+      setPlatesOpen(true);
+      setShowAddPlate(true);
+      requestAnimationFrame(() => {
+        const el = document.getElementById('pp-add-plate');
+        try { el?.scrollIntoView({ block: 'center' }); } catch { /* old browser */ }
+        el?.querySelector('input')?.focus();
+      });
+    };
+    const navGo = (to) => {
+      if (to.back) { onBack?.(); return; }
+      if (to.nav) { onNavigate?.(to.nav); return; }
+      goPpFocused(to);
+      toPanel();
+    };
+
+    let panel;
+    if (pp.view === 'now') {
+      panel = (
+        <>
+          <SubSwitch label="Show the cars as" items={nowViewsFor(ppRole)} value={pp.sub} onChange={(sub) => goPp({ view: 'now', sub })} />
+          {pp.sub === 'cards' && (
+            <NowCards
+              presence={feeds.presence}
+              failed={feeds.presenceFailed}
+              onRetry={feeds.loadPresence}
+              now={nowTick}
+              filter={nowFilter}
+              onFilter={setNowFilter}
+              q={nowQ}
+              onClearQ={() => setNowQ('')}
+              noCamera={noCamera}
+            />
+          )}
+          {pp.sub === 'list' && (isPartner ? (
+            <ErrorBoundary label="live view">
+              <React.Suspense fallback={<SkeletonCards />}>
+                <LiveTab propertyId={propertyId} propertyName={property.name || ''} onOpenPass={openPass} onRequestTow={canRequestTow ? requestTow : undefined} cameraFree permits={feeds.permitsRaw} onPresence={feeds.takePresence} />
+              </React.Suspense>
+            </ErrorBoundary>
+          ) : (
+            <ErrorBoundary label="passes">
+              <React.Suspense fallback={<SkeletonCards />}>
+                <PassesTab
+                  propertyId={propertyId}
+                  propertyName={property.name || ''}
+                  onOpenPass={openPass}
+                  onRequestTow={canRequestTow ? requestTow : undefined}
+                  onOpenRegistrations={() => goSection('log')}
+                  noCameraList={isOwner ? (
+                    <ApartmentPermits property={property} title="Registered vehicles" initialSegment="approved" onRequestTow={canRequestTow ? requestTow : undefined} />
+                  ) : null}
+                  cameraFree
+                  permits={feeds.permitsRaw}
+                  onPresence={feeds.takePresence}
+                />
+              </React.Suspense>
+            </ErrorBoundary>
+          ))}
+          {pp.sub === 'lotstatus' && (
+            <ErrorBoundary label="lot status">
+              <LotStatusTab propertyId={propertyId} propertyName={property.name || ''} onOpenRow={openLotRow} />
+            </ErrorBoundary>
+          )}
+        </>
+      );
+    } else if (pp.view === 'passes') {
+      panel = (
+        <>
+          <React.Fragment key={passesKey}>{features?.passes === false ? passesUpsellEl : permitsEl}</React.Fragment>
+          {isOwner && !isPartner && (
+            <details className="ot-card pp-plates" open={platesOpen} onToggle={(e) => setPlatesOpen(e.currentTarget.open)} data-testid="pp-plates">
+              <summary className="pp-plates-sum">Plate list <span className="pp-plates-n">{plates.length}</span><span className="pp-plates-hint">every long-term plate on file, with Approve, Remove and + Add</span></summary>
+              <div className="pp-plates-body">
+                {platesHeadEl}
+                {showAddPlate && <div id="pp-add-plate">{addPlateFormEl}</div>}
+                {platesListEl}
+              </div>
+            </details>
+          )}
+        </>
+      );
+    } else if (pp.view === 'history') {
+      panel = (
+        <>
+          <SubSwitch label="Show" items={historyViewsFor(ppRole)} value={pp.sub} onChange={(sub) => goPp({ view: 'history', sub })} />
+          {pp.sub === 'visits' ? (
+            <ErrorBoundary label="traffic">
+              <React.Suspense fallback={<SkeletonCards />}>
+                <TrafficTab propertyId={propertyId} propertyName={property.name || ''} cameraFree />
+              </React.Suspense>
+            </ErrorBoundary>
+          ) : <HistoryList rows={historyRows} />}
+        </>
+      );
+    } else if (pp.view === 'requests') {
+      panel = <><PlaceHead title={PLACE_TITLES.requests} onBack={backToTab} />{requestsEl}</>;
+    } else if (pp.view === 'review') {
+      panel = <><PlaceHead title={PLACE_TITLES.review} onBack={backToTab} />{reviewEl || <p className="ot-empty pp-empty">No plate reads waiting to be checked.</p>}</>;
+    } else if (pp.view === 'stuck') {
+      panel = <><PlaceHead title={PLACE_TITLES.stuck} onBack={backToTab} />{stuckDispatch.length > 0 ? stuckEl : <p className="ot-empty pp-empty">Every tow notice reached the tow company.</p>}</>;
+    } else if (pp.view === 'settings') {
+      panel = (
+        <>
+          <PlaceHead title={PLACE_TITLES.settings} onBack={backToTab} />
+          {settingsFormEl}
+          {isOwner && property.qr_code_id && qrTilesEl}
+          {isOwner && features?.qr === false && <UpsellPanel feature="qr" propertyName={property.name} propertyId={propertyId} />}
+          {/* Camera setup is LotLogic's: platform admins only, and only here. */}
+          {isOwner && platformAdmin && features?.cameras !== false && camerasEl}
+          {isOwner && platformAdmin && features?.cameras === false && <UpsellPanel feature="cameras" propertyName={property.name} propertyId={propertyId} />}
+        </>
+      );
+    }
+
+    return (
+      <div className="page-enter pp" ref={pageRef} data-testid="property-simple">
+        {onBack && <button type="button" className="pp-backlink" onClick={onBack}>← {backLabel}</button>}
+        {firstrun && !firstRunDismissed && isOwner && (
+          <FirstRunCard property={property} partnerName={property.partner_name || property.tow_company_name} user={user} onDismiss={() => setFirstRunDismissed(true)} />
+        )}
+        <PropertyHeader
+          property={property}
+          line={headerLine({ address: property.address, towName, units: property.units })}
+          status={enfStatusPp}
+          onAdd={canAddPass ? addPass : null}
+          onSettings={() => (pp.view === 'settings' ? backToTab() : goPpFocused({ view: 'settings' }))}
+          settingsOpen={pp.view === 'settings'}
+          presence={feeds.presence}
+          permitsRows={feeds.permits}
+          holds={holds}
+          canRequest={canRequestTow}
+          onTow={(plate) => composeFromToday('tow', plate)}
+        />
+        {tabView && (
+          <AttentionList rows={attention} loading={feeds.permits === null && feeds.requests === null} onOpen={openAttention} />
+        )}
+        <PropertyTabs view={pp.view} onTab={(id) => goPp({ view: id })} moreItems={moreItems} onMore={(id) => { goPpFocused({ view: id }); toPanel(); }} />
+        <section
+          id="pp-panel"
+          className="pp-panel"
+          role={tabView ? 'tabpanel' : 'region'}
+          aria-labelledby={tabView ? `pp-tab-${pp.view}` : undefined}
+          aria-label={tabView ? undefined : PLACE_TITLES[pp.view]}
+          data-testid={`pp-panel-${pp.view}`}
+        >
+          {panel}
+        </section>
+        {confirmRemove && (
+          <ConfirmDialog
+            title={`Remove the parking pass for ${confirmRemove.plate_text}?`}
+            body="The car loses its pass the moment you confirm. If it is on the property it becomes towable."
+            confirmLabel="Remove pass"
+            confirmColor="#ef4444"
+            onConfirm={() => { const id = confirmRemove.id; setConfirmRemove(null); handleRemovePlate(id); }}
+            onCancel={() => setConfirmRemove(null)}
+          />
+        )}
+        {registerOpen && <RegisterPassModal prop={property} onClose={() => { setRegisterOpen(false); passesChanged(); }} />}
+        <PropertyBottomNav
+          anchorRef={pageRef}
+          canGoBack={!!onBack}
+          appTabs={onNavigate ? appTabsList : []}
+          current={pp.view === 'requests' ? 'requests' : 'properties'}
+          badges={{ requests: requestsBadge }}
+          onGo={navGo}
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="page-enter">
@@ -1166,93 +1883,9 @@ export function ALPRPropertyDetailPage({
 
       {/* Requests — the portal's home (spec §5.2). Rendered before every
           camera/pass surface because it is the default section. */}
-      {showSection('requests') && !isTruckPlaza && (
-        <ErrorBoundary label="requests">
-          <RequestsSection
-            property={property}
-            user={user}
-            /* With no `/auth/me` entry for this property (an older backend,
-               or `db.getProperties`' PostgREST fallback) the member role is
-               unknown. 'viewer' is the safe default: the server 404s a write
-               either way, and showing a composer that cannot post is worse
-               than showing the view-only line. */
-            role={property?.role || (user?._role === 'partner' ? 'partner' : 'viewer')}
-            onNeedVerify={onNeedVerify}
-            request={request}
-            upload={upload}
-            prefill={requestPrefill}
-            addToast={addToast}
-          />
-        </ErrorBoundary>
-      )}
+      {showSection('requests') && !isTruckPlaza && requestsEl}
 
-      {showSettings && settingsDraft && (
-        <form onSubmit={handleSaveSettings} style={{background:'var(--bg-card)',border:'1px solid var(--border)',borderRadius:10,padding:14,marginBottom:16,display:'flex',flexDirection:'column',gap:8}}>
-          {/* Read-only, set by LotLogic: not shown to the office, which cannot change it. */}
-          {!managerOnly && <>
-          <label style={{fontSize:11,color:'var(--text-muted)',fontWeight:700,letterSpacing:'.04em',textTransform:'uppercase'}}>Property Type</label>
-          <div style={{padding:'10px 12px',background:'var(--bg-inset)',border:'1px solid var(--border)',borderRadius:8,color:'var(--text-primary)',fontSize:14,opacity:0.8}}>
-            {settingsDraft.property_type === 'truck_plaza' ? 'Truck Plaza' : 'Apartment'}
-          </div>
-          {/* Not spec copy: wording from the G2b brief. */}
-          <div style={{fontSize:11,color:'var(--text-faint)'}}>{PROPERTY_TYPE_READONLY_NOTE}</div>
-          </>}
-          {settingsDraft.property_type === 'truck_plaza' && (
-            <>
-              <label style={{fontSize:11,color:'var(--text-muted)',fontWeight:700,letterSpacing:'.04em',textTransform:'uppercase',marginTop:4}}>Parking Policy Text</label>
-              <textarea
-                value={settingsDraft.policy_text}
-                onChange={e => setSettingsDraft({...settingsDraft, policy_text: e.target.value})}
-                rows={10}
-                style={{padding:'10px 12px',background:'var(--bg-inset)',border:'1px solid var(--border)',borderRadius:8,color:'var(--text-primary)',fontSize:12,fontFamily:'monospace',resize:'vertical'}}
-              />
-              <button type="button" onClick={() => setSettingsDraft({...settingsDraft, policy_text: DEFAULT_TRUCK_PLAZA_POLICY})} className="pd-share-btn" style={{alignSelf:'flex-start'}}>Reset to default</button>
-              <label style={{fontSize:11,color:'var(--text-muted)',fontWeight:700,letterSpacing:'.04em',textTransform:'uppercase',marginTop:4}}>Towing Contact Phone</label>
-              <input type="tel" value={settingsDraft.policy_phone} onChange={e => setSettingsDraft({...settingsDraft, policy_phone: e.target.value})} placeholder="+12692176208" style={{padding:'10px 12px',background:'var(--bg-inset)',border:'1px solid var(--border)',borderRadius:8,color:'var(--text-primary)',fontSize:14}} />
-            </>
-          )}
-          {/* Parking rules — apartments only. What the registration forms ask
-              for and what the Passes queue checks against; saved through the
-              same PATCH as the fields above. */}
-          {settingsDraft.property_type !== 'truck_plaza' && (
-            <fieldset style={{border:'none',padding:0,margin:0,display:'flex',flexDirection:'column',gap:8}}>
-              <legend style={{fontSize:11,color:'var(--text-muted)',fontWeight:700,letterSpacing:'.04em',textTransform:'uppercase',marginTop:4,padding:0}}>Parking rules</legend>
-              <div role="radiogroup" aria-labelledby="pd-rule-shortterm" style={{display:'flex',flexDirection:'column',gap:6}}>
-                <span id="pd-rule-shortterm" style={{fontSize:13,color:'var(--text-primary)',fontWeight:700}}>Short-term passes</span>
-                <label style={{display:'flex',alignItems:'center',gap:8,fontSize:14,color:'var(--text-primary)'}}>
-                  <input type="radio" name="pd-guest-auto-approve" checked={settingsDraft.guest_auto_approve === true} onChange={() => setSettingsDraft({...settingsDraft, guest_auto_approve: true})} />
-                  Approved automatically
-                </label>
-                <label style={{display:'flex',alignItems:'center',gap:8,fontSize:14,color:'var(--text-primary)'}}>
-                  <input type="radio" name="pd-guest-auto-approve" checked={settingsDraft.guest_auto_approve !== true} onChange={() => setSettingsDraft({...settingsDraft, guest_auto_approve: false})} />
-                  Reviewed by the office
-                </label>
-              </div>
-              <label htmlFor="pd-max-vehicles" style={{fontSize:13,color:'var(--text-primary)',fontWeight:700,marginTop:4}}>Vehicles per unit</label>
-              <select
-                id="pd-max-vehicles"
-                value={settingsDraft.max_vehicles_per_unit == null ? '' : String(settingsDraft.max_vehicles_per_unit)}
-                onChange={e => setSettingsDraft({...settingsDraft, max_vehicles_per_unit: e.target.value === '' ? null : Number(e.target.value)})}
-                style={{padding:'10px 12px',background:'var(--bg-inset)',border:'1px solid var(--border)',borderRadius:8,color:'var(--text-primary)',fontSize:14,alignSelf:'flex-start',minWidth:160}}
-              >
-                <option value="">No limit</option>
-                {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(n => <option key={n} value={String(n)}>{n}</option>)}
-              </select>
-              <label style={{display:'flex',alignItems:'center',gap:8,fontSize:14,color:'var(--text-primary)',marginTop:4}}>
-                <input type="checkbox" checked={settingsDraft.require_lease === true} onChange={e => setSettingsDraft({...settingsDraft, require_lease: e.target.checked})} />
-                Require a copy of the lease with long-term requests
-              </label>
-              <label style={{display:'flex',alignItems:'center',gap:8,fontSize:14,color:'var(--text-primary)'}}>
-                <input type="checkbox" checked={settingsDraft.require_vehicle_registration === true} onChange={e => setSettingsDraft({...settingsDraft, require_vehicle_registration: e.target.checked})} />
-                Require the vehicle registration card with long-term requests
-              </label>
-              {/* Not spec copy. */}
-              <div style={{fontSize:11,color:'var(--text-faint)'}}>Changes apply to new requests right away.</div>
-            </fieldset>
-          )}
-          <button type="submit" disabled={saving} style={{background:'var(--accent)',color:'#fff',border:'none',borderRadius:8,padding:'10px',fontSize:14,fontWeight:700,cursor:'pointer',marginTop:4}}>{saving ? 'Saving...' : 'Save Settings'}</button>
-        </form>
-      )}
+      {showSettings && settingsFormEl}
 
       {/* Two QR codes — one for Temporary, one for Permanent. Owner-only.
           Partners don't share QR codes with drivers — that's the property
@@ -1260,107 +1893,19 @@ export function ALPRPropertyDetailPage({
       {/* The office finds the QR codes in one place, Settings (Victor, 2026-11-12).
           A truck plaza has no office screen (no Passes, no Registrations), so a
           plaza manager keeps the tile on every section, as before. */}
-      {isOwner && !requestsOnly && property.qr_code_id && (!managerOnly || isTruckPlaza || showSettings) && (
-        <div className="pd-qr-grid">
-          <div className="pd-qr-tile">
-            <div className="pd-qr-head">
-              <span className="pd-share-label" style={{color:'#3b82f6'}}>{isApartment ? 'Short-term parking pass' : 'Self-serve pass'}</span>
-              <span className="pd-qr-sub">{isApartment ? 'up to 72 hrs' : 'up to 48 hrs'}</span>
-            </div>
-            <div className="pd-qr-canvas-wrap"><canvas ref={tempQrRef} /></div>
-            {qrLibFailed && <div className="pd-qr-fallback" data-testid="qr-unavailable">QR unavailable &mdash; use Copy link</div>}
-            <div className="pd-qr-url">{tempUrl}</div>
-            <button className="pd-share-btn" onClick={() => { navigator.clipboard.writeText(tempUrl); addToast(isApartment ? 'Short-term link copied' : 'Self-serve link copied', 'success'); }}>Copy link</button>
-          </div>
-          {/* Long-term (owner-approved) QR is apartment-only. On a truck plaza
-              the /perm form short-circuits to a dead end, so don't surface the
-              tile — employees are added via the Approved Plates editor instead. */}
-          {!isTruckPlaza && (
-          <div className="pd-qr-tile">
-            <div className="pd-qr-head">
-              <span className="pd-share-label" style={{color:'#4ade80'}}>{isApartment ? 'Long-term parking pass' : 'Long-term pass'}</span>
-              <span className="pd-qr-sub">owner-approved</span>
-            </div>
-            <div className="pd-qr-canvas-wrap"><canvas ref={permQrRef} /></div>
-            {qrLibFailed && <div className="pd-qr-fallback" data-testid="qr-unavailable">QR unavailable &mdash; use Copy link</div>}
-            <div className="pd-qr-url">{permUrl}</div>
-            <button className="pd-share-btn" onClick={() => { navigator.clipboard.writeText(permUrl); addToast('Long-term link copied', 'success'); }}>Copy link</button>
-          </div>
-          )}
-        </div>
-      )}
+      {isOwner && !requestsOnly && property.qr_code_id && (!managerOnly || isTruckPlaza || showSettings) && qrTilesEl}
 
       {/* Permanent Plates (Employees) — owner-only. Partners only need to
           see the truck parking log; the employee allowlist is internal
           property management. */}
-      {showSection('plates') && isOwner && (() => {
-        const pendingCount = plates.filter(p => p.status === 'pending').length;
-        const label = isTruckPlaza ? 'Approved Plates (Employees)' : 'Approved Plates';
-        return (
-          <div className="pd-section-head">
-            <div style={{display:'flex',alignItems:'baseline',gap:8}}>
-              <span className="pd-section-title">{label}</span>
-              <span className="pd-section-count">{plates.length}</span>
-              {pendingCount > 0 && <span style={{fontSize:10,fontWeight:700,letterSpacing:'.06em',padding:'2px 7px',borderRadius:20,background:'var(--accent-tint)',color:'var(--accent-text)',border:'1px solid var(--accent-line)'}}>{pendingCount} PENDING</span>}
-            </div>
-            <button onClick={() => setShowAddPlate(!showAddPlate)} className="pd-share-btn" style={{color:'#4ade80'}}>{showAddPlate ? 'Cancel' : '+ Add'}</button>
-          </div>
-        );
-      })()}
+      {showSection('plates') && isOwner && platesHeadEl}
 
-      {isOwner && !requestsOnly && showAddPlate && (
-        <form onSubmit={handleAddPlate} style={{background:'var(--bg-card)',border:'1px solid var(--border)',borderRadius:10,padding:14,marginBottom:12,display:'flex',flexDirection:'column',gap:8}}>
-          <input value={newPlate.plate_text} onChange={e => setNewPlate({...newPlate, plate_text: e.target.value})} placeholder="Plate (e.g. ABC1234)" required style={{padding:'8px 10px',background:'var(--bg-inset)',border:'1px solid var(--border)',borderRadius:6,color:'var(--text-primary)',fontSize:14,textTransform:'uppercase'}} />
-          <input value={newPlate.holder_name} onChange={e => setNewPlate({...newPlate, holder_name: e.target.value})} placeholder={isTruckPlaza ? 'Employee name' : 'Holder name'} style={{padding:'8px 10px',background:'var(--bg-inset)',border:'1px solid var(--border)',borderRadius:6,color:'var(--text-primary)',fontSize:14}} />
-          {isTruckPlaza && (
-            <input type="tel" value={newPlate.phone} onChange={e => setNewPlate({...newPlate, phone: e.target.value})} placeholder="Phone" style={{padding:'8px 10px',background:'var(--bg-inset)',border:'1px solid var(--border)',borderRadius:6,color:'var(--text-primary)',fontSize:14}} />
-          )}
-          <input value={newPlate.vehicle_description} onChange={e => setNewPlate({...newPlate, vehicle_description: e.target.value})} placeholder={isTruckPlaza ? 'Vehicle (e.g. Freightliner Cascadia)' : 'Vehicle (e.g. Blue Honda Civic)'} style={{padding:'8px 10px',background:'var(--bg-inset)',border:'1px solid var(--border)',borderRadius:6,color:'var(--text-primary)',fontSize:14}} />
-          {!isTruckPlaza && (
-            <input value={newPlate.unit_number || ''} onChange={e => setNewPlate({...newPlate, unit_number: e.target.value})} placeholder="Unit number (optional)" style={{padding:'8px 10px',background:'var(--bg-inset)',border:'1px solid var(--border)',borderRadius:6,color:'var(--text-primary)',fontSize:14}} />
-          )}
-          <button type="submit" disabled={saving} style={{background:'var(--accent)',color:'#fff',border:'none',borderRadius:6,padding:'8px',fontSize:13,fontWeight:700,cursor:'pointer'}}>{saving ? 'Saving...' : 'Add Plate'}</button>
-        </form>
-      )}
+      {isOwner && !requestsOnly && showAddPlate && addPlateFormEl}
 
       {/* The office reviews and lists approved passes in the Registrations
           queue (its Approved tab); this headerless list repeated it. A truck
           plaza has no Registrations queue, so its manager keeps the list. */}
-      {isOwner && !requestsOnly && (!managerOnly || isTruckPlaza || showSection('plates')) && (
-        <div style={{display:'flex',flexDirection:'column',gap:6}}>
-          {plates.map(p => {
-            const mySightings = events.filter(e => e.resident_plate_id === p.id);
-            return (
-              <div key={p.id} style={{background:'var(--bg-card)',border:'1px solid var(--border)',borderRadius:8,padding:'10px 12px',display:'flex',flexDirection:'column',gap:8}}>
-                <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',gap:8}}>
-                  <div style={{minWidth:0,flex:1}}>
-                    <span style={{fontWeight:800,fontSize:15,color:'var(--text-primary)',letterSpacing:'.03em',fontFamily:"'Courier New',monospace"}}>{p.plate_text}</span>
-                    {p.status === 'pending' && <span style={{fontSize:10,fontWeight:700,color:'var(--accent-text)',background:'var(--accent-tint)',padding:'2px 6px',borderRadius:4,marginLeft:6,border:'1px solid var(--accent-line)'}}>PENDING</span>}
-                    {p.usdot_number && (
-                      <span title={`USDOT ${p.usdot_number}`} style={{marginLeft:6,fontSize:10,fontWeight:700,textTransform:'uppercase',letterSpacing:'.06em',padding:'2px 6px',borderRadius:14,background:'#1d4ed820',color:'#60a5fa',border:'1px solid #3b82f640'}}>USDOT</span>
-                    )}
-                    {p.mc_number && (
-                      <span title={`MC ${p.mc_number}`} style={{marginLeft:6,fontSize:10,fontWeight:700,textTransform:'uppercase',letterSpacing:'.06em',padding:'2px 6px',borderRadius:14,background:'#1d4ed820',color:'#60a5fa',border:'1px solid #3b82f640'}}>MC#</span>
-                    )}
-                    <span style={{fontSize:12,color:'var(--text-muted)',marginLeft:8}}>{p.holder_name || ''}{p.phone ? ` · ${p.phone}` : ''}</span>
-                    {p.back_plate && <div style={{fontSize:11,fontWeight:700,fontFamily:"'Courier New',monospace",letterSpacing:'.05em',color:'var(--text-muted)',marginTop:2}}>Trailer · {p.back_plate}</div>}
-                    {p.usdot_number && <div style={{fontSize:11,color:'var(--text-muted)',marginTop:2}}>USDOT {p.usdot_number}</div>}
-                    {p.mc_number && <div style={{fontSize:11,color:'var(--text-muted)',marginTop:2}}>MC {p.mc_number}</div>}
-                  </div>
-                  <div style={{display:'flex',gap:6,flexShrink:0}}>
-                    {p.status === 'pending' && (
-                      <button onClick={() => handleApprovePlate(p.id)} style={{background:'rgba(74,222,128,.12)',color:'#4ade80',border:'1px solid rgba(74,222,128,.3)',borderRadius:6,padding:'4px 10px',fontSize:11,fontWeight:700,cursor:'pointer',fontFamily:'inherit'}}>Approve</button>
-                    )}
-                    <button onClick={() => setConfirmRemove(p)} aria-label={`Remove ${p.plate_text}`} style={{background:'rgba(239,68,68,.1)',color:'#ef4444',border:'1px solid rgba(239,68,68,.3)',borderRadius:6,padding:'4px 10px',fontSize:11,fontWeight:700,cursor:'pointer'}}>Remove</button>
-                  </div>
-                </div>
-                <SightingStrip sightings={mySightings} cameras={cameras} nowTick={nowTick} />
-              </div>
-            );
-          })}
-          {plates.length === 0 && <div className="pd-empty">No approved plates yet</div>}
-        </div>
-      )}
+      {isOwner && !requestsOnly && (!managerOnly || isTruckPlaza || showSection('plates')) && platesListEl}
 
       {/* ActivePassTracker was deleted — it duplicated what TruckParkingLog
           already does (search, status filters, tow/no-tow per row). Per the
@@ -1383,27 +1928,7 @@ export function ALPRPropertyDetailPage({
           </div>
           <ErrorBoundary label="truck parking log"><React.Suspense fallback={<SkeletonCards />}><TruckParkingLog propertyId={propertyId} propertyType={property?.property_type} payToParkEnabled={property?.pay_to_park_enabled === true} isOwner={isOwner} /></React.Suspense></ErrorBoundary>
         </>
-      ) : features?.passes === false ? (
-        // Portal-only (spec §5.6): this property has never had a pass flow
-        // switched on, so there is no roster to show — the chip itself
-        // read as locked "Visitor passes" above. Same upsell card the locked
-        // "QR codes" and "Cameras" chips render.
-        <UpsellPanel feature="passes" propertyName={property.name} propertyId={propertyId} />
-      ) : (
-        // Apartment permit registry (M3): pending approval queue + resident /
-        // guest rosters with doc viewing, approve/reject, extend, void.
-        <ErrorBoundary label="apartment permits">
-          <ApartmentPermits
-            property={property}
-            /* "Request tow" only where the composer it opens will render: the
-               office (admin / manager) places requests; a viewer or the tow
-               company gets no such button. Same role rule RequestsSection
-               applies to its composer. */
-            onRequestTow={canRequestTow ? requestTow : undefined}
-            title={managerOnly ? 'Registrations' : undefined}
-          />
-        </ErrorBoundary>
-      ))}
+      ) : features?.passes === false ? passesUpsellEl : permitsEl)}
 
       {/* History — permanent, all-time record of every registration (truck
           plazas). For the tow company / owner to audit everything, forever. */}
@@ -1431,72 +1956,7 @@ export function ALPRPropertyDetailPage({
         <UpsellPanel feature="cameras" propertyName={property.name} propertyId={propertyId} />
       )}
       {/* Cameras are installed and registered by LotLogic, not the office. */}
-      {(showSettings || showSection('cameras')) && isOwner && !managerOnly && features?.cameras !== false && (
-        <>
-          <div className="pd-section-head">
-            <div style={{display:'flex',alignItems:'baseline',gap:8}}>
-              <span className="pd-section-title">ALPR Cameras</span>
-              <span className="pd-section-count">{cameras.length}</span>
-            </div>
-            <button onClick={() => { setShowAddCam(!showAddCam); setNewApiKey(null); }} className="pd-share-btn" style={{color:'#3b82f6'}}>{showAddCam ? 'Cancel' : '+ Register'}</button>
-          </div>
-
-          {newApiKey && (
-            <div style={{background:'rgba(74,222,128,.08)',border:'1px solid rgba(74,222,128,.3)',borderRadius:8,padding:12,marginBottom:12}}>
-              <div style={{fontSize:12,fontWeight:700,color:'#4ade80',marginBottom:4}}>Camera registered! Save this API key (shown once):</div>
-              <div style={{fontSize:13,fontFamily:'monospace',color:'var(--text-primary)',wordBreak:'break-all',background:'var(--bg-inset)',padding:8,borderRadius:6}}>{newApiKey}</div>
-            </div>
-          )}
-
-          {showAddCam && (
-            <form onSubmit={handleAddCamera} style={{background:'var(--bg-card)',border:'1px solid var(--border)',borderRadius:10,padding:14,marginBottom:12,display:'flex',flexDirection:'column',gap:8}}>
-              <input value={newCam.name} onChange={e => setNewCam({...newCam, name: e.target.value})} placeholder="Camera name" required style={{padding:'8px 10px',background:'var(--bg-inset)',border:'1px solid var(--border)',borderRadius:6,color:'var(--text-primary)',fontSize:14}} />
-              <input value={newCam.location_description} onChange={e => setNewCam({...newCam, location_description: e.target.value})} placeholder="Location (e.g. Main entrance)" style={{padding:'8px 10px',background:'var(--bg-inset)',border:'1px solid var(--border)',borderRadius:6,color:'var(--text-primary)',fontSize:14}} />
-              <button type="submit" disabled={saving} style={{background:'var(--accent)',color:'#fff',border:'none',borderRadius:6,padding:'8px',fontSize:13,fontWeight:700,cursor:'pointer'}}>{saving ? 'Registering...' : 'Register Camera'}</button>
-            </form>
-          )}
-
-          <div style={{display:'flex',flexDirection:'column',gap:6}}>
-            {cameras.map(c => {
-              // Health badge: a camera flagged active is only truly healthy if
-              // it has phoned home recently. last_seen_at is written by
-              // camera-snapshot on every accepted POST. A disabled camera shows
-              // a flat "Disabled"; an active one with no/old heartbeat surfaces
-              // the brownout (solar/RUT) so dead cameras stop showing green.
-              const seenMs = c.last_seen_at ? new Date(c.last_seen_at).getTime() : null;
-              const ageMin = seenMs ? (nowTick - seenMs) / 60000 : null;
-              let badge;
-              if (!c.active) {
-                badge = { label: 'Disabled', color: '#ef4444', bg: 'rgba(239,68,68,.12)' };
-              } else if (ageMin == null) {
-                badge = { label: 'No heartbeat', color: '#ef4444', bg: 'rgba(239,68,68,.12)' };
-              } else if (ageMin > 60) {
-                badge = { label: 'Stale', color: '#ef4444', bg: 'rgba(239,68,68,.12)' };
-              } else if (ageMin > 15) {
-                badge = { label: 'Delayed', color: 'var(--accent-text)', bg: 'var(--accent-tint)' };
-              } else {
-                badge = { label: 'Active', color: '#4ade80', bg: 'rgba(74,222,128,.12)' };
-              }
-              return (
-              <div key={c.id} style={{background:'var(--bg-card)',border:'1px solid var(--border)',borderRadius:8,padding:'10px 12px'}}>
-                <div style={{display:'flex',justifyContent:'space-between',alignItems:'center'}}>
-                  <div style={{fontWeight:700,fontSize:14,color:'var(--text-primary)'}}>{c.name}</div>
-                  <div style={{display:'flex',gap:6,alignItems:'center'}}>
-                    <span style={{fontSize:10,fontWeight:700,padding:'2px 7px',borderRadius:6,background:badge.bg,color:badge.color}}>{badge.label}</span>
-                    <button onClick={async () => { if (!confirm('Remove camera "' + c.name + '"?')) return; try { await db.removeALPRCamera(c.id); const cams = await db.getALPRCameras(propertyId); setCameras(cams); } catch (err) { addToast('Failed to remove camera. ' + (err.message || ''), 'error'); } }} style={{background:'rgba(239,68,68,.1)',color:'#ef4444',border:'1px solid rgba(239,68,68,.3)',borderRadius:6,padding:'2px 8px',fontSize:10,fontWeight:700,cursor:'pointer'}}>Remove</button>
-                  </div>
-                </div>
-                {c.location_description && <div style={{fontSize:12,color:'var(--text-muted)',marginTop:2}}>{c.location_description}</div>}
-                {c.last_seen_at
-                  ? <div style={{fontSize:11,color:'var(--text-faint)',marginTop:2}}>Last seen: {new Date(c.last_seen_at).toLocaleString()}</div>
-                  : c.active && <div style={{fontSize:11,color:'#ef4444',marginTop:2}}>No heartbeat received yet</div>}
-              </div>
-              );
-            })}
-            {cameras.length === 0 && <div className="pd-empty">No cameras registered</div>}
-          </div>
-        </>
-      )}
+      {(showSettings || showSection('cameras')) && isOwner && !managerOnly && features?.cameras !== false && camerasEl}
 
       {/* SC211: Possible no parking pass — brand-v2 drill-down panel, inline within property detail */}
       {isTruckPlaza && showSection('noreg') && noRegViolations.length > 0 && (() => {
@@ -1659,101 +2119,11 @@ export function ALPRPropertyDetailPage({
           retries (status='dispatch_failed'). Nobody was paged and nothing
           retries, so this is the only place they surface. Owner-only; read-only
           escalation queue. */}
-      {isOwner && !requestsOnly && !showSettings && stuckDispatch.length > 0 && (
-        <>
-          <div className="pd-section-head">
-            <div style={{display:'flex',alignItems:'baseline',gap:8}}>
-              <span className="pd-section-title">Stuck Tows</span>
-              <span className="pd-section-count">{stuckDispatch.length}</span>
-            </div>
-            <div className="pd-section-meta" style={{color:'#f87171'}}>Dispatch failed — partner not notified</div>
-          </div>
-          <div style={{display:'flex',flexDirection:'column',gap:6,marginBottom:16}}>
-            {stuckDispatch.slice(0, 25).map(v => {
-              const ev = Array.isArray(v.plate_events) ? v.plate_events[0] : v.plate_events;
-              const camName = ev?.alpr_cameras?.name;
-              return (
-                <div key={v.id} style={{background:'var(--bg-card)',border:'1px solid rgba(248,113,113,.3)',borderRadius:8,padding:'10px 12px',display:'flex',alignItems:'center',gap:12}}>
-                  {ev?.image_url && <img src={ev.image_url} alt="plate" loading="lazy" style={{width:60,height:46,objectFit:'cover',borderRadius:6,border:'1px solid var(--border-subtle)',flexShrink:0}} />}
-                  <div style={{minWidth:0,flex:1}}>
-                    <div style={{display:'flex',alignItems:'center',gap:8,flexWrap:'wrap'}}>
-                      <span style={{fontFamily:"'Courier New',monospace",background:'var(--bg-card)',color:'var(--text-primary)',border:'1.5px solid var(--border)',fontWeight:800,letterSpacing:'.08em',fontSize:13,padding:'3px 9px',borderRadius:4}}>{v.plate_text}</span>
-                      <span style={{fontSize:10,fontWeight:700,textTransform:'uppercase',letterSpacing:'.06em',padding:'3px 8px',borderRadius:20,background:'rgba(248,113,113,.12)',color:'#f87171',border:'1px solid rgba(248,113,113,.4)'}}>Dispatch failed</span>
-                      {typeof v.dispatch_attempts === 'number' && <span style={{fontSize:11,color:'var(--text-faint)'}}>{v.dispatch_attempts} attempts</span>}
-                    </div>
-                    <div style={{fontSize:11,color:'var(--text-muted)',marginTop:3}}>
-                      {camName ? camName + ' · ' : ''}{new Date(v.created_at).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}
-                    </div>
-                    {v.last_dispatch_error && <div style={{fontSize:10,color:'var(--text-faint)',marginTop:2,fontStyle:'italic',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{v.last_dispatch_error}</div>}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </>
-      )}
+      {isOwner && !requestsOnly && !showSettings && stuckDispatch.length > 0 && stuckEl}
 
       {/* Needs Review — match_status held for human decision before enforcement.
           Owner-only: partners don't approve flagged plate events. */}
-      {isOwner && !requestsOnly && !showSettings && (() => {
-        const reviewable = events.filter(e => ['low_confidence','review_needed','camera_suspended','overstay'].includes(e.match_status));
-        if (reviewable.length === 0) return null;
-        const statusLabel = {
-          low_confidence:      { label: 'Low confidence', color: 'var(--accent-text)' },
-          review_needed:       { label: 'Ambiguous match', color: 'var(--accent-text)' },
-          camera_suspended:    { label: 'Camera suspended', color: '#f87171' },
-          overstay:            { label: 'Overstay', color: '#f87171' },
-          partner_truck:       { label: 'Partner truck', color: '#4ade80' },
-          visitor_pass_fuzzy:  { label: 'Pass (fuzzy)', color: '#4ade80' },
-        };
-        return (
-          <>
-            <div className="pd-section-head">
-              <div style={{display:'flex',alignItems:'baseline',gap:8}}>
-                <span className="pd-section-title">Needs Review</span>
-                <span className="pd-section-count">{reviewable.length}</span>
-              </div>
-              <div className="pd-section-meta" style={{color:'var(--accent-text)'}}>No enforcement until cleared</div>
-            </div>
-            <div style={{display:'flex',flexDirection:'column',gap:6,marginBottom:16}}>
-              {reviewable.slice(0, 10).map(ev => {
-                const cam = cameraById[ev.camera_id];
-                const conf = typeof ev.confidence === 'number' ? Math.round(ev.confidence * (ev.confidence <= 1 ? 100 : 1)) : null;
-                const s = statusLabel[ev.match_status] || { label: ev.match_status, color: 'var(--text-faint)' };
-                return (
-                  <div key={ev.id} style={{background:'var(--bg-card)',border:'1px solid var(--border)',borderRadius:8,padding:'10px 12px',display:'flex',alignItems:'center',gap:12}}>
-                    {ev.image_url && <img src={ev.image_url} alt="plate" loading="lazy" style={{width:60,height:46,objectFit:'cover',borderRadius:6,border:'1px solid var(--border-subtle)',flexShrink:0}} />}
-                    <div style={{minWidth:0,flex:1}}>
-                      <div style={{display:'flex',alignItems:'center',gap:8,flexWrap:'wrap'}}>
-                        <span style={{fontFamily:"'Courier New',monospace",background:'var(--bg-card)',color:'var(--text-primary)',border:'1.5px solid var(--border)',fontWeight:800,letterSpacing:'.08em',fontSize:13,padding:'3px 9px',borderRadius:4}}>{ev.plate_text}</span>
-                        <span style={{fontSize:10,fontWeight:700,textTransform:'uppercase',letterSpacing:'.06em',padding:'3px 8px',borderRadius:20,background:`${s.color}20`,color:s.color,border:`1px solid ${s.color}40`}}>{s.label}</span>
-                        {conf != null && <span style={{fontSize:11,color:'var(--text-faint)'}}>{conf}%</span>}
-                      </div>
-                      <div style={{fontSize:11,color:'var(--text-muted)',marginTop:3}}>
-                        {cam ? cam.name : 'Camera'} · {new Date(ev.created_at).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}
-                      </div>
-                      {ev.match_reason && <div style={{fontSize:10,color:'var(--text-faint)',marginTop:2,fontStyle:'italic'}}>{ev.match_reason}</div>}
-                    </div>
-                    <div style={{display:'flex',gap:6,flexShrink:0}}>
-                      <button
-                        onClick={async () => {
-                          try {
-                            const fd = new FormData();
-                            fd.append('reason', 'operator review');
-                            await apiFetch(`/alpr/events/${ev.id}/dismiss`, { method: 'POST', body: fd });
-                            addToast('Event dismissed', 'success');
-                            refreshEvents();
-                          } catch (err) { addToast('Dismiss failed: ' + (err.message || ''), 'error'); }
-                        }}
-                        style={{background:'rgba(148,163,184,.12)',color:'var(--text-muted)',border:'1px solid var(--border)',borderRadius:6,padding:'4px 10px',fontSize:11,fontWeight:700,cursor:'pointer'}}>Dismiss</button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </>
-        );
-      })()}
+      {isOwner && !requestsOnly && !showSettings && reviewEl}
 
       {/* In Lot Now / Plate Holds / Plate Detections — the classic office page
           (Stevenson's) only, as before 2026-11-11. Owner-only.

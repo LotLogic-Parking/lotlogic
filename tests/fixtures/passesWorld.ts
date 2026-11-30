@@ -357,7 +357,7 @@ const PERSON_KEYS = new Set([
   'approved_by', 'has_id', 'has_lease', 'has_plate_photo', 'has_vehicle_photo', 'has_registration',
 ]);
 /** `services.manager_activity.redact`: the tow company's view of an office payload. */
-function redact(node: any): any {
+export function redact(node: any): any {
   if (Array.isArray(node)) return node.map(redact);
   if (node && typeof node === 'object') return Object.fromEntries(Object.entries(node).filter(([k]) => !PERSON_KEYS.has(k)).map(([k, v]) => [k, redact(v)]));
   return node;
@@ -823,7 +823,7 @@ export function listTestId(who: Who, world?: Pick<PassesWorld, 'propertyId'>): '
 
 /**
  * The address that opens the property on the section holding the rows.
- * Admin: `/app?property=<id>` (the property page opens on Passes). Office:
+ * Admin: `/app?property=<id>&section=passes` (the simplified page's Now › List). Office:
  * `/app?property=<id>&section=passes` (it opens on Today, and Passes is its
  * Vehicles switch; one property, so still no "Back to Lots"). Tow company, or
  * the office at a classic property: `/app?property=<id>&section=live`.
@@ -831,7 +831,9 @@ export function listTestId(who: Who, world?: Pick<PassesWorld, 'propertyId'>): '
 export function passesUrl(origin: string, who: Who, world?: Pick<PassesWorld, 'propertyId'>): string {
   const id = world?.propertyId ?? PROPERTY_ID;
   if (listTestId(who, world) === 'live-tab') return `${origin}/app?property=${id}&section=live`;
-  return who === 'office' ? `${origin}/app?property=${id}&section=passes` : `${origin}/app?property=${id}`;
+  // The admin's property page opens on "On the property now" as photo cards since 2026-11-30
+  // (docs/property-page.md); `section=passes` lands on its List view, the Passes rows.
+  return `${origin}/app?property=${id}&section=passes`;
 }
 
 /** Open the property on the section that holds the rows and wait for the first row. */
@@ -1124,6 +1126,12 @@ export async function mockBackend(page: Page, world: PassesWorld, opts: MockOpti
     // The tow company's Requests badge (App.jsx), polled every 60 s whatever the page.
     if (get && p === '/apartment/requests') { note(req, who); return json(route, { items: [], next_cursor: null }); }
     if (get && p === '/partner/properties') { note(req, who); return json(route, { items: [] }); }
+    // The simplified property page's header and "Needs attention" (2026-11-30, docs/property-page.md):
+    // the enforcement status reads the pauses (the property's own for an admin, the company-wide
+    // list for a tow company) and an admin's list reads the boot requests waiting. None here.
+    if (get && p === `/apartment/properties/${world.propertyId}/pauses`) { note(req, who); return json(route, { pauses: [], open_before_pause_count: 0 }); }
+    if (get && p === '/apartment/pauses') { note(req, who); return json(route, { pauses: [] }); }
+    if (get && p === '/boot-approvals') { note(req, who); return scoped() ? json(route, { requests: [] }) : notFound(); }
     return unknown(route);
   });
 

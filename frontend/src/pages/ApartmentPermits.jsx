@@ -108,7 +108,7 @@ function replaceQuery(state) {
   } catch { /* history blocked: the view still works, it just will not survive a refresh */ }
 }
 
-export function ApartmentPermits({ property, onRequestTow, title = 'Visitor passes', pendingOnly = false, bare = false, initialSegment = null, onCounts }) {
+export function ApartmentPermits({ property, onRequestTow, title = 'Visitor passes', pendingOnly = false, bare = false, initialSegment = null, onCounts, onRows, pollMs = 0 }) {
   const propertyId = property?.id;
   const propertyName = property?.name || '';
   const cap = capOf(property);
@@ -208,6 +208,19 @@ export function ApartmentPermits({ property, onRequestTow, title = 'Visitor pass
   useEffect(() => {
     if (loaded) onCountsRef.current?.(segmentCounts(rows, '', Date.now()));
   }, [rows, loaded]);
+
+  // Optional, for the simplified property page: the rows after every load and
+  // every decision (its "Needs attention" and plate check use the same list),
+  // and a re-read every `pollMs` while the page is visible, in place of the
+  // page's own. Left out (the office, the classic page), nothing changes.
+  const onRowsRef = useRef(onRows);
+  onRowsRef.current = onRows;
+  useEffect(() => { if (loaded) onRowsRef.current?.(rows); }, [rows, loaded]);
+  useEffect(() => {
+    if (!pollMs) return undefined;
+    const id = setInterval(() => { if (typeof document === 'undefined' || document.visibilityState === 'visible') refresh(); }, pollMs);
+    return () => clearInterval(id);
+  }, [pollMs, refresh]);
 
   const say = useCallback((text, type) => {
     addToast(text, type);

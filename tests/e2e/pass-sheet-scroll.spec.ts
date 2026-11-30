@@ -388,6 +388,10 @@ test('a pop-up drawn inside an animated page stays on screen while the page is l
   await page.locator('#open').click();
   const dialog = page.getByRole('dialog', { name: /Decline this request/ });
   await expect(dialog).toBeVisible();
+  // Where the page was when the lock took it (the click on the opener can move
+  // the page a few pixels first, so this, not SCROLLED_TO, is what close restores).
+  const lockedAt = await page.evaluate(() => -parseFloat(document.body.style.top || '0'));
+  expect(lockedAt).toBeGreaterThan(1000);
   const vh = await page.evaluate(() => window.innerHeight);
   for (const name of ['Cancel', 'Decline request']) {
     const box = await dialog.getByRole('button', { name }).boundingBox();
@@ -396,7 +400,9 @@ test('a pop-up drawn inside an animated page stays on screen while the page is l
     expect(box!.y + box!.height, `${name} bottom`).toBeLessThanOrEqual(vh);
   }
   await dialog.getByRole('textbox').fill('Wrong car');
+  // Typing in the dialog did not move the page behind it.
+  expect(await page.evaluate(() => -parseFloat(document.body.style.top || '0'))).toBe(lockedAt);
   await dialog.getByRole('button', { name: 'Decline request' }).click();
   await expect(dialog).toBeHidden();
-  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(SCROLLED_TO);
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(lockedAt);
 });

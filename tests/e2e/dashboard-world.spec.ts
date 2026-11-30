@@ -163,6 +163,26 @@ test.describe('Dashboard mock world: today\'s screens @desktop-only', () => {
       expectClean(world);
     });
 
+    test('partner: /partner/properties and the passes history answer the tow company as the backend does', async ({ page }) => {
+      const world = await enter(page, server.origin, 'partner');
+      await expect(nav(page).first()).toBeVisible({ timeout: 30_000 });
+      // routers/partner_properties.py: `{properties: [...]}` (nothing waiting for N Style to confirm).
+      expect(await api(page, 'GET', '/partner/properties?verification_status=pending')).toEqual({ status: 200, json: { properties: [] } });
+      // routers/passes.py history: `manager_activity.for_subject` strips names and units for a tow company.
+      const mayfield = PROPERTIES.mayfield.id;
+      const unit = world.residents.find((r) => r.property_id === mayfield)!.unit_number;
+      const history = await api(page, 'GET', `/apartment/passes/history?property_id=${mayfield}&unit=${encodeURIComponent(unit)}`);
+      expect(history.status).toBe(200);
+      expect(history.json.entries.length).toBeGreaterThan(0);
+      for (const e of history.json.entries) {
+        expect(e).not.toHaveProperty('name');
+        expect(e).not.toHaveProperty('unit');
+        expect(e.plate).toBeTruthy();
+      }
+      await settle(page, world);
+      expectClean(world);
+    });
+
     test('officeTwo: two properties list, and /app?property=…&section=requests opens that property\'s Requests', async ({ page }) => {
       const world = await enter(page, server.origin, 'officeTwo');
       await expect(nav(page)).toHaveText(['Properties', 'Account'], { timeout: 30_000 });

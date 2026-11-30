@@ -145,9 +145,16 @@ export function PersonRow({ row, list, open, onToggle, panelId, now, chipOverrid
   );
 }
 
-export function LiveTab({ propertyId, propertyName = '', onRequestTow, onOpenPass }) {
+export function LiveTab({ propertyId, propertyName = '', onRequestTow, onOpenPass, cameraFree = false, permits: permitsIn, onPresence }) {
   const [data, setData] = useState(null);
-  const [permits, setPermits] = useState(null);
+  const [ownPermits, setPermits] = useState(null);
+  // The page that holds the permits already (the simplified property page)
+  // passes them in; then this tab does not read them again.
+  const permits = permitsIn !== undefined ? permitsIn : ownPermits;
+  // Each answer goes up to a page that shows the same cars elsewhere, so it
+  // need not read them a second time while this tab is open.
+  const onPresenceRef = useRef(onPresence);
+  onPresenceRef.current = onPresence;
   const [loading, setLoading] = useState(true);
   const [loadErr, setLoadErr] = useState(null);
   const [q, setQ] = useState('');
@@ -169,6 +176,7 @@ export function LiveTab({ propertyId, propertyName = '', onRequestTow, onOpenPas
       const res = await getPresence(propertyId);
       if (mine !== token.current) return;
       setData(res);
+      onPresenceRef.current?.(res);
       setLoadErr(null);
       lastLoad.current = Date.now();
     } catch (e) {
@@ -191,12 +199,12 @@ export function LiveTab({ propertyId, propertyName = '', onRequestTow, onOpenPas
   // The approval queue's payload: the documents and the decision the presence
   // payload does not carry. Best-effort; the panel reads fine without it.
   useEffect(() => {
-    if (!propertyId) return undefined;
+    if (!propertyId || permitsIn !== undefined) return undefined;
     let alive = true;
     setPermits(null);
     getPermits(propertyId).then(res => { if (alive) setPermits(res); }).catch(() => {});
     return () => { alive = false; };
-  }, [propertyId]);
+  }, [propertyId, permitsIn !== undefined]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     const visible = () => typeof document === 'undefined' || document.visibilityState === 'visible';
@@ -264,8 +272,8 @@ export function LiveTab({ propertyId, propertyName = '', onRequestTow, onOpenPas
   } else if (!hasCameras) {
     body = (
       <div className="pq-empty" data-testid="live-no-camera">
-        <p className="pq-empty-title">{EMPTY_COPY.no_camera}</p>
-        <p className="pq-empty-body">{EMPTY_COPY.no_camera_body}</p>
+        <p className="pq-empty-title">{cameraFree ? EMPTY_COPY.not_set_up : EMPTY_COPY.no_camera}</p>
+        <p className="pq-empty-body">{cameraFree ? EMPTY_COPY.not_set_up_body : EMPTY_COPY.no_camera_body}</p>
       </div>
     );
   } else {
