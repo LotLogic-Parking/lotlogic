@@ -2,7 +2,7 @@ import { assertEquals } from "https://deno.land/std@0.224.0/assert/mod.ts";
 import { pausesFromRows, readPauses, type PauseRead } from "../_shared/pause.ts";
 import { fakeDb, type Row } from "./fake_db.ts";
 import {
-  beforeGoLiveFields, closeCoveredViolation, coverCloseHealth, dismissBeforeGoLive, goLiveDateOf, overstayAction, passOverstayKind, heldOverstayCover, overstayCandidates, pendingDecision, pendingDispatchCandidates, repointSession,
+  apartmentRenewalCover, beforeGoLiveFields, closeCoveredViolation, coverCloseHealth, dismissBeforeGoLive, goLiveDateOf, overstayAction, passOverstayKind, heldOverstayCover, overstayCandidates, pendingDecision, pendingDispatchCandidates, repointSession,
   type OverstaySession, type PendingViolation,
 } from "./pause_hold.ts";
 
@@ -306,4 +306,81 @@ Deno.test("go-live truck-plaza pass overstay: keyed on the pass's end, before go
   assertEquals(passOverstayKind(GO_LIVE, "2026-12-01T12:00:00Z", stale), "pending");
   assertEquals(passOverstayKind(null, "2026-11-01T00:00:00Z", stale), "stale");
   assertEquals(passOverstayKind(null, "2026-12-01T12:00:00Z", stale), "pending");
+});
+
+// ── overstay: exact-plate renewal at apartments (Norman Lofts, 2026-11-30) ──
+// A guest who renews gets a new pass row while the car stays parked; gate
+// cameras never re-read a parked car, so the session still points at the old
+// pass. Exact plate only: the one-character-off rule above stays pinned.
+
+const aptSession = (plate: string, type = "apartment") =>
+  ({ ...regSession("s1", "pa", plate, "old1"), properties: { property_type: type, go_live_date: "2026-11-01" } }) as unknown as OverstaySession;
+const livePass = (id: string, plate: string, extra: Row = {}): Row => ({
+  id, property_id: "pa", plate_text: plate, back_plate: null, valid_from: "2026-12-01T19:00:00Z", valid_until: "2026-12-04T19:00:00Z", cancelled_at: null, status: "active", ...extra,
+});
+const RENEW_NOW = new Date("2026-12-02T04:20:00Z");
+const NO_PAUSE_HERE: PauseRead = { ok: true, missing: false, ...pausesFromRows([], RENEW_NOW, 24) };
+
+Deno.test("renewal: an apartment overstay whose car holds a newer live pass with exactly its plate is re-pointed, not fired", async () => {
+  const sessions: Row[] = [{ ...regSession("s1", "pa", "MFY7201", "old1"), properties: { property_type: "apartment", go_live_date: "2026-11-01" } }];
+  const db = fakeDb({ plate_sessions: sessions, visitor_passes: [livePass("old1", "MFY7201", { valid_until: "2026-12-02T04:10:20Z" }), livePass("new1", "mfy-7201")], resident_plates: [] });
+  const action = await overstayAction(db, NO_PAUSE_HERE, sessions[0] as unknown as OverstaySession, "2026-12-02T04:10:20Z", RENEW_NOW);
+  assertEquals(action, { kind: "renewed", cover: { kind: "pass", id: "new1" } });
+  if (action.kind !== "renewed") throw new Error("unreachable");
+  assertEquals(await repointSession(db, "s1", "registered", action.cover, RENEW_NOW), true);
+  assertEquals([sessions[0].state, sessions[0].visitor_pass_id], ["registered", "new1"]);
+});
+
+Deno.test("renewal: an exact match on the back plate, or an approved resident plate, counts too", async () => {
+  const back = fakeDb({ visitor_passes: [livePass("new1", "ZZZ999", { back_plate: "MFY7201" })], resident_plates: [] });
+  assertEquals(await apartmentRenewalCover(back, aptSession("MFY7201"), RENEW_NOW), { kind: "pass", id: "new1" });
+  const res = fakeDb({ visitor_passes: [], resident_plates: [{ id: "r1", property_id: "pa", plate_text: "MFY 7201", back_plate: null, status: "approved", active: true }] });
+  assertEquals(await overstayAction(res, NO_PAUSE_HERE, aptSession("MFY7201"), "2026-12-02T04:10:20Z", RENEW_NOW), { kind: "renewed", cover: { kind: "resident", id: "r1" } });
+  const pending = fakeDb({ visitor_passes: [], resident_plates: [{ id: "r1", property_id: "pa", plate_text: "MFY7201", back_plate: null, status: "pending", active: true }] });
+  assertEquals(await apartmentRenewalCover(pending, aptSession("MFY7201"), RENEW_NOW), null);
+});
+
+Deno.test("renewal: another car one confusable character off never suppresses the overstay (exact only)", async () => {
+  // MFY7201 vs MFY201 (the OCR twin on 11-29) and a 0/O confusable: both still fire.
+  const db = fakeDb({ visitor_passes: [livePass("other", "MFY72O1"), livePass("twin", "MFY201")], resident_plates: [{ id: "r1", property_id: "pa", plate_text: "MFY7Z01", back_plate: null, status: "approved", active: true }] });
+  assertEquals(await apartmentRenewalCover(db, aptSession("MFY7201"), RENEW_NOW), null);
+  assertEquals(await overstayAction(db, NO_PAUSE_HERE, aptSession("MFY7201"), "2026-12-02T04:10:20Z", RENEW_NOW), { kind: "fire" });
+});
+
+Deno.test("renewal: a pass that is not live (ended, not started, cancelled, another property, the session's own) does not count", async () => {
+  const db = fakeDb({ visitor_passes: [
+    livePass("old1", "MFY7201"), // the session's own pass
+    livePass("ended", "MFY7201", { valid_until: "2026-12-02T04:00:00Z" }),
+    livePass("future", "MFY7201", { valid_from: "2026-12-03T00:00:00Z" }),
+    livePass("cancelled", "MFY7201", { cancelled_at: "2026-12-01T20:00:00Z" }),
+    livePass("revoked", "MFY7201", { status: "revoked" }),
+    livePass("elsewhere", "MFY7201", { property_id: "pb" }),
+  ], resident_plates: [] });
+  assertEquals(await apartmentRenewalCover(db, aptSession("MFY7201"), RENEW_NOW), null);
+});
+
+Deno.test("renewal: a truck plaza overstay is unchanged even with an exact live pass", async () => {
+  const db = fakeDb({ visitor_passes: [livePass("new1", "MFY7201")], resident_plates: [] });
+  assertEquals(await apartmentRenewalCover(db, aptSession("MFY7201", "truck_plaza"), RENEW_NOW), null);
+  assertEquals(await overstayAction(db, NO_PAUSE_HERE, aptSession("MFY7201", "truck_plaza"), "2026-12-02T04:10:20Z", RENEW_NOW), { kind: "fire" });
+});
+
+Deno.test("renewal: a failed pass read holds the overstay this tick (no tow email on a guess)", async () => {
+  const db = fakeDb({ visitor_passes: [], resident_plates: [] }, { failReads: ["visitor_passes"] });
+  assertEquals(await overstayAction(db, NO_PAUSE_HERE, aptSession("MFY7201"), "2026-12-02T04:10:20Z", RENEW_NOW), { kind: "hold", reason: "renewal_lookup_failed" });
+});
+
+Deno.test("renewal: re-pointing beats writing a pre-go-live overstay, so the new pass is still watched", async () => {
+  const s = { ...regSession("s1", "pa", "MFY7201", "old1"), properties: { property_type: "apartment", go_live_date: "2026-12-01" } } as unknown as OverstaySession;
+  const db = fakeDb({ visitor_passes: [livePass("new1", "MFY7201", { valid_from: "2026-11-30T19:00:00Z" })], resident_plates: [] });
+  assertEquals(await overstayAction(db, NO_PAUSE_HERE, s, "2026-11-30T23:00:00Z", RENEW_NOW), { kind: "renewed", cover: { kind: "pass", id: "new1" } });
+});
+
+Deno.test("renewal: the sweep wires the renewed and hold outcomes in before any violation is written", async () => {
+  const src = await Deno.readTextFile(new URL("./index.ts", import.meta.url));
+  const body = src.slice(src.indexOf("async function overstayExpiry("), src.indexOf("async function closeRegistered("));
+  const renewed = body.indexOf('action.kind === "renewed"'), hold = body.indexOf('action.kind === "hold"');
+  const firstWrite = body.indexOf("createViolationAndDispatch(");
+  assertEquals(renewed > 0 && hold > 0 && renewed < firstWrite && hold < firstWrite, true);
+  assertEquals(/action\.kind === "renewed"\) \{\s*if \(await repointSession\(db, s\.id, "registered", action\.cover, new Date\(\)\)\)/.test(body), true);
 });

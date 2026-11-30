@@ -69,22 +69,67 @@ export async function heldOverstayCover(db: SupabaseClient, pauses: PauseRead, s
 }
 
 /**
+ * Apartments, any time (not only after a pause; Norman Lofts, 2026-11-30): a
+ * live parking pass or approved resident plate at the property whose plate is
+ * EXACTLY the session's, front or back, normalized. A guest who renews gets a
+ * new pass row while the car stays parked, gate cameras never re-read a parked
+ * car, and the session still points at the old pass, so without this the old
+ * pass's end emails the tow company about a car that holds a valid pass.
+ *
+ * Exact only, never the entry's fuzzy rule: another car one confusable
+ * character off must never suppress an overstay (pinned in pause_hold.test.ts).
+ * The session's own pass is skipped. "unknown" when a read failed: the caller
+ * holds the overstay for this tick instead of firing on a guess.
+ */
+export async function apartmentRenewalCover(db: SupabaseClient, s: OverstaySession, now: Date): Promise<Cover | null | "unknown"> {
+  const type = (Array.isArray(s.properties) ? s.properties[0] : s.properties)?.property_type ?? null;
+  if (type !== "apartment") return null;
+  const plate = s.normalized_plate || normPlate(s.plate_text);
+  if (!plate) return null;
+  const exact = (p: unknown) => !!p && normPlate(p) === plate;
+  const passes = await db.from("visitor_passes")
+    .select("id,plate_text,back_plate,valid_from,valid_until,cancelled_at,status")
+    .eq("property_id", s.property_id).is("cancelled_at", null).in("status", ["active", "approved"]);
+  if (passes.error) { console.warn(`renewal_cover pass read failed session=${s.id}: ${passes.error.message}`); return "unknown"; }
+  const pass = ((passes.data ?? []) as Array<{ id: string; plate_text?: string | null; back_plate?: string | null; valid_from?: string | null; valid_until?: string | null }>).find(p => {
+    if (p.id === s.visitor_pass_id) return false;
+    if (!exact(p.plate_text) && !exact(p.back_plate)) return false;
+    if (p.valid_from && new Date(p.valid_from) > now) return false;
+    return !!p.valid_until && new Date(p.valid_until) > now;
+  });
+  if (pass) return { kind: "pass", id: pass.id };
+  const res = await db.from("resident_plates").select("id,plate_text,back_plate,status,active")
+    .eq("property_id", s.property_id).eq("active", true);
+  if (res.error) { console.warn(`renewal_cover resident read failed session=${s.id}: ${res.error.message}`); return "unknown"; }
+  const resident = ((res.data ?? []) as Array<{ id: string; plate_text?: string | null; back_plate?: string | null; status?: string | null }>)
+    .find(r => (r.status ?? "approved") === "approved" && (exact(r.plate_text) || exact(r.back_plate)));
+  return resident ? { kind: "resident", id: resident.id } : null;
+}
+
+/**
  * What overstayExpiry does with a registered session whose pass ran out:
  *   • "cover": a pause held it and the car renewed (or is a resident plate)
  *     before the pause ended: re-point the session, no overstay. First, so a
  *     renewed car keeps its visit and a later overstay on the new pass is
  *     still caught.
+ *   • "renewed" (apartments, added 2026-11-30): a live pass or resident plate
+ *     with exactly the session's plate exists (apartmentRenewalCover):
+ *     re-point the session, no overstay. "hold" when that lookup failed: no
+ *     overstay this tick, retried next tick.
  *   • "before_go_live": the pass ran out before the property's go-live:
  *     write the overstay already closed, never sent. Keyed on the pass's end,
  *     not on today, so a pause that held it past go-live midnight cannot turn
  *     it into a tow email.
  *   • "fire": as before.
  */
-export type OverstayAction = { kind: "cover"; cover: Cover } | { kind: "before_go_live"; goLiveDate: string } | { kind: "fire" };
+export type OverstayAction = { kind: "cover"; cover: Cover } | { kind: "renewed"; cover: Cover } | { kind: "hold"; reason: string } | { kind: "before_go_live"; goLiveDate: string } | { kind: "fire" };
 
 export async function overstayAction(db: SupabaseClient, pauses: PauseRead, s: OverstaySession, passValidUntil: string, now: Date): Promise<OverstayAction> {
   const cover = await heldOverstayCover(db, pauses, s, passValidUntil, now);
   if (cover) return { kind: "cover", cover };
+  const renewal = await apartmentRenewalCover(db, s, now);
+  if (renewal === "unknown") return { kind: "hold", reason: "renewal_lookup_failed" };
+  if (renewal) return { kind: "renewed", cover: renewal };
   const goLiveDate = goLiveDateOf(s);
   if (goLiveDate !== null && beforeGoLive(goLiveDate, passValidUntil)) return { kind: "before_go_live", goLiveDate };
   return { kind: "fire" };

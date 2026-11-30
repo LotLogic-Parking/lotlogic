@@ -346,12 +346,26 @@ async function overstayExpiry(pauses: PauseRead): Promise<number> {
     if (!pass?.valid_until) continue;
     if (new Date(pass.valid_until).getTime() >= graceCutoffMs) continue;
 
-    // Pause cover first, then go-live, then fire (pause_hold.ts overstayAction).
+    // Pause cover first, then an exact-plate renewal (apartments), then go-live,
+    // then fire (pause_hold.ts overstayAction).
     const action = await overstayAction(db, pauses, s, pass.valid_until, new Date());
     if (action.kind === "cover") {
       if (await repointSession(db, s.id, "registered", action.cover, new Date())) {
         console.log(`overstay_skip session=${s.id} reason=covered_after_pause_by_${action.cover.kind} id=${action.cover.id}`);
       }
+      continue;
+    }
+    // Apartments: the car holds a newer parking pass (or resident plate) with
+    // exactly this plate, e.g. a guest who renewed while parked. Re-point; no
+    // overstay (pause_hold.ts apartmentRenewalCover). Added 2026-11-30.
+    if (action.kind === "renewed") {
+      if (await repointSession(db, s.id, "registered", action.cover, new Date())) {
+        console.log(`overstay_skip session=${s.id} reason=renewed_${action.cover.kind} id=${action.cover.id}`);
+      }
+      continue;
+    }
+    if (action.kind === "hold") {
+      console.warn(`overstay_hold session=${s.id} reason=${action.reason} (retried next tick)`);
       continue;
     }
     if (action.kind === "before_go_live") {
