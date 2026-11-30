@@ -618,16 +618,22 @@ export function ALPRPropertyDetailPage({
   // Every move between sections goes through here: Settings closes, and for
   // the office anything but Passes opens the More menu so the chips are there
   // to come back with.
-  const goSection = useCallback((id) => {
+  // `focus` (LotLogic's screen only): a tap whose button goes with the move
+  // (Vehicles' "Open pass" and its foot button) hands the focus to the place's
+  // title, as More does. A move that prefills the composer leaves the focus to
+  // the composer's plate field.
+  const goSection = useCallback((id, { focus = false } = {}) => {
     setShowSettings(false);
     setSectionFilter(id);
     if (managerOnly && !HOME_SECTIONS.includes(id)) setMoreOpen(true);
     // The simplified page and LotLogic's screen have no chips: the old section id names its tab or place.
     if (ppPage) {
       if (id === 'log') setPassesKey(k => k + 1);
-      goPp(viewForSection(id, { lotlogic }) || { view: lotlogic ? 'today' : 'now' });
+      const target = viewForSection(id, { lotlogic }) || { view: lotlogic ? 'today' : 'now' };
+      if (lotlogic && focus) goPpFocused(target);
+      else goPp(target);
     }
-  }, [managerOnly, ppPage, lotlogic, goPp]);
+  }, [managerOnly, ppPage, lotlogic, goPp, goPpFocused]);
 
   // A Lot status row tap: a hold goes to Requests; a pass goes to the Parking
   // Passes queue, searched for the plate (it reads `?status=&q=` as it mounts).
@@ -638,7 +644,7 @@ export function ALPRPropertyDetailPage({
         window.history.replaceState(window.history.state, '', `${pathname}${writeQueueQuery(search, target)}${hash}`);
       } catch { /* history blocked: the section still opens, unsearched */ }
     }
-    goSection(target.section);
+    goSection(target.section, { focus: true });
     try { window.scrollTo(0, 0); } catch { /* ignore */ }
   }, [goSection]);
   const openLotRow = useCallback((row, list) => openTarget(rowTarget(row, list)), [openTarget]);
@@ -1589,7 +1595,7 @@ export function ALPRPropertyDetailPage({
               onOpenPass={openPass}
               onRequestTow={canRequestTow ? requestTow : undefined}
               onHold={canRequestTow ? (plate) => composeFromToday('hold', plate) : undefined}
-              onOpenRegistrations={() => goSection('log')}
+              onOpenRegistrations={() => goSection('log', { focus: true })}
               noCameraList={(
                 <ApartmentPermits
                   property={property}

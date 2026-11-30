@@ -335,7 +335,8 @@ export function OfficeVehicles({ propertyId, onRequestTow, onOpenPass, onHold, o
 
         {onOpenRegistrations && (
           <div className="ls-foot">
-            <button type="button" className="ls-btn ls-btn--quiet" onClick={onOpenRegistrations}>Registrations</button>
+            {/* LotLogic's screen: the place it opens is "Parking passes". */}
+            <button type="button" className="ls-btn ls-btn--quiet" onClick={onOpenRegistrations}>{audience === 'lotlogic' ? 'Parking passes' : 'Registrations'}</button>
           </div>
         )}
 
