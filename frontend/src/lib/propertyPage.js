@@ -255,9 +255,23 @@ export function buildAttention({ boots = null, cars = null, permits = null, requ
     }));
   }
 
+  // An active hold (the office's do-not-tow request) covers the car, as it
+  // does on Lot status and in the plate check: such a car is listed once, as
+  // its hold, never as a red "no parking pass" row. A hold whose end time has
+  // passed covers nothing.
+  const holdPlates = new Set();
+  for (const r of Array.isArray(requests) ? requests : []) {
+    if (!r || r.kind !== 'hold' || (r.status && r.status !== 'active')) continue;
+    const until = ms(r.expires_at);
+    if (until !== null && until <= now) continue;
+    const k = plateKey(r.plate ?? r.plate_text);
+    if (k) holdPlates.add(k);
+  }
+
   const groups = groupCars(Array.isArray(cars) ? cars : [], now);
   for (const c of groups.none) {
-    if (bootPlates.has(plateKey(c.plate))) continue;
+    const k = plateKey(c.plate);
+    if (bootPlates.has(k) || holdPlates.has(k)) continue;
     out.push(row('nopass', {
       key: `car:${c.session_id ?? ''}:${c.plate ?? ''}`, plate: str(c.plate), at: -(Number(c.minutes_here) || 0),
       text: noPassPhrase(c), action: 'See the car',

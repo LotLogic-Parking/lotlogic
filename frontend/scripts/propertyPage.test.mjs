@@ -153,6 +153,27 @@ test('buildAttention: a boot request without the Boots tab opens the car; nothin
   assert.deepEqual(buildAttention({ now: NOW, boots: null, cars: null, permits: null, requests: null, stuck: null, events: null }), []);
 });
 
+test('buildAttention: a car on an active hold is listed once, as the hold, never as "no parking pass"', () => {
+  const rows = buildAttention({
+    now: NOW,
+    cars: [car('ABC123', 180), car('ABC 124', 30), car('XPD0001', 60)],
+    requests: [
+      { id: 'h1', kind: 'hold', status: 'active', plate: 'ABC123', ref: 'H-3001', created_at: ago(200), expires_at: later(135) },
+      { id: 'h2', kind: 'hold', status: 'active', plate_text: 'abc-124', created_at: ago(40) },               // no end time: still a hold
+      { id: 'h3', kind: 'hold', status: 'active', plate: 'XPD0001', created_at: ago(300), expires_at: ago(10) }, // ran out: the car is uncovered
+    ],
+  });
+  assert.deepEqual(rows.map(r => [r.kind, r.plate]), [
+    ['nopass', 'XPD0001'],
+    ['hold', 'XPD0001'],
+    ['hold', 'ABC123'],
+    ['hold', 'abc-124'],
+  ]);
+  assert.equal(rows.filter(r => r.kind === 'nopass').length, 1);
+  assert.ok(!rows.some(r => r.kind === 'nopass' && /ABC ?12[34]/.test(r.plate)));
+  assert.equal(rows.find(r => r.plate === 'ABC123').text, 'on hold until 6:00 PM · H-3001');
+});
+
 test('the car the boot team was sent to, and a pass that ended with the car still here', () => {
   const rows = buildAttention({ now: NOW, cars: [car('KMD4821', 95, null, { dispatched: true }), car('END0001', 200, shortTerm(-30))] });
   const text = Object.fromEntries(rows.map(r => [r.plate, r.text]));
