@@ -590,9 +590,19 @@ test.describe('Property page, simplified, as the tow company @desktop-only', () 
       await expect(page.getByTestId('plate-result')).toContainText('Not registered');
 
       await page.getByTestId('pp-head').getByRole('button', { name: /Parking pass/ }).click();
-      await page.getByPlaceholder('ABC1234').fill(plate);
-      await page.getByRole('button', { name: 'Register pass' }).click();
-      await page.getByRole('button', { name: 'Done', exact: true }).click();
+      // The three-step pass form (#321): plate, then the car, then the unit.
+      const form = page.getByRole('dialog', { name: 'Register a parking pass' });
+      await form.getByLabel('What is the plate?').fill(plate);
+      await form.getByRole('button', { name: 'Next' }).click();
+      await form.getByRole('button', { name: 'Black', exact: true }).click();
+      await form.getByLabel('Make', { exact: true }).fill('Honda');
+      await form.getByLabel('Model', { exact: true }).fill('Civic');
+      await form.getByRole('button', { name: 'Next' }).click();
+      await form.getByLabel('Unit').fill('214');
+      await form.getByRole('button', { name: 'Register parking pass' }).click();
+      await expect(form.getByText('Registered', { exact: true })).toBeVisible();
+      await form.getByRole('button', { name: 'Close' }).click();
+      await expect(form).toBeHidden();
       await check();
       await expect(page.getByTestId('plate-result')).toContainText('Parking pass');
       await expect(page.getByTestId('plate-result')).not.toContainText('Not registered');
@@ -616,14 +626,19 @@ test.describe('Property page, simplified, as the tow company @desktop-only', () 
       // The pass form opened from the keyboard while the list is open: Escape in its plate field stays there.
       if (!(await list.isVisible())) { await more.focus(); await page.keyboard.press('Enter'); }
       await expect(list).toBeVisible();
-      await page.getByTestId('pp-head').getByRole('button', { name: /Parking pass/ }).focus();
+      const opener = page.getByTestId('pp-head').getByRole('button', { name: /Parking pass/ });
+      await opener.focus();
       await page.keyboard.press('Enter');
-      const field = page.getByPlaceholder('ABC1234');
-      await expect(field).toBeFocused();
+      // The pass form (#321) takes no text focus on open; Escape in it closes the
+      // form and hands the focus back to its opener, never to More behind it.
+      const form = page.getByRole('dialog', { name: 'Register a parking pass' });
+      const field = form.getByLabel('What is the plate?');
+      await field.focus();
       await page.keyboard.type('XY');
-      await page.keyboard.press('Escape');
-      await expect(field).toBeFocused();
       await expect(field).toHaveValue('XY');
+      await page.keyboard.press('Escape');
+      await expect(form).toBeHidden();
+      await expect(opener).toBeFocused();
       await expect(more).not.toBeFocused();
       await settle(page, world);
       expectClean(world);
