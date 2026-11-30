@@ -571,5 +571,21 @@ test.describe('Property page on a phone, as the tow company', () => {
       expect(text).not.toMatch(/\bcameras?\b/i);
       expectClean(world);
     });
+
+    test('the bar\'s badge counts a property waiting for the tow company to confirm, as the backend lists it', async ({ page }) => {
+      await page.setViewportSize(PHONE);
+      const world = createWorld('partner');
+      // routers/partner_properties.py answers `{properties: [...]}`.
+      world.overrides.push({
+        method: 'GET', url: /\/partner\/properties\?verification_status=pending/,
+        respond: () => ({ json: { properties: [{ id: 'pending-prop-1', name: 'Harbor Point', address: '1 Harbor Point Dr', verification_status: 'pending', created_at: world.now.toISOString(), manager: { name: 'Pat Lee', position: null, phone: null }, active_holds: 0 }] } }),
+      });
+      await enter(page, server.origin, world, { path: `/app?property=${MAYFIELD.id}` });
+      await expect(simple(page)).toBeVisible({ timeout: 30_000 });
+      const requests = page.getByTestId('pp-bottom-nav').getByRole('button', { name: /^Requests/ });
+      await expect(requests.locator('.pp-nav-badge')).toHaveText('2', { timeout: 30_000 });   // Fort Mill's tow and the property to confirm
+      await settle(page, world);
+      expectClean(world);
+    });
   });
 });
