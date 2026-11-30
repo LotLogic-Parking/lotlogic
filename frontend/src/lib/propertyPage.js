@@ -36,13 +36,17 @@ const plateKey = (p) => str(p).toUpperCase().replace(/[^A-Z0-9]/g, '');
  *   'plaza'   a truck plaza: its own page (Parking Log, evidence, history), every role
  *   'office'  the leasing office (owner, not a platform admin, not Stevenson's): Today / Vehicles
  *   'classic' an owner session at a classic property (Stevenson's): the page as it was
- *   'simple'  everyone else at an apartment: platform admins and tow companies (also
- *             "View as Partner"), the page this module describes
+ *   'lotlogic' a platform admin (owner + is_platform_admin) at an apartment: the office's
+ *             Today / Vehicles, with LotLogic's places behind More (Gabe, 2026-11-30:
+ *             "I want the office redesign for our side as well"; no cameras anywhere on it)
+ *   'simple'  everyone else at an apartment: tow companies (also "View as Partner", whose
+ *             session is the partner's), the page this module describes
  */
 export function pageModeFor({ propertyType, isOwner = false, platformAdmin = false, classic = false } = {}) {
   if (propertyType === 'truck_plaza') return 'plaza';
   if (isOwner && !platformAdmin && !classic) return 'office';
   if (isOwner && classic) return 'classic';
+  if (isOwner && platformAdmin) return 'lotlogic';
   return 'simple';
 }
 
@@ -56,13 +60,26 @@ export const PP_TABS = Object.freeze([
 ]);
 export const TAB_IDS = PP_TABS.map(t => t.id);
 
-/** Places that are not tabs: each opens over the tabs with a way back. */
+/** LotLogic's screen (`pageModeFor` 'lotlogic'): the office's Today | Vehicles switch. */
+export const LOTLOGIC_TABS = Object.freeze(['today', 'vehicles']);
+
+/**
+ * Places that are not tabs: each opens over the tabs with a way back. Parking
+ * passes, History and Send a boot request are places on LotLogic's screen
+ * only (on the simplified page the first two are tabs).
+ */
 export const PLACE_TITLES = Object.freeze({
   requests: 'Requests',
   review: 'Plate reads to check',
   stuck: 'Tow notices not sent',
   settings: 'Settings',
+  passes: 'Parking passes',
+  history: 'History',
+  boots: 'Send a boot request',
 });
+
+/** LotLogic's More, in order. Settings holds the rules and the QR codes, never camera setup. */
+const LOTLOGIC_MORE = Object.freeze(['settings', 'review', 'stuck', 'requests', 'passes', 'history', 'boots']);
 
 /** The views inside "On the property now": photo cards, the full list, and (tow company) the lot status. */
 export function nowViewsFor({ isPartner = false } = {}) {
@@ -78,8 +95,9 @@ export function historyViewsFor({ isPartner = false } = {}) {
     : [{ id: 'activity', label: 'Activity' }, { id: 'visits', label: 'Visits and busy hours' }];
 }
 
-/** The "More" menu: the places that are not tabs, for this role. */
-export function moreItemsFor({ isPartner = false, isOwner = false } = {}) {
+/** The "More" menu: the places that are not tabs, for this role (`lotlogic`: LotLogic's screen). */
+export function moreItemsFor({ isPartner = false, isOwner = false, lotlogic = false } = {}) {
+  if (lotlogic) return LOTLOGIC_MORE.map(id => ({ id, label: PLACE_TITLES[id] }));
   const items = [{ id: 'requests', label: 'Requests' }];
   if (isOwner && !isPartner) {
     items.push({ id: 'review', label: PLACE_TITLES.review });
@@ -92,8 +110,23 @@ export function moreItemsFor({ isPartner = false, isOwner = false } = {}) {
  * Where an old section id lands (a deep link `?section=`, a remembered chip,
  * or a call like "Request tow" that asks for a section by its old name).
  * Returns `{view, sub?}`: `view` is a tab id or a place id. Unknown → null.
+ * `lotlogic`: on LotLogic's screen, where the cars are Today / Vehicles and
+ * Parking passes and History are places. A link to the old Cameras chip opens
+ * Settings, which has no camera setup there.
  */
-export function viewForSection(section) {
+export function viewForSection(section, { lotlogic = false } = {}) {
+  if (lotlogic) {
+    switch (section) {
+      case 'now': case 'today': return { view: 'today' };
+      case 'passes': case 'live': return { view: 'vehicles' };
+      case 'log': return { view: 'passes' };
+      case 'history': return { view: 'history', sub: 'activity' };
+      case 'traffic': return { view: 'history', sub: 'visits' };
+      case 'requests': case 'review': case 'stuck': case 'boots': return { view: section };
+      case 'all': case 'qr': case 'cameras': case 'settings': return { view: 'settings' };
+      default: return null;
+    }
+  }
   switch (section) {
     case 'now': case 'today': return { view: 'now', sub: 'cards' };
     case 'passes': case 'live': return { view: 'now', sub: 'list' };
@@ -115,8 +148,13 @@ export function viewForSection(section) {
  * role, as its button always did; what is inside is gated there (QR codes for
  * owners, camera setup for platform admins).
  */
-export function allowedView(target, { isOwner = false, isPartner = false } = {}) {
+export function allowedView(target, { isOwner = false, isPartner = false, lotlogic = false } = {}) {
   const t = target && typeof target === 'object' ? target : null;
+  if (lotlogic) {
+    if (!t || !(LOTLOGIC_TABS.includes(t.view) || LOTLOGIC_MORE.includes(t.view))) return { view: 'today' };
+    if (t.view === 'history' && !historyViewsFor({}).some(v => v.id === t.sub)) return { ...t, sub: 'activity' };
+    return t;
+  }
   if (!t || !t.view) return { view: 'now', sub: 'cards' };
   const ownerOnly = ['review', 'stuck'];
   if (ownerOnly.includes(t.view) && (!isOwner || isPartner)) return { view: 'now', sub: 'cards' };
@@ -134,8 +172,15 @@ export function allowedView(target, { isOwner = false, isPartner = false } = {})
  * from one read instead of two. `passesQueue` is false when the property has
  * no pass flow (the upsell shows instead of the queue).
  */
-export function pagePolls(pp, { passesQueue = true } = {}) {
+export function pagePolls(pp, { passesQueue = true, lotlogic = false } = {}) {
   const view = pp?.view;
+  // LotLogic's screen: Today and Vehicles read the cars, the pauses and the
+  // boot requests themselves, and the Parking passes place hands its rows up.
+  // The page reads the passes only for History, and the open requests for
+  // More's count (except on Requests, which reads its own).
+  if (lotlogic) {
+    return { presence: false, boots: false, pauses: false, permits: view === 'history', requests: view !== 'requests' };
+  }
   return {
     presence: !(view === 'now' && pp?.sub === 'list'),
     permits: !(view === 'passes' && passesQueue),
