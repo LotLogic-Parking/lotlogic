@@ -930,6 +930,7 @@ export function ALPRPropertyDetailPage({
         delete payload.plate_expiration;
       }
       await db.addResidentPlate(payload);
+      passesChanged();
       setNewPlate({ plate_text: '', unit_number: '', holder_name: '', vehicle_description: '', phone: '' });
       setShowAddPlate(false);
       const pl = await db.getResidentPlates(propertyId);
@@ -966,6 +967,7 @@ export function ALPRPropertyDetailPage({
     // but an unhandled rejection in the console. Mirrors handleApprovePlate.
     try {
       await db.removeResidentPlate(id);
+      passesChanged();
       // Use functional setState so a realtime event landing between click and
       // commit doesn't get clobbered by the closure-captured `plates`.
       setPlates(prev => prev.filter(p => p.id !== id));
@@ -978,6 +980,7 @@ export function ALPRPropertyDetailPage({
   async function handleApprovePlate(id) {
     try {
       await db.approveResidentPlate(id);
+      passesChanged();
       setPlates(prev => prev.map(p => p.id === id ? { ...p, status: 'approved', active: true } : p));
       addToast('Plate approved', 'success');
     } catch (err) {
@@ -1006,6 +1009,10 @@ export function ALPRPropertyDetailPage({
     polls: pagePolls(pp, { passesQueue: features?.passes !== false }),
   });
   const enfStatusPp = useEnforcementStatus(simple ? feeds.pauses : null, property?.go_live_date, nowTick);
+  // Check a plate answers from feeds.permits, so a pass this page adds,
+  // removes or approves is read again at once instead of on the next minute's
+  // poll (a no-op on the other pages, where the feeds do not read).
+  const passesChanged = () => { feeds.loadPermits(); };
   const appTabsList = Array.isArray(appTabs) ? appTabs : [];
   // The simplified page counts and lists plates (one row per plate, every
   // plate), the same set its "Needs attention" rows come from.
@@ -1595,7 +1602,7 @@ export function ALPRPropertyDetailPage({
             onCancel={() => setConfirmRemove(null)}
           />
         )}
-        {registerOpen && <RegisterPassModal prop={property} onClose={() => setRegisterOpen(false)} />}
+        {registerOpen && <RegisterPassModal prop={property} onClose={() => { setRegisterOpen(false); passesChanged(); }} />}
         <PropertyBottomNav
           anchorRef={pageRef}
           canGoBack={!!onBack}

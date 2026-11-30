@@ -268,6 +268,39 @@ test.describe('Property page, simplified @desktop-only', () => {
       expectClean(world);
     });
 
+    test('Check a plate answers from the passes as this page leaves them: a pass removed here is gone at once', async ({ page }) => {
+      const world = await openAsAdmin(page, VOLAIRE);
+      const held = new Set(world.requests.map((r) => r.plate));
+      const pass = world.residents.find((r) => r.property_id === VOLAIRE.id && r.status === 'approved' && !held.has(r.plate_text))!;
+      // The plate list's Remove (db.removeResidentPlate: PATCH resident_plates active=false); the passes route then leaves it out.
+      world.overrides.push({
+        method: 'PATCH', url: /\/rest\/v1\/resident_plates\?/, respond: ({ url }) => {
+          const id = (url.searchParams.get('id') ?? '').replace(/^eq\./, '');
+          const row = world.residents.find((r) => r.id === id); if (row) row.status = 'void';
+          const plateRow = (world.tables.resident_plates ?? []).find((r) => r.id === id); if (plateRow) plateRow.active = false;
+          return { status: 204, body: '' };
+        },
+      });
+      const search = page.getByRole('search', { name: 'Check a plate' });
+      const check = async (plate: string) => {
+        await search.getByRole('textbox').fill(plate);
+        await search.getByRole('button', { name: 'Check' }).click();
+      };
+      await expect(attention(page).locator('[data-kind="registration"]').first()).toBeVisible({ timeout: 30_000 });
+      await check(pass.plate_text);
+      await expect(page.getByTestId('plate-result')).toContainText('Registered');
+
+      await tab(page, 'Parking passes').click();
+      await panel(page).getByTestId('pp-plates').locator('summary').click();
+      await panel(page).getByRole('button', { name: `Remove ${pass.plate_text}` }).click();
+      await page.getByRole('button', { name: 'Remove pass' }).click();
+      await expect(panel(page).getByRole('button', { name: `Remove ${pass.plate_text}` })).toHaveCount(0);
+      await check(pass.plate_text);
+      await expect(page.getByTestId('plate-result')).toContainText('Not registered');   // not a minute later: now
+      await settle(page, world);
+      expectClean(world);
+    });
+
     test('Now › List, Parking passes and Requests read their own lists; the page does not read them a second time', async ({ page }) => {
       const world = createWorld('admin');
       await page.clock.install({ time: world.now });
@@ -532,6 +565,39 @@ test.describe('Property page, simplified, as the tow company @desktop-only', () 
         expectClean(world);
       });
     }
+
+    test('a parking pass registered here is in Check a plate the moment its form closes', async ({ page }) => {
+      const world = await openAsTowCompany(page, MAYFIELD);
+      const plate = 'NEW4242';
+      // POST /visitor_passes/partner-register: an active short-term pass, in the passes payload's `guests` from then on.
+      world.overrides.push({
+        method: 'POST', url: '/visitor_passes/partner-register', respond: () => {
+          const like = world.guests[0];
+          const at = world.now.toISOString();
+          const until = new Date(world.now.getTime() + 24 * 3_600_000).toISOString();
+          world.guests.push({ ...like, id: 'pass-new-4242', property_id: MAYFIELD.id, plate_text: plate, back_plate: null, status: 'active', valid_from: at, valid_until: until, created_at: at });
+          return { json: { id: 'pass-new-4242', plate_text: plate, valid_until: until, reference_id: 'VP-4242' } };
+        },
+      });
+      const search = page.getByRole('search', { name: 'Check a plate' });
+      const check = async () => {
+        await search.getByRole('textbox').fill(plate);
+        await search.getByRole('button', { name: 'Check' }).click();
+      };
+      await settle(page, world);
+      await check();
+      await expect(page.getByTestId('plate-result')).toContainText('Not registered');
+
+      await page.getByTestId('pp-head').getByRole('button', { name: /Parking pass/ }).click();
+      await page.getByPlaceholder('ABC1234').fill(plate);
+      await page.getByRole('button', { name: 'Register pass' }).click();
+      await page.getByRole('button', { name: 'Done', exact: true }).click();
+      await check();
+      await expect(page.getByTestId('plate-result')).toContainText('Parking pass');
+      await expect(page.getByTestId('plate-result')).not.toContainText('Not registered');
+      await settle(page, world);
+      expectClean(world);
+    });
 
     test('Escape outside More leaves the focus where it is: in Check a plate, in the pass form', async ({ page }) => {
       const world = await openAsTowCompany(page, MAYFIELD);
