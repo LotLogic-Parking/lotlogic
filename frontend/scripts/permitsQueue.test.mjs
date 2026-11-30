@@ -30,6 +30,7 @@ import {
   waitingChip,
   ageChip,
   DENY_REASONS,
+  denyReasonsFor,
   denyReasonText,
   decisionEmailLine,
   initialDenyReason,
@@ -560,6 +561,22 @@ test('each reason sends one calm sentence, without the period the email adds', (
     over_cap: 'This unit has already reached its limit of 2 vehicles — ask the office if one of them should be removed',
     other: null,
   });
+});
+
+test('proof of insurance: an address reason after the name reason, only where insurance applies', () => {
+  const base = DENY_REASONS.map(r => r.id);
+  assert.ok(!base.includes('address_mismatch'), 'not in the seven');
+  const longTerm = { kind: 'resident', has_insurance: false };
+  assert.deepEqual(denyReasonsFor(longTerm).map(r => r.id), base, 'a property without the rule: the seven');
+  assert.deepEqual(denyReasonsFor(null).map(r => r.id), base);
+  const withIt = ['document_missing', 'document_unreadable', 'name_mismatch', 'address_mismatch', 'plate_mismatch',
+    'not_leaseholder', 'over_cap', 'other'];
+  assert.deepEqual(denyReasonsFor(longTerm, { requireInsurance: true }).map(r => r.id), withIt);
+  assert.deepEqual(denyReasonsFor({ ...longTerm, has_insurance: true }).map(r => r.id), withIt, 'one came anyway');
+  assert.equal(denyReasonsFor(longTerm, { requireInsurance: true })[3].label, "The proof of insurance doesn't show the address here");
+  assert.equal(denyReasonText('address_mismatch'),
+    "Your proof of insurance doesn't show your address at this property — please send your request again with an insurance declarations page or insurance card that lists your name and your address here");
+  assert.doesNotMatch(denyReasonText('address_mismatch'), /\.$/, 'the email adds the period');
 });
 
 test('the over-limit sentence drops the number when no cap is configured', () => {

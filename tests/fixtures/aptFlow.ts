@@ -116,6 +116,16 @@ export interface ResidentApartment {
   hasInsurance: boolean;
   /** The harness database has `properties.require_insurance` at all. */
   hasInsuranceColumn: boolean;
+  /** `properties.address` (the line the proof-of-insurance card names), or '' when there is none. */
+  addressLine: string;
+}
+
+/** What the proof-of-insurance card says the document must show: the property's address, else its name. */
+export function insuranceWhere(apartment: ResidentApartment): RegExp {
+  const esc = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return apartment.addressLine
+    ? new RegExp(`It must show your name and your address here: ${esc(apartment.addressLine)}, unit \\S+\\.`)
+    : new RegExp(`It must show your name and your address at ${esc(apartment.name)}, unit \\S+\\.`);
 }
 
 /** The S4 heading for this apartment's rules. */
@@ -162,9 +172,10 @@ export async function seedResidentApartment(opts: { slug?: string; requireLease?
                                           AND column_name = 'require_insurance'`) === '1';
   const hasInsurance = hasInsuranceColumn && opts.requireInsurance === true;
   if (hasInsurance) sql(`UPDATE public.properties SET require_insurance = true WHERE id = ${lit(account.property_id)}`);
+  const addressLine = sqlValue(`SELECT coalesce(address, '') FROM public.properties WHERE id = ${lit(account.property_id)}`).trim();
   return {
     slug, propertyId: account.property_id, name: account.signup.name, hasRules, hasVehiclePhoto, hasVehicleDetails,
-    hasLeaseColumn, leaseNotRequired, hasInsuranceColumn, hasInsurance,
+    hasLeaseColumn, leaseNotRequired, hasInsuranceColumn, hasInsurance, addressLine,
   };
 }
 
@@ -191,7 +202,7 @@ export async function seedApartmentGroup(n: number): Promise<ApartmentGroup> {
     const address = `${100 * i} Grove Street`;
     sql(`UPDATE public.properties SET name = ${lit(name)}, address = ${lit(address)}, verification_status = 'verified'
           WHERE id = ${lit(apartment.propertyId)}`);
-    members.unshift({ ...apartment, name, address });
+    members.unshift({ ...apartment, name, address, addressLine: address });
   }
   return { group, members };
 }
@@ -310,7 +321,7 @@ export async function vehicleAndDocumentsToReview(
     await upload(page, 'card-lease', { name: 'lease.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\n% e2e lease\n%%EOF\n') });
   }
   if (apartment.hasInsurance) {
-    await expect(page.locator('#card-insurance'), 'the card names the property').toContainText(`your address at ${apartment.name}`);
+    await expect(page.locator('#card-insurance'), 'the card names the address the office checks').toContainText(insuranceWhere(apartment));
     await upload(page, 'card-insurance', { name: 'insurance.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\n% e2e insurance\n%%EOF\n') });
   } else {
     await expect(page.locator('#card-insurance')).toHaveCount(0);

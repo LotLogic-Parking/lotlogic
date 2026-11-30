@@ -414,7 +414,25 @@ export const DENY_REASONS = Object.freeze([
   { id: 'other', label: 'Other (explain)' },
 ]);
 
+/**
+ * The proof-of-insurance check (properties.require_insurance): the document is
+ * there to show the person's address here, so a wrong or old address gets its
+ * own reason. Offered right after the name reason, only where the property asks
+ * for proof of insurance or the request carries one.
+ */
+export const ADDRESS_MISMATCH_REASON = Object.freeze({
+  id: 'address_mismatch', label: "The proof of insurance doesn't show the address here",
+});
+
+/** The deny sheet's reasons for this request: the seven, plus the address reason where insurance applies. */
+export function denyReasonsFor(row, { requireInsurance = false } = {}) {
+  if (!requireInsurance && !(row && row.has_insurance === true)) return DENY_REASONS;
+  const at = DENY_REASONS.findIndex(r => r.id === 'name_mismatch') + 1;
+  return [...DENY_REASONS.slice(0, at), ADDRESS_MISMATCH_REASON, ...DENY_REASONS.slice(at)];
+}
+
 const REASON_SENTENCES = {
+  address_mismatch: () => "Your proof of insurance doesn't show your address at this property — please send your request again with an insurance declarations page or insurance card that lists your name and your address here",
   document_missing: () => 'A required document was missing from your request — please send it again with every document attached',
   document_unreadable: () => 'One of your documents was hard to read or cut off — please send your request again with a clear photo of the whole document',
   name_mismatch: () => "The name on your documents doesn't match the lease — please send your request again with documents in a leaseholder's name",

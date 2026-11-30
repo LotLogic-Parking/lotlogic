@@ -577,6 +577,7 @@ export function ApartmentPermits({ property, onRequestTow, title = 'Visitor pass
               propertyName={propertyName}
               cap={cap}
               towNote={property?.reject_tow_disclaimer === true}
+              requireInsurance={requireInsurance}
               initialReason={sheet.initialReason}
               onClose={closeSheet}
               onDone={onDenied}
@@ -624,6 +625,7 @@ export function ApartmentPermits({ property, onRequestTow, title = 'Visitor pass
             propertyName={propertyName}
             cap={cap}
             towNote={property?.reject_tow_disclaimer === true}
+            requireInsurance={requireInsurance}
             initialReason={sheet.initialReason}
             onClose={closeSheet}
             onDone={onDenied}

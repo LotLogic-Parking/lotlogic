@@ -297,6 +297,23 @@ test.describe('Office › Today @desktop-only', () => {
       await page.getByRole('button', { name: `Open the documents for ${PENDING[0].plate}` }).click();
       const missing = page.locator('.pq-card').filter({ has: page.getByRole('heading', { name: 'Proof of insurance', exact: true }) });
       await expect(missing).toContainText('Not provided');
+      await page.goBack();
+      await expect(regs(page).locator('.ot-reg')).toHaveCount(3);
+
+      // The address check has its own deny reason, after the name reason.
+      await page.getByRole('button', { name: `Deny ${PENDING[2].plate}` }).click();
+      const sheet = page.getByRole('dialog', { name: 'Deny this request?' });
+      await expect(sheet).toBeVisible();
+      await expect(sheet.locator('.pq-reason')).toHaveText([
+        'A document is missing', 'A document is unreadable or cut off', "The name on the documents doesn't match the lease",
+        "The proof of insurance doesn't show the address here", "The plate in the photo doesn't match the plate entered",
+        "You're not listed as a leaseholder for this unit", 'This unit already has the maximum number of vehicles', 'Other (explain)',
+      ]);
+      await sheet.getByLabel("The proof of insurance doesn't show the address here").check();
+      const reject = page.waitForRequest((r) => r.method() === 'POST' && r.url() === `${API_ORIGIN}/apartment/passes/resident/${PENDING[2].id}/reject`);
+      await sheet.getByRole('button', { name: /^Deny/ }).click();
+      expect((await reject).postDataJSON()).toMatchObject({ reason: expect.stringContaining("Your proof of insurance doesn't show your address at this property") });
+      await expect(sheet).toHaveCount(0);
       await settle(page, world);
       expectClean(world);
     });
@@ -308,6 +325,12 @@ test.describe('Office › Today @desktop-only', () => {
       await expect(page.getByRole('heading', { name: 'Documents' })).toBeVisible();
       await expect(page.getByRole('heading', { name: 'Registration', exact: true })).toBeVisible();
       await expect(page.getByRole('heading', { name: 'Proof of insurance', exact: true })).toHaveCount(0);
+      await page.goBack();
+      await page.getByRole('button', { name: `Deny ${PENDING[2].plate}` }).click();
+      const sheet = page.getByRole('dialog', { name: 'Deny this request?' });
+      await expect(sheet.locator('.pq-reason')).toHaveCount(7);
+      await expect(sheet.getByText("The proof of insurance doesn't show the address here")).toHaveCount(0);
+      await sheet.getByRole('button', { name: 'Cancel' }).click();
       await settle(page, world);
       expectClean(world);
     });

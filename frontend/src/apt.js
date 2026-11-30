@@ -1065,7 +1065,7 @@ function renderDocuments() {
   if (rules.requireInsurance) {
     mountCard('insurance', {
       title: S.documents.insuranceTitle,
-      note: S.documents.insuranceNote(property.name),
+      note: S.documents.insuranceNote({ name: property.name, address: property.address, unit: flow.unit.trim() }),
       makeSure: S.documents.insuranceChecks,
       sizeLine: S.documents.size,
       schematic: 'insurance',

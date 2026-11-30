@@ -192,6 +192,10 @@ export const STRINGS = {
       titleAll: 'Your ID, lease and insurance',
       intro: "The property office and its parking enforcement company use these documents to confirm you're on the lease for this unit and that the cars are yours.",
       introIdOnly: "The property office and its parking enforcement company use this to confirm you're on the lease for this unit and that the cars are yours.",
+      // Where the property asks for proof of insurance, the intro says what it is
+      // for: the office checks the name and the address on it (by eye).
+      introInsurance: "The property office and its parking enforcement company use these documents to confirm you're on the lease for this unit and that the cars are yours. The office also checks that your proof of insurance shows your name and your address here.",
+      introIdInsurance: "The property office and its parking enforcement company use your ID to confirm the cars are yours. The office also checks that your proof of insurance shows your name and your address here.",
       idTitle: 'Photo ID',
       idChecks: ['Government-issued, not expired', 'Name matches your lease', 'All four corners visible, no glare'],
       leaseTitle: 'Lease',
@@ -199,7 +203,14 @@ export const STRINGS = {
       // Proof of insurance (properties.require_insurance): the office checks by
       // eye that the name and the address match; nothing reads it automatically.
       insuranceTitle: 'Proof of insurance',
-      insuranceNote: (propertyName) => `Your insurance card or declarations page. It must show your name and your address at ${propertyName || 'this property'}.`,
+      // Many insurance ID cards print no street address; the declarations page
+      // does. The address is the property's own line, the one the office checks.
+      insuranceNote: ({ name, address, unit } = {}) => {
+        const where = address
+          ? `here: ${address}${unit ? `, unit ${unit}` : ''}`
+          : `at ${name || 'this property'}${unit ? `, unit ${unit}` : ', including your unit number'}`;
+        return `Your insurance declarations page, or your insurance card if it shows your address. It must show your name and your address ${where}.`;
+      },
       insuranceChecks: ['Your name is on it', 'Your address here and your unit number are on it', 'The policy is current', 'All four corners visible, no glare'],
       size: 'Photo or PDF, up to 10 MB.',
       privacy: 'How we store documents:',
@@ -433,9 +444,14 @@ export function documentsTitle(ctx = {}) {
   return lease ? D.title : D.titleIdOnly;
 }
 
-/** S4's opening line: one document ("this") or several ("these documents"). */
+/**
+ * S4's opening line: one document ("this") or several ("these documents"); with
+ * proof of insurance, a line that says why it is asked for (and, without the
+ * lease, never mentions the lease).
+ */
 export function documentsIntro(ctx = {}) {
   const D = STRINGS.en.documents;
+  if (ctx.requireInsurance) return ctx.requireLease !== false ? D.introInsurance : D.introIdInsurance;
   return documentSlots(ctx).length > 1 ? D.intro : D.introIdOnly;
 }
 

@@ -1596,6 +1596,7 @@ export function ALPRPropertyDetailPage({
           <ErrorBoundary label="vehicles">
             <OfficeVehicles
               propertyId={propertyId}
+              propertyAddress={property?.address || ''}
               audience="lotlogic"
               cameraFree
               onOpenPass={openPass}
@@ -1704,7 +1705,7 @@ export function ALPRPropertyDetailPage({
           {pp.sub === 'list' && (isPartner ? (
             <ErrorBoundary label="live view">
               <React.Suspense fallback={<SkeletonCards />}>
-                <LiveTab propertyId={propertyId} propertyName={property.name || ''} onOpenPass={openPass} onRequestTow={canRequestTow ? requestTow : undefined} cameraFree permits={feeds.permitsRaw} onPresence={feeds.takePresence} />
+                <LiveTab propertyId={propertyId} propertyName={property.name || ''} propertyAddress={property.address || ''} onOpenPass={openPass} onRequestTow={canRequestTow ? requestTow : undefined} cameraFree permits={feeds.permitsRaw} onPresence={feeds.takePresence} />
               </React.Suspense>
             </ErrorBoundary>
           ) : (
@@ -1954,6 +1955,7 @@ export function ALPRPropertyDetailPage({
         <ErrorBoundary label="vehicles">
           <OfficeVehicles
             propertyId={propertyId}
+            propertyAddress={property?.address || ''}
             onOpenPass={openPass}
             onRequestTow={canRequestTow ? requestTow : undefined}
             onHold={canRequestTow ? (plate) => composeFromToday('hold', plate) : undefined}
@@ -2013,6 +2015,7 @@ export function ALPRPropertyDetailPage({
             <LiveTab
               propertyId={propertyId}
               propertyName={property?.name || ''}
+              propertyAddress={property?.address || ''}
               onOpenPass={openPass}
               onRequestTow={canRequestTow ? requestTow : undefined}
             />

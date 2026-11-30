@@ -1330,15 +1330,27 @@ test('insurance: S4 slots, heading and intro follow the rules', () => {
   assert.equal(documentsTitle(INS), 'Your ID, lease and insurance');
   assert.equal(documentsTitle(INS_NOLEASE), 'Your ID and insurance');
   assert.equal(documentsIntro(NOLEASE), S.documents.introIdOnly);
-  assert.equal(documentsIntro(INS_NOLEASE), S.documents.intro, 'two documents: "these documents"');
-  assert.equal(documentsIntro(INS), S.documents.intro);
+  assert.equal(documentsIntro(INS_NOLEASE), S.documents.introIdInsurance, 'no lease: the intro never mentions it');
+  assert.equal(documentsIntro(INS), S.documents.introInsurance);
+  assert.equal(documentsIntro(CTX), S.documents.intro, 'unchanged without the rule');
+  assert.doesNotMatch(S.documents.introIdInsurance, /lease/);
+  for (const line of [S.documents.introInsurance, S.documents.introIdInsurance]) {
+    assert.match(line, /The office also checks that your proof of insurance shows your name and your address here\.$/);
+  }
 });
 
 test('insurance: the card copy names the property, and tells the person what must be on it', () => {
   assert.equal(S.documents.insuranceTitle, 'Proof of insurance');
-  assert.equal(S.documents.insuranceNote('Kingspark Flats'),
-    'Your insurance card or declarations page. It must show your name and your address at Kingspark Flats.');
-  assert.equal(S.documents.insuranceNote(''), 'Your insurance card or declarations page. It must show your name and your address at this property.');
+  assert.equal(S.documents.insuranceNote({ name: 'Kingspark Flats', address: '2658 Doctor Carver Rd, Charlotte, NC 28208', unit: '331' }),
+    'Your insurance declarations page, or your insurance card if it shows your address. It must show your name and your address here: 2658 Doctor Carver Rd, Charlotte, NC 28208, unit 331.',
+    'the same address line the office checks');
+  assert.equal(S.documents.insuranceNote({ name: 'Kingspark Flats', unit: '331' }),
+    'Your insurance declarations page, or your insurance card if it shows your address. It must show your name and your address at Kingspark Flats, unit 331.',
+    'no address on file: the property name');
+  assert.equal(S.documents.insuranceNote({ name: '' }),
+    'Your insurance declarations page, or your insurance card if it shows your address. It must show your name and your address at this property, including your unit number.');
+  assert.equal(S.documents.insuranceNote(),
+    'Your insurance declarations page, or your insurance card if it shows your address. It must show your name and your address at this property, including your unit number.');
   assert.ok(S.documents.insuranceChecks.some((c) => /name/i.test(c)));
   assert.ok(S.documents.insuranceChecks.some((c) => /address/i.test(c) && /unit/i.test(c)));
   assert.match(S.vehicle.registrationNote, /not the insurance card/, 'the registration card still says it is not the insurance card');

@@ -51,7 +51,7 @@
 import { test, expect, skipUnlessPortal, frontendOrigin, sql, lit, PRODUCTION_API, pointAtLocalBackend, randomPlate } from '../fixtures/portal';
 import {
   seedResidentApartment, openResidentFlow, toFirstVehicle, upload, vehicleAndDocumentsToReview, fillVehicle,
-  photo, VEHICLE, vehicleLine, RESIDENT, OFFICE_PHONE, expectNoOfficePhone, seedApartmentGroup,
+  photo, VEHICLE, vehicleLine, RESIDENT, OFFICE_PHONE, expectNoOfficePhone, seedApartmentGroup, insuranceWhere,
 } from '../fixtures/aptFlow';
 
 test.describe('apartment long-term request @portal', () => {
@@ -656,7 +656,8 @@ test.describe('proof of insurance @portal', () => {
     await expect(page).toHaveTitle(/^Your ID and insurance/);
     await expect(page.locator('#card-lease')).toHaveCount(0);
     await expect(page.locator('#card-insurance')).toContainText('Proof of insurance');
-    await expect(page.locator('#card-insurance')).toContainText(`It must show your name and your address at ${apartment.name}.`);
+    await expect(page.locator('#card-insurance')).toContainText('Your insurance declarations page, or your insurance card if it shows your address.');
+    await expect(page.locator('#card-insurance')).toContainText(insuranceWhere(apartment));
     await upload(page, 'card-id', photo('id.png', [120, 120, 120]));
     await page.getByRole('button', { name: 'Continue' }).click();
     await expect(page.locator('#errorSummary li')).toHaveText(['Add your proof of insurance']);

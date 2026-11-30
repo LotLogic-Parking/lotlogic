@@ -4,7 +4,7 @@ import { useUid } from '../../ui/focusTrap.js';
 import { apiFetch } from '../../lib/api.js';
 import { fmtET } from '../../lib/holdTime.js';
 import {
-  DENY_REASONS,
+  denyReasonsFor,
   OTHER_MAX,
   TOW_NOTE,
   actionError,
@@ -39,7 +39,7 @@ function Spinner() {
   return <span className="pq-spin" aria-hidden="true" />;
 }
 
-export function DenySheet({ row, propertyName, cap, towNote, initialReason, onClose, onDone, onStale }) {
+export function DenySheet({ row, propertyName, cap, towNote, requireInsurance = false, initialReason, onClose, onDone, onStale }) {
   const [reasonId, setReasonId] = useState(initialReason || '');
   const [other, setOther] = useState('');
   const [sending, setSending] = useState(false);
@@ -79,7 +79,7 @@ export function DenySheet({ row, propertyName, cap, towNote, initialReason, onCl
       <form onSubmit={submit} noValidate>
         <fieldset className="pq-reasons">
           <legend className="pq-label">Reason</legend>
-          {DENY_REASONS.map(reason => (
+          {denyReasonsFor(row, { requireInsurance }).map(reason => (
             <label key={reason.id} className="pq-reason">
               <input
                 type="radio"
