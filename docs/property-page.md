@@ -92,6 +92,11 @@ Top to bottom:
    - **More**: Requests (the hold / tow / photo composer and the open requests); for a platform admin
      also *Plate reads to check* (the old Needs Review, with Dismiss) and *Tow notices not sent* (the
      old Stuck Tows). A place opens in the tabs' panel with "Back", without Needs attention above it.
+     Both count plates, one row per plate and every plate (`reviewPlates`, `stuckPlates`): the More
+     count, the Needs attention rows and the place's list are the same set, so a row never opens a
+     list without its plate. More is a disclosure (`aria-expanded`, `aria-controls`; Escape closes it
+     and returns the focus); a place puts the focus on its title, Back on the tab it returns to, and
+     the tabs take the arrows, Home and End.
    - **Settings**: the parking rules form; for an owner session the two QR codes and, for platform
      admins only, camera setup (register / remove, the API key); the locked-feature cards.
 4. **On a phone (≤ 640 px)**: the header is compact (name, the status as a line, a gear and a +), the
@@ -99,8 +104,15 @@ Top to bottom:
    page has its own bottom bar, **Properties · Requests · Boots · Account**, in place of the app's
    while it is open (`bottomNavItems`): Properties goes back to the list, Requests opens this
    property's Requests, Boots opens Enforcement and shows only for the logins that have it (Gabe and
-   Victor), Account opens Account. The bar sits above the iPhone's home indicator
+   Victor), Account opens Account. Requests carries the app's own Requests badge (App.jsx: a tow
+   company's open tows and photos across every property, the confirm cards and join requests), since
+   the app's bar, which shows it, is hidden. The bar sits above the iPhone's home indicator
    (`env(safe-area-inset-bottom)`), in Safari and in the app's WebView alike.
+
+Each thing is read once a minute, by one reader (`pagePolls`): the page polls the cars, the passes
+and the open requests, and stops one of those while the open view polls it itself and hands each
+answer up (Now › List the cars every 30 s, the queue on Parking passes the passes every minute,
+Requests its list every 30 s). Check a plate answers from the passes the page holds.
 
 The page remembers its tab for the browser tab only (`sessionStorage`), like the office's: a refresh
 keeps its place, a new visit opens on *On the property now*. A deep link's `?section=` still works.
@@ -156,7 +168,12 @@ Settings.
   attention row opens its thing; Check a plate and + Parking pass; a deep link; 390 px with the
   bottom bar and no sideways scroll; no camera text and only "parking pass" on Now › Cards, Now ›
   List, Parking passes, History › Activity and › Visits, and every More place, at Mayfield (cameras)
-  and The Volaire (none). Screenshots in `tests/test-results/dash-screens/`
+  and The Volaire (none); one read per thing (Check a plate, Now › List, Parking passes, Requests,
+  on a fake clock); plate reads and tow notices counted in plates everywhere; the keyboard (More,
+  the focus, Home / End). As the tow company (N Style Towing, the `partner` login in
+  `dashboardWorld.ts`): the simplified page at Mayfield (cameras) and Fort Mill (none) with no camera,
+  fee or revenue on Now › Cards, Now › List, History and Requests; Settings without QR codes or an
+  upsell; and on a phone the bar's Requests badge. Screenshots in `tests/test-results/dash-screens/`
   (`property-simple-admin-*`).
 - `tests/e2e/passes-screens.spec.ts` opens the admin's rows at `?section=passes` (Now › List) and
   `tests/e2e/dashboard-qr.spec.ts` the QR codes at `?section=all` (Settings).
