@@ -158,7 +158,10 @@ function CarsHere({ presence, failed, onRetry, now, bootPlates, openViewer }) {
 // Also the property page's header search for LotLogic and the tow company
 // (`search`: the label read aloud only, a placeholder, no focus on mount, and
 // `verdictFor` for its own words). Today passes neither.
-export function PlateCheck({ property, presence, holds, canRequest, onTow, search = false, verdictFor = plateVerdict }) {
+// `permitsRows` (optional): the approval-queue rows the caller already holds
+// and keeps fresh (the simplified property page's minute poll). Given, a check
+// answers from them; left out, each check reads them (the office, as before).
+export function PlateCheck({ property, presence, holds, canRequest, onTow, search = false, verdictFor = plateVerdict, permitsRows = null }) {
   const [plate, setPlate] = useState('');
   const [state, setState] = useState({ status: 'idle' });
   const inputRef = useRef(null);
@@ -170,13 +173,13 @@ export function PlateCheck({ property, presence, holds, canRequest, onTow, searc
     if (!typed) { setState({ status: 'empty' }); inputRef.current?.focus(); return; }
     setState({ status: 'checking' });
     try {
-      const rows = queueRows(await getPermits(property.id));
+      const rows = Array.isArray(permitsRows) ? permitsRows : queueRows(await getPermits(property.id));
       const found = findPlate(typed, { permitsRows: rows, onProperty: presence?.on_property || [], holds, now: Date.now() });
       setState({ status: 'done', plate: typed, found, verdict: verdictFor(found, property.name) });
     } catch {
       setState({ status: 'error' });
     }
-  }, [plate, property, presence, holds, verdictFor]);
+  }, [plate, property, presence, holds, verdictFor, permitsRows]);
 
   return (
     <form id="ot-check" className={`ot-check${search ? ' ot-check--search' : ''}`} role={search ? 'search' : undefined} aria-label="Check a plate" onSubmit={check}>
