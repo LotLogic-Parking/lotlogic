@@ -4821,6 +4821,13 @@
         border: 0; background: none; font: inherit; font-size: 12px; font-weight: 600; color: var(--text-muted); cursor: pointer;
       }
       .pp-nav-item.is-current { color: var(--accent-text); font-weight: 700; }
+      /* The app's Requests badge, carried over while this bar stands in for the app's (same look as .nav-badge). */
+      .pp-nav-item { position: relative; }
+      .pp-nav-badge {
+        position: absolute; top: 5px; right: calc(50% - 22px); min-width: 18px; padding: 1px 6px; border-radius: 10px;
+        background: #ef4444; color: #fff; font-size: 10px; font-weight: 700; line-height: 1.4; text-align: center;
+        border: 1.5px solid var(--bg-card);
+      }
       .pp-nav-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
       /* While this page is open its bar stands in for the app's own. */
       .app:has(.pp-nav) .bottom-nav { display: none; }

@@ -402,6 +402,9 @@ export function ALPRPropertyDetailPage({
   // Account) maps onto them and leaves out what this login does not have.
   appTabs = [],
   onNavigate = null,
+  // The app's Requests badge (App.jsx: a tow company's open tows and photos
+  // across every property, …). The phone bar hides the app's, so it shows it.
+  requestsBadge = 0,
   // "View as Partner": the admin's token, the tow company's view. The tow
   // company's own "+ Parking pass" would 404 on that token, so it is left out.
   impersonating = false,
@@ -1598,6 +1601,7 @@ export function ALPRPropertyDetailPage({
           canGoBack={!!onBack}
           appTabs={onNavigate ? appTabsList : []}
           current={pp.view === 'requests' ? 'requests' : 'properties'}
+          badges={{ requests: requestsBadge }}
           onGo={navGo}
         />
       </div>

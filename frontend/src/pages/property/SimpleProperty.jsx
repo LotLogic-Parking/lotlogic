@@ -402,19 +402,31 @@ const NAV_ICONS = {
  * home indicator (env(safe-area-inset-bottom)), in Safari and in the app's
  * WebView alike.
  */
-export function PropertyBottomNav({ anchorRef, canGoBack, appTabs, current, onGo }) {
+export function PropertyBottomNav({ anchorRef, canGoBack, appTabs, current, onGo, badges = {} }) {
   const [layer, setLayer] = useState(null);
   useEffect(() => { setLayer(anchorRef.current?.closest('.app') || document.body); }, [anchorRef]);
   const items = bottomNavItems({ canGoBack, appTabs, current });
   if (!layer) return null;
   return createPortal(
     <nav className="pp-nav" aria-label="Property navigation" data-testid="pp-bottom-nav">
-      {items.map(i => (
-        <button key={i.id} type="button" className={`pp-nav-item${i.current ? ' is-current' : ''}`} aria-current={i.current ? 'page' : undefined} onClick={() => onGo(i.to)}>
-          <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">{NAV_ICONS[i.id]}</svg>
-          <span>{i.label}</span>
-        </button>
-      ))}
+      {items.map(i => {
+        // The app's badge for this item (Requests), worded as the app's bar words it.
+        const n = Number(badges?.[i.id]) || 0;
+        return (
+          <button
+            key={i.id}
+            type="button"
+            className={`pp-nav-item${i.current ? ' is-current' : ''}`}
+            aria-current={i.current ? 'page' : undefined}
+            aria-label={n > 0 ? `${i.label}, ${n} pending` : undefined}
+            onClick={() => onGo(i.to)}
+          >
+            <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">{NAV_ICONS[i.id]}</svg>
+            <span>{i.label}</span>
+            {n > 0 && <span className="pp-nav-badge" aria-hidden="true">{n}</span>}
+          </button>
+        );
+      })}
     </nav>,
     layer,
   );
