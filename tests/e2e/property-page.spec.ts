@@ -533,8 +533,26 @@ test.describe('Property page, simplified, as the tow company @desktop-only', () 
       });
     }
 
-    test('Settings: no QR codes and no upsell, no camera setup, no fees', async ({ page }) => {
-      const world = await openAsTowCompany(page, FORT_MILL);
+    test('Settings: no QR codes and no upsell, no camera setup, no fees', async ({ page, browser }) => {
+      // Fort Mill without the QR feature, so the QR upsell is drawn for whoever may see it.
+      const noQr = (w: World) => {
+        for (const p of (w.authMe.properties ?? []) as Array<{ id: string; features?: Record<string, unknown> }>) {
+          if (p.id === FORT_MILL.id) p.features = { ...p.features, qr: false };
+        }
+        return w;
+      };
+      // LotLogic does see it there: the world draws the upsell the tow company must not get.
+      const adminPage = await browser.newPage({ viewport: DESKTOP, ...WORLD_USE });
+      const adminWorld = await enter(adminPage, server.origin, noQr(createWorld('admin')), { path: `/app?property=${FORT_MILL.id}` });
+      await expect(simple(adminPage)).toBeVisible({ timeout: 30_000 });
+      await adminPage.getByRole('button', { name: 'Settings', exact: true }).click();
+      await expect(adminPage.getByTestId('pp-panel-settings').getByTestId('upsell-panel').filter({ hasText: 'QR codes' })).toBeVisible({ timeout: 30_000 });
+      await settle(adminPage, adminWorld);
+      await adminPage.close();
+
+      const world = noQr(createWorld('partner'));
+      await enter(page, server.origin, world, { path: `/app?property=${FORT_MILL.id}` });
+      await expect(simple(page)).toBeVisible({ timeout: 30_000 });
       await page.getByRole('button', { name: 'Settings', exact: true }).click();
       const settings = page.getByTestId('pp-panel-settings');
       await expect(settings).toBeVisible();
