@@ -41,7 +41,7 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "@supabase/supabase-js";
 import { findStaleGroups, flushGroup } from "../camera-snapshot/weak_plate_reads.ts";
 import { handleSystemPaused, heartbeat, redactError } from "./heartbeat.ts";
-import { APARTMENT_GRACE_STALE_HOURS_DEFAULT, graceDecision, holdGraceForPause } from "./grace_policy.ts";
+import { APARTMENT_GRACE_STALE_HOURS_DEFAULT, APARTMENT_RESIDENT_STALE_HOURS_DEFAULT, closeStaleApartmentResidents, graceDecision, holdGraceForPause } from "./grace_policy.ts";
 import { BOOT_CHANNEL, BOOT_MAX_AGE_MINUTES_DEFAULT, BOOT_MAX_LATE_MINUTES_DEFAULT, GRACE_DISPATCH_MINUTES_DEFAULT, BOOT_STALE_HOURS_DEFAULT, bootDispatch, bootRegistrations, bootStandDowns, exitCameraProperties, parsePhoneList, parsePropertyIdList, type BootDeps } from "./boot_dispatch.ts";
 import { EXIT_SWEEP_LOOKBACK_MINUTES_DEFAULT, EXIT_SWEEP_MIN_SCORE_DEFAULT, QUICK_EXIT_CONFIRM_MINUTES_DEFAULT, sweepQuickApartmentExits, sweepStrayApartmentExits } from "./exit_sweep.ts";
 import { beforeGoLiveFields, closeCoveredViolation, coverCloseHealth, dismissBeforeGoLive, goLiveDateOf, overstayAction, overstayCandidates, passOverstayKind, pendingDecision, pendingDispatchCandidates, repointSession } from "./pause_hold.ts";
@@ -63,6 +63,9 @@ const GRACE_EXPIRY_MINUTES = Number(Deno.env.get("GRACE_EXPIRY_MINUTES") ?? "15"
 // Apartments only: an unregistered visit stays on the office's screen until
 // the exit camera reads it leaving; this is the "nobody has seen it" cap.
 const APARTMENT_GRACE_STALE_HOURS = Number(Deno.env.get("APARTMENT_GRACE_STALE_HOURS") ?? String(APARTMENT_GRACE_STALE_HOURS_DEFAULT));
+// Apartments only: a resident visit nobody has seen for this long is closed at
+// its last sighting (grace_policy.ts). Only the office screen reads it.
+const APARTMENT_RESIDENT_STALE_HOURS = Number(Deno.env.get("APARTMENT_RESIDENT_STALE_HOURS") ?? String(APARTMENT_RESIDENT_STALE_HOURS_DEFAULT));
 // Boot dispatch to LotLogic drivers at apartments (boot_dispatch.ts). Off
 // until BOOT_DRIVER_PHONES names at least one number.
 const BOOT_DRIVER_PHONES = parsePhoneList(Deno.env.get("BOOT_DRIVER_PHONES"));
@@ -150,6 +153,7 @@ Deno.serve(async (_req: Request) => {
     const bootStandDown = await bootStandDowns(bootDeps());
     const closedRegistered = await closeRegistered();
     const closedResident = await closeResident();
+    const closedResidentStale = await closeStaleResidents();
     const closedExpired = await closeExpired();
 
     // A failed pause read, or a held car with a parking pass whose violation
@@ -189,6 +193,7 @@ Deno.serve(async (_req: Request) => {
       stand_downs_failed: standDowns.failed,
       closed_registered: closedRegistered,
       closed_resident: closedResident,
+      closed_resident_stale: closedResidentStale,
       closed_expired: closedExpired,
       duration_ms: Date.now() - started,
     });
@@ -451,6 +456,14 @@ async function closeResident(): Promise<number> {
     closed++;
   }
   return closed;
+}
+
+// Added 2026-11-30 — apartment resident visits nobody has seen for
+// APARTMENT_RESIDENT_STALE_HOURS (no exit hint, so closeResident never fires)
+// close at their last sighting, so the office screen stops showing the car as
+// here. Residents are never enforced; no hold. See grace_policy.ts.
+async function closeStaleResidents(): Promise<number> {
+  return await closeStaleApartmentResidents(db, { now: new Date(), staleHours: APARTMENT_RESIDENT_STALE_HOURS });
 }
 
 // NEW — close expired (violation-active) sessions when the violation is

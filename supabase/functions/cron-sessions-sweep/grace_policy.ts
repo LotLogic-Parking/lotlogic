@@ -18,6 +18,8 @@
 // would be closed clean before bootDispatch ever saw it. A property bootDispatch
 // can never act on (no exit camera, no drivers) keeps the normal stale rule.
 
+import type { SupabaseClient } from "@supabase/supabase-js";
+
 export const APARTMENT_GRACE_STALE_HOURS_DEFAULT = 24;
 
 export type GraceDecision = "close" | "keep";
@@ -53,4 +55,76 @@ export function graceDecision(input: {
  */
 export function holdGraceForPause(i: { propertyType: string | null; paused: boolean; bootable: boolean }): boolean {
   return i.propertyType === "apartment" && i.paused && i.bootable;
+}
+
+// ── Resident visits nobody has seen (Norman Lofts, 2026-11-30) ───────────
+//
+// A resident visit closes only on an exit hint (index.ts closeResident) or an
+// exit read. At a gate whose exit camera misses most cars, it stays open for
+// days and the office screen shows the car as here. Residents are never
+// enforced (boot and overstay read grace and registered visits; plate
+// verdicts read resident_plates), so this only fixes the screen. Apartments
+// only; a visit with an exit hint is left to closeResident. 48 h by default,
+// not 24, because residents park for days. Closed at the last sighting,
+// never at now.
+
+export const APARTMENT_RESIDENT_STALE_HOURS_DEFAULT = 48;
+
+export function residentStaleDecision(i: {
+  propertyType: string | null | undefined;
+  enteredAt: string;
+  lastDetectedAt: string | null | undefined;
+  exitHintedAt: string | null | undefined;
+  now: Date;
+  staleHours?: number;
+}): "close" | "keep" {
+  if (i.propertyType !== "apartment" || i.exitHintedAt) return "keep";
+  const entered = Date.parse(i.enteredAt);
+  const last = i.lastDetectedAt ? Date.parse(i.lastDetectedAt) : NaN;
+  const seen = Number.isFinite(last) ? last : entered;
+  if (!Number.isFinite(seen)) return "keep";
+  const hours = Number.isFinite(i.staleHours) ? i.staleHours! : APARTMENT_RESIDENT_STALE_HOURS_DEFAULT;
+  return i.now.getTime() - seen >= hours * 3_600_000 ? "close" : "keep";
+}
+
+type ResidentRow = {
+  id: string; entered_at: string; last_detected_at: string | null; exit_hinted_at: string | null;
+  properties?: { property_type?: string | null } | { property_type?: string | null }[] | null;
+};
+
+/**
+ * The step behind index.ts closeStaleResidents: open apartment resident
+ * visits unseen for staleHours are closed closed_clean at the last sighting
+ * (last_detected_at, else entered_at). No hold. Guarded on state resident.
+ */
+export async function closeStaleApartmentResidents(db: SupabaseClient, o: { now: Date; staleHours: number }): Promise<number> {
+  const hours = Number.isFinite(o.staleHours) ? o.staleHours : APARTMENT_RESIDENT_STALE_HOURS_DEFAULT;
+  // coalesce(last_detected_at, entered_at) >= entered_at, so entered_at past the cutoff is necessary.
+  const cutoff = new Date(o.now.getTime() - hours * 3_600_000).toISOString();
+  const { data, error } = await db.from("plate_sessions")
+    .select("id,entered_at,last_detected_at,exit_hinted_at,properties!inner(property_type)")
+    .eq("state", "resident")
+    .is("exited_at", null)
+    .is("exit_hinted_at", null)
+    .eq("properties.property_type", "apartment")
+    .lt("entered_at", cutoff)
+    .limit(500);
+  if (error) throw error;
+  let closed = 0;
+  for (const s of (data ?? []) as unknown as ResidentRow[]) {
+    const propertyType = (Array.isArray(s.properties) ? s.properties[0] : s.properties)?.property_type ?? null;
+    if (residentStaleDecision({ propertyType, enteredAt: s.entered_at, lastDetectedAt: s.last_detected_at, exitHintedAt: s.exit_hinted_at, now: o.now, staleHours: hours }) !== "close") continue;
+    const exitedAt = s.last_detected_at ?? s.entered_at;
+    const upd = await db.from("plate_sessions")
+      .update({ state: "closed_clean", exited_at: exitedAt, updated_at: o.now.toISOString() })
+      .eq("id", s.id)
+      .eq("state", "resident")
+      .is("exited_at", null)
+      .select("id");
+    if (upd.error) throw upd.error;
+    if (!upd.data || upd.data.length === 0) continue;
+    console.log(`close_resident_stale session=${s.id} exited_at=${exitedAt}`);
+    closed++;
+  }
+  return closed;
 }
