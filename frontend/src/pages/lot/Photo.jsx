@@ -25,8 +25,9 @@ export function PlateBadge({ plate }) {
 
 /**
  * `{src, failed, setFailed}` for a photo URL: the URL itself for a public one,
- * an object URL for a Bearer-fetched backend route (revoked on change and on
- * unmount), null while loading or with no URL.
+ * an object URL for a Bearer-fetched backend route (revoked once nothing shows
+ * it: after the render that replaced it, or on unmount), null while loading or
+ * with no URL.
  */
 export function usePhotoSrc(url) {
   const source = photoSource(url, API);
@@ -53,9 +54,18 @@ export function usePhotoSrc(url) {
     return () => {
       alive = false;
       setSrc(null);
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
   }, [url, source]);
+
+  // Revoke an object URL only once the <img> no longer points at it: after the
+  // render that replaced `src`, or after unmount. Revoking it in the fetch
+  // effect's cleanup left the old <img> (loading="lazy") holding a dead
+  // blob: URL until the next render, and a load started in that gap failed
+  // with ERR_FILE_NOT_FOUND (office-today "Approve boot", now and then).
+  useEffect(() => {
+    if (!src || !src.startsWith('blob:')) return undefined;
+    return () => URL.revokeObjectURL(src);
+  }, [src]);
 
   return { src, failed, setFailed };
 }
