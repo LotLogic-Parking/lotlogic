@@ -251,6 +251,18 @@ export const endPause = (propertyId, pauseId) => post(`/apartment/properties/${s
 /** POST /apartment/properties/{id}/pauses/{pause}/cancel → `{pause}` (a scheduled pause only) */
 export const cancelPause = (propertyId, pauseId) => post(`/apartment/properties/${seg(propertyId)}/pauses/${seg(pauseId)}/cancel`, {});
 
+// ── Boot requests (lotlogic-backend spec 2026-11-30 boot requests) ──
+// Our boot team asks the office about one car; the office answers on Today.
+// The routes may not be deployed yet: a caller treats any error as "nothing to
+// show" (Today hides the section), never as a broken page.
+
+/** GET /boot-approvals?property_id=&status= → `{requests}` newest first (office: its own property). */
+export const listBootRequests = (propertyId, status) =>
+  get(`/boot-approvals${query({ property_id: propertyId, status })}`);
+
+/** POST /boot-approvals/{id}/decide `{decision: 'approve'|'deny', note?}` → `{request}` (office admin / manager). */
+export const decideBootRequest = (id, body) => post(`/boot-approvals/${seg(id)}/decide`, body);
+
 /** GET /apartment/passes/metrics?property_id=&days= → `{source, registrations, traffic}` (days 1..90). */
 export const getPassMetrics = (propertyId, days) =>
   get(`/apartment/passes/metrics${query({ property_id: propertyId, days })}`);

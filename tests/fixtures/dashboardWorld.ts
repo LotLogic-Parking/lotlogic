@@ -230,6 +230,13 @@ export interface World {
    * worked out at `now`, as the server does. Empty unless a spec adds one (`pauseRow`) or the page sets one.
    */
   pauses: Row[];
+  /**
+   * Boot requests (lotlogic-backend routers/boot_approvals.py, spec 2026-11-30): rows as `GET
+   * /boot-approvals` answers them, plus `property_id`. `bootRoute` 'missing' answers every boot
+   * route 404 (the backend before it ships), 'error' 500.
+   */
+  bootRequests: Row[];
+  bootRoute: 'live' | 'missing' | 'error';
   /** Camera flags whose tow notice or boot text already went out and are still open, by property id (`open_before_pause_count`). */
   flagsSent: Record<string, number>;
   /** Answer something differently in one spec: checked before the built-in routes, first match wins. */
@@ -680,7 +687,23 @@ export function createWorld(who: Who, opts: { now?: Date } = {}): World {
     rpc: { count_on_cooldown: () => 2, latest_vehicle_frame: () => null },
     ops: buildOpsInput(now, residents, guests, requests, presence), boots,
     pauses: [], flagsSent: {}, overrides: [], calls: [], unhandled: [], consoleErrors: [], inflight: 0, lastRequestAt: 0,
+    bootRequests: buildBootRequests(now), bootRoute: 'live',
   };
+}
+
+/**
+ * One pending boot request at Mayfield Memorial: our boot team asks about KMD4821 (on the property,
+ * no parking pass), two photos of ours and the camera's. Its deadline is two hours out.
+ */
+function buildBootRequests(now: Date): Row[] {
+  const c = clock(now);
+  const M = PROPERTIES.mayfield;
+  return [{
+    id: uid(70, 1), property_id: M.id, property_name: M.name, plate: 'KMD4821', reason: 'no_pass', reason_label: 'No parking pass',
+    notes: 'Black Altima across two spaces by building C.', status: 'pending', requested_at: c.ago(25 * MIN),
+    expires_at: new Date(now.getTime() + 2 * HOUR).toISOString(), decided_at: null, decided_via: null, decided_by: null,
+    decision_note: null, requested_by_name: 'Victor', photo_count: 2, has_camera_photo: true, last_seen_at: c.ago(4 * MIN),
+  }];
 }
 
 // ── Enforcement pauses (lotlogic-backend services/enforcement_pause.py, contract C) ──
@@ -780,6 +803,11 @@ function propertyById(world: World, id: string | null): PropertySeed | undefined
   return world.allProperties.find((p) => p.id === id);
 }
 /** 404 exactly as the backend scopes it: unknown, or not one of this account's properties. */
+/** This account's role at a property (`/auth/me` properties[].role). */
+function officeRole(world: World, id: string): string {
+  return (world.authMe?.properties ?? []).find((x: Row) => x.id === id)?.role ?? 'admin';
+}
+
 function inScope(world: World, id: string | null): PropertySeed | undefined {
   return world.properties.find((p) => p.id === id);
 }
@@ -974,6 +1002,36 @@ const API_ROUTES: ApiRoute[] = [
     if (!r || !inScope(world, r.property_id)) return detail(404, 'not_found');
     const actor = { type: r.created_by.type, display: r.created_by.name };
     return ok({ request: r, events: [{ event: 'created', at: r.created_at, actor }], deliveries: r.sent_at ? [{ channel: 'email', status: 'sent', sent_at: r.sent_at }] : [] });
+  }],
+
+  // ── boot requests (routers/boot_approvals.py, spec 2026-11-30) ──
+  ['GET', /^\/boot-approvals$/, 'boots.list', ({ world, q }) => {
+    if (world.bootRoute !== 'live') return detail(world.bootRoute === 'missing' ? 404 : 500, world.bootRoute === 'missing' ? 'Not Found' : 'server_error');
+    const p = inScope(world, q.get('property_id'));
+    if (!p) return detail(404, 'not_found');
+    const status = q.get('status');
+    const role = officeRole(world, p.id);
+    const shown = world.bootRequests.filter((r) => r.property_id === p.id)
+      .map((r) => ({ ...r, status: r.status === 'pending' && new Date(r.expires_at) <= world.now ? 'expired' : r.status }))
+      .filter((r) => !status || r.status === status)
+      .map((r) => ({ ...r, can_decide: r.status === 'pending' && ['admin', 'manager'].includes(role) }));
+    return ok({ requests: shown });
+  }],
+  ['POST', /^\/boot-approvals\/([^/]+)\/decide$/, 'boots.decide', ({ world, m, body }) => {
+    if (world.bootRoute !== 'live') return detail(world.bootRoute === 'missing' ? 404 : 500, 'not_found');
+    const r = world.bootRequests.find((x) => x.id === m[1]);
+    const p = r && inScope(world, r.property_id);
+    if (!r || !p || !['admin', 'manager'].includes(officeRole(world, p.id))) return detail(404, 'not_found');
+    if (!['approve', 'deny'].includes(body?.decision)) return detail(422, 'invalid_decision');
+    if (r.status === 'pending') {
+      Object.assign(r, { status: body.decision === 'approve' ? 'approved' : 'denied', decided_at: world.now.toISOString(), decided_via: 'dashboard', decided_by: 'Property office', decision_note: body.note ?? null });
+    }
+    return ok({ request: { ...r, can_decide: false } });
+  }],
+  ['GET', /^\/boot-approvals\/([^/]+)\/photos\/([^/]+)$/, 'boots.photo', ({ world, m }) => {
+    const r = world.bootRequests.find((x) => x.id === m[1]);
+    if (!r || world.bootRoute !== 'live') return detail(404, 'not_found');
+    return { status: 200, contentType: 'image/svg+xml', body: photoSvg(m[2] === 'camera' ? 'entry' : 'vehicle', `${r.plate}${m[2]}`) };
   }],
 
   // ── enforcement pauses (routers/enforcement_pauses.py, contract C) ──

@@ -15,10 +15,11 @@
  */
 import path from 'node:path';
 import { test, expect, type Page } from '@playwright/test';
+import AxeBuilder from '@axe-core/playwright';
 import { buildAndServeFrontend } from '../fixtures/buildAndServeFrontend';
 import {
   API_ORIGIN, DESKTOP, OPEN_REQUESTS, PENDING, PHONE, PROPERTIES, WORLD_USE,
-  createWorld, enter, problems, settle, shoot, type World,
+  createWorld, enter, problems, setTheme, settle, shoot, type World,
 } from '../fixtures/dashboardWorld';
 
 const FRONTEND_DIR = path.resolve(__dirname, '../../frontend');
@@ -30,9 +31,11 @@ test.use(WORLD_USE);
 
 const nav = (page: Page) => page.getByRole('tablist', { name: 'Main navigation' }).getByRole('tab');
 const today = (page: Page) => page.getByTestId('office-today');
-const tile = (page: Page, id: 'onsite' | 'waiting' | 'enforced') => page.getByTestId(`tile-${id}`);
+const tile = (page: Page, id: 'onsite' | 'waiting' | 'enforced' | 'cameras') => page.getByTestId(`tile-${id}`);
 const switchButton = (page: Page, name: 'Today' | 'Vehicles') => page.getByRole('group', { name: 'Show' }).getByRole('button', { name, exact: true });
 const regs = (page: Page) => page.getByTestId('today-registrations');
+const needs = (page: Page) => page.getByTestId('today-needs');
+const vehicles = (page: Page) => page.getByTestId('office-vehicles');
 
 function expectClean(world: World, allow: Array<RegExp | string> = []) {
   expect(problems(world, allow)).toEqual({ unhandled: [], consoleErrors: [] });
@@ -70,16 +73,20 @@ test.describe('Office › Today @desktop-only', () => {
 
         // No camera: the first tile never pretends to count cars on the property.
         await expect(tile(page, 'onsite')).toContainText('Registered vehicles');
-        await expect(tile(page, 'onsite')).not.toContainText('Cars on the property');
+        await expect(tile(page, 'onsite')).not.toContainText('Cars here');
+        await expect(tile(page, 'cameras')).toHaveCount(0);                                     // no camera, no cameras tile
+        await expect(page.getByTestId('enforcement-status')).toHaveText('Enforcement starts Jan 1, 2027');
         await expect(tile(page, 'onsite').locator('.ot-tile-n')).toHaveText(String(registeredAt(world, PROPERTIES.volaire.id)));
         await expect(tile(page, 'waiting').locator('.ot-tile-n')).toHaveText('3');
-        await expect(tile(page, 'waiting')).toContainText('registrations to approve');
+        await expect(tile(page, 'waiting')).toContainText('3 registrations');
         await expect(tile(page, 'waiting')).toHaveClass(/is-waiting/);
         await expect(tile(page, 'enforced').locator('.ot-tile-n')).toHaveText('0');
         await expect(tile(page, 'enforced')).toContainText('Enforcement starts Jan 1, 2027');
 
-        // Oldest first, each with its unit, car, plate and when.
-        await expect(regs(page).getByRole('heading', { name: 'Approve these registrations' })).toBeVisible();
+        // Oldest first, each with its unit, car, plate and when, in "Needs your answer".
+        await expect(needs(page).getByRole('heading', { name: 'Needs your answer' })).toBeVisible();
+        await expect(needs(page).getByTestId('needs-count')).toHaveText('3');
+        await expect(needs(page).getByTestId('today-boot-requests')).toHaveCount(0);           // none at The Volaire
         const rows = regs(page).locator('.ot-reg');
         await expect(rows).toHaveCount(3);
         await expect(rows.locator('.ot-reg-name')).toHaveText(['Ana Ruiz', 'Marcus Webb', 'Jane Smith']);
@@ -87,6 +94,9 @@ test.describe('Office › Today @desktop-only', () => {
         await expect(rows.first()).toContainText('TRV0918');
         await expect(rows.first()).toContainText('today 11:10 AM');
         await expect(rows.last()).toContainText('today 1:55 PM');
+        await expect(rows.first()).toContainText('Registration');
+        // No camera: no "On the property now" grid.
+        await expect(page.getByTestId('today-cars')).toHaveCount(0);
 
         await expect(page.getByRole('button', { name: 'Hold a car' })).toBeVisible();
         await expect(page.getByRole('button', { name: 'Request a tow' })).toBeVisible();
@@ -104,13 +114,23 @@ test.describe('Office › Today @desktop-only', () => {
         const world = await enter(page, server.origin, 'officeCameras');
         await expect(today(page)).toBeVisible({ timeout: 30_000 });
         await expect(page.getByText('Towing by N Style Towing')).toBeVisible();                // "LLC" dropped, PR #303's name
-        await expect(tile(page, 'onsite')).toContainText('Cars on the property now');
+        await expect(tile(page, 'onsite')).toContainText('Cars here now');
         await expect(tile(page, 'onsite').locator('.ot-tile-n')).toHaveText('9');
-        await expect(tile(page, 'onsite')).toContainText('4 residents · 5 visitors');
-        await expect(tile(page, 'waiting').locator('.ot-tile-n')).toHaveText('1');
-        await expect(tile(page, 'waiting')).toContainText('registration to approve');
+        await expect(tile(page, 'onsite')).toContainText(/\d+ with a parking pass · \d+ without/);
+        await expect(tile(page, 'waiting').locator('.ot-tile-n')).toHaveText('2');
+        await expect(tile(page, 'waiting')).toContainText('1 boot request · 1 registration');
         await expect(tile(page, 'enforced').locator('.ot-tile-n')).toHaveText('2');            // one tow, one boot since Monday
-        await expect(tile(page, 'enforced')).toContainText('since Monday');
+        await expect(tile(page, 'enforced')).toContainText('Since Monday 12:00 AM');
+        await expect(tile(page, 'cameras')).toContainText('All reporting');                     // both Mayfield cameras posted minutes ago
+        await expect(page.getByTestId('enforcement-status')).toHaveText('Enforcement on');
+        // Boot requests first, then the registration; the cars on the property below.
+        await expect(needs(page).getByTestId('boot-request')).toHaveCount(1);
+        await expect(needs(page).getByTestId('boot-request')).toContainText('KMD4821');
+        await expect(needs(page).getByTestId('boot-request')).toContainText('No parking pass');
+        await expect(needs(page).getByTestId('boot-request')).toContainText('if you do nothing · the car will not be booted');
+        await expect(page.getByTestId('today-cars').getByTestId('car-card')).toHaveCount(9);
+        await expect(page.getByTestId('today-cars').getByTestId('car-card').first()).toHaveAttribute('data-kind', 'none');
+        await expect(page.locator('body')).not.toContainText(/\b(residents?|visitors?)\b/i);
         await expect(tile(page, 'enforced')).not.toContainText('Enforcement starts');         // went live Nov 3
         await expect(regs(page).locator('.ot-reg-name')).toHaveText(['Hannah Lee']);
         await expect(page.getByRole('button', { name: /open request/ })).toHaveCount(0);       // Mayfield has none open
@@ -134,9 +154,10 @@ test.describe('Office › Today @desktop-only', () => {
         await shoot(page, 'office-today-check', { world });
 
         await switchButton(page, 'Vehicles').click();
-        await expect(page.getByTestId('passes-tab')).toBeVisible();
+        await expect(vehicles(page)).toBeVisible();
         await expect(switchButton(page, 'Vehicles')).toHaveAttribute('aria-pressed', 'true');
         await expect(page.getByRole('button', { name: 'More', exact: true })).toBeVisible();
+        await expect(page.getByTestId('enforcement-status')).toHaveCount(0);                    // the status line is Today's
         // No camera yet: the one camera line, then the registered vehicles Today's first tile counts.
         await expect(page.getByText('Once LotLogic installs a camera here')).toBeVisible();
         await expect(page.getByRole('heading', { name: 'Registered vehicles' })).toBeVisible();
@@ -182,7 +203,7 @@ test.describe('Office › Today @desktop-only', () => {
         for (const name of ['Jane Smith', 'Marcus Webb', 'Ana Ruiz']) {
           await regs(page).locator('.ot-reg', { hasText: name }).getByRole('button', { name: /^Approve/ }).click();
         }
-        await expect(regs(page).getByText('Nothing waiting.')).toBeVisible();
+        await expect(needs(page).getByText('Nothing waiting.')).toBeVisible();
         await shoot(page, 'office-today-nothing', { world });
         await settle(page, world);
         expectClean(world);
@@ -229,7 +250,7 @@ test.describe('Office › Today @desktop-only', () => {
       await expect(tile(page, 'waiting').locator('.ot-tile-n')).toHaveText('1');
 
       await regs(page).locator('.ot-reg').getByRole('button', { name: /^Approve/ }).click();
-      await expect(regs(page).getByText('Nothing waiting.')).toBeVisible();
+      await expect(needs(page).getByText('Nothing waiting.')).toBeVisible();
       await expect(tile(page, 'waiting').locator('.ot-tile-n')).toHaveText('0');
       await expect(tile(page, 'waiting')).not.toHaveClass(/is-waiting/);
       expect(new URL(page.url()).search).toBe('');                                         // the Today card never writes ?status=&q=
@@ -266,8 +287,9 @@ test.describe('Office › Today @desktop-only', () => {
       await expect(result).toContainText('On hold');
       await expect(result).toContainText(`Hold ${OPEN_REQUESTS.hold.ref}`);
       await check('GST 7120');
-      await expect(result).toContainText('Visitor pass');
-      await expect(result).toContainText('Visiting unit 205');
+      await expect(result).toContainText('Parking pass');
+      await expect(result).toContainText('Unit 205');
+      await expect(result).not.toContainText(/visitor|visiting/i);
       await check('GST9008');                                                              // a short-term pass that ended
       await expect(result).toContainText('Not registered');
 
@@ -318,7 +340,7 @@ test.describe('Office › Today @desktop-only', () => {
       const world = await enter(page, server.origin, 'office');
       await expect(today(page)).toBeVisible({ timeout: 30_000 });
       await tile(page, 'onsite').getByRole('button', { name: /Registered vehicles/ }).click();
-      await expect(page.getByTestId('passes-tab')).toBeVisible();
+      await expect(vehicles(page)).toBeVisible();
       await expect(switchButton(page, 'Vehicles')).toHaveAttribute('aria-pressed', 'true');
       await expect(page.getByRole('heading', { name: 'Registered vehicles' })).toBeVisible();
       // With a camera the tile counts cars, and is not a button.
@@ -351,10 +373,12 @@ test.describe('Office › Today @desktop-only', () => {
       );
       await enter(page, server.origin, world);
       await expect(today(page)).toBeVisible({ timeout: 30_000 });
-      await expect(tile(page, 'onsite')).toContainText('Cars on the property now');
+      await expect(tile(page, 'onsite')).toContainText('Cars here now');
       await expect(tile(page, 'onsite').locator('.ot-tile-n')).toContainText('—');
       await expect(tile(page, 'enforced').locator('.ot-tile-n')).toContainText('—');
-      await expect(tile(page, 'waiting').locator('.ot-tile-n')).toHaveText('1');             // the queue loaded
+      await expect(tile(page, 'waiting').locator('.ot-tile-n')).toHaveText('2');             // the queue and the boot requests loaded
+      // Never "nobody is here" for a load that failed.
+      await expect(page.getByTestId('today-cars')).toContainText('This is not "nobody is here"');
       await settle(page, world);
       expectClean(world, ['500 (Internal Server Error)']);
     });
@@ -365,9 +389,9 @@ test.describe('Office › Today @desktop-only', () => {
       const world = await enter(page, server.origin, 'office');
       await expect(today(page)).toBeVisible({ timeout: 30_000 });
       await switchButton(page, 'Vehicles').click();
-      await expect(page.getByTestId('passes-tab')).toBeVisible();
+      await expect(vehicles(page)).toBeVisible();
       await page.reload();
-      await expect(page.getByTestId('passes-tab')).toBeVisible({ timeout: 30_000 });   // same tab: still on Vehicles
+      await expect(vehicles(page)).toBeVisible({ timeout: 30_000 });   // same tab: still on Vehicles
       await expect(switchButton(page, 'Vehicles')).toHaveAttribute('aria-pressed', 'true');
 
       const next = await context.newPage();                                             // a new visit: Today again
@@ -397,6 +421,236 @@ test.describe('Office › Today @desktop-only', () => {
       await expect(page.getByTestId('pd-section-chips')).toBeVisible({ timeout: 30_000 });
       await expect(today(page)).toHaveCount(0);
       await expect(page.getByRole('group', { name: 'Show' })).toHaveCount(0);
+      await settle(page, world);
+      expectClean(world);
+    });
+  });
+});
+
+// ── Office dashboard redesign (2026-11-30): boot requests, the photo viewer, the cards, Vehicles ──
+test.describe('Office › redesign @desktop-only', () => {
+  const bootCard = (page: Page) => needs(page).getByTestId('boot-request');
+  const viewer = (page: Page) => page.getByTestId('photo-viewer');
+
+  test.describe('desktop', () => {
+    test.use({ viewport: DESKTOP });
+
+    test('a boot request: photos full screen, then Approve boot asks once and posts the answer', async ({ page }) => {
+      const world = await enter(page, server.origin, 'officeCameras');
+      await expect(bootCard(page)).toHaveCount(1, { timeout: 30_000 });
+      await expect(bootCard(page)).toContainText('Black Altima across two spaces by building C.');
+      await expect(bootCard(page)).toContainText('by Victor');
+
+      // The photo is a button; the viewer counts ours and the camera's, moves with the keys and the arrows.
+      const open = bootCard(page).getByRole('button', { name: 'Open the 3 photos of KMD4821 full screen' });
+      await open.click();
+      await expect(viewer(page)).toBeVisible();
+      await expect(viewer(page).getByRole('heading', { name: 'KMD4821' })).toBeVisible();
+      await expect(page.getByTestId('photo-viewer-count')).toContainText('Photo 1 of 3');
+      await expect(viewer(page)).toContainText('Photo from our boot team');
+      await page.keyboard.press('ArrowRight');
+      await expect(page.getByTestId('photo-viewer-count')).toContainText('Photo 2 of 3');
+      await viewer(page).getByRole('button', { name: 'Next photo' }).click();
+      await expect(page.getByTestId('photo-viewer-count')).toContainText('Photo 3 of 3');
+      await expect(viewer(page)).toContainText('Camera photo');
+      await page.keyboard.press('ArrowRight');                                                // round to the first
+      await expect(page.getByTestId('photo-viewer-count')).toContainText('Photo 1 of 3');
+      await page.keyboard.press('ArrowLeft');
+      await expect(page.getByTestId('photo-viewer-count')).toContainText('Photo 3 of 3');
+      await shoot(page, 'office-viewer-boot', { world, fullPage: false });
+      await page.keyboard.press('Escape');
+      await expect(viewer(page)).toHaveCount(0);
+      await expect(open).toBeFocused();                                                       // focus goes back to the photo
+      // The photos came through the Bearer-fetched backend route.
+      expect(world.calls.some((c) => c.path === `/boot-approvals/${world.bootRequests[0].id}/photos/0`)).toBe(true);
+
+      await bootCard(page).getByRole('button', { name: 'Approve boot' }).click();
+      const sheet = page.getByRole('dialog', { name: 'Approve the boot for KMD4821?' });
+      await expect(sheet).toBeVisible();
+      await expect(sheet).toContainText('Our boot team may boot KMD4821 at Mayfield Memorial');
+      await shoot(page, 'office-boot-confirm', { world, fullPage: false });
+      expect(world.calls.some((c) => c.path.endsWith('/decide'))).toBe(false);                // nothing sent before the confirm
+      const decide = page.waitForRequest((r) => r.method() === 'POST' && r.url() === `${API_ORIGIN}/boot-approvals/${world.bootRequests[0].id}/decide`);
+      await sheet.getByRole('button', { name: 'Approve boot' }).click();
+      expect((await decide).postDataJSON()).toEqual({ decision: 'approve' });
+      await expect(sheet).toHaveCount(0);
+      await expect(bootCard(page)).toHaveCount(0);
+      await expect(needs(page)).toContainText('Approved. Our boot team may boot KMD4821.');
+      await expect(tile(page, 'waiting').locator('.ot-tile-n')).toHaveText('1');
+      await expect(page.locator('body')).not.toContainText(/\$\s?\d/);
+      await settle(page, world);
+      expectClean(world);
+    });
+
+    test('Deny with a note; a viewer of the property sees the request without the buttons', async ({ page, context }) => {
+      const world = await enter(page, server.origin, 'officeCameras');
+      await expect(bootCard(page)).toHaveCount(1, { timeout: 30_000 });
+      await bootCard(page).getByRole('button', { name: 'Deny' }).click();
+      const sheet = page.getByRole('dialog', { name: 'Deny the boot for KMD4821?' });
+      await sheet.getByLabel('Note for our boot team (optional)').fill('That is the new tenant in C-204.');
+      const decide = page.waitForRequest((r) => r.method() === 'POST' && r.url().endsWith('/decide'));
+      await sheet.getByRole('button', { name: 'Deny', exact: true }).click();
+      expect((await decide).postDataJSON()).toEqual({ decision: 'deny', note: 'That is the new tenant in C-204.' });
+      await expect(needs(page)).toContainText('Denied. KMD4821 will not be booted.');
+      await settle(page, world);
+      expectClean(world);
+
+      const viewerWorld = createWorld('officeCameras');
+      viewerWorld.authMe.properties = viewerWorld.authMe.properties.map((p: any) => ({ ...p, role: 'viewer' }));
+      const other = await context.newPage();
+      await enter(other, server.origin, viewerWorld);
+      await expect(bootCard(other)).toHaveCount(1, { timeout: 30_000 });
+      await expect(bootCard(other).getByRole('button', { name: 'Approve boot' })).toHaveCount(0);
+      await expect(bootCard(other)).toContainText('An admin or manager of the property answers this.');
+      await settle(other, viewerWorld);
+      expectClean(viewerWorld);
+    });
+
+    test('answered by email first: the dashboard says what is true, never flips', async ({ page }) => {
+      const world = await enter(page, server.origin, 'officeCameras');
+      await expect(bootCard(page)).toHaveCount(1, { timeout: 30_000 });
+      // Kurt denied it from the email while the page was open.
+      Object.assign(world.bootRequests[0], { status: 'denied', decided_via: 'email' });
+      await bootCard(page).getByRole('button', { name: 'Approve boot' }).click();
+      await page.getByRole('dialog', { name: /Approve the boot/ }).getByRole('button', { name: 'Approve boot' }).click();
+      await expect(needs(page)).toContainText('Already denied by email. KMD4821 will not be booted.');
+      expect(world.bootRequests[0].status).toBe('denied');
+      await settle(page, world);
+      expectClean(world);
+    });
+
+    for (const route of ['missing', 'error'] as const) {
+      test(`the boot request route ${route === 'missing' ? 'not deployed (404)' : 'failing (500)'}: the section hides quietly, Today works`, async ({ page }) => {
+        const world = createWorld('officeCameras');
+        world.bootRoute = route;
+        await enter(page, server.origin, world);
+        await expect(today(page)).toBeVisible({ timeout: 30_000 });
+        await expect(regs(page).locator('.ot-reg')).toHaveCount(1);
+        await expect(tile(page, 'waiting').locator('.ot-tile-n')).toHaveText('1');            // registrations only
+        await expect(tile(page, 'waiting')).toContainText('1 registration');
+        await expect(needs(page).getByTestId('boot-request')).toHaveCount(0);
+        await expect(page.getByTestId('today-cars').getByTestId('car-card')).toHaveCount(9);
+        await settle(page, world);
+        expectClean(world, [route === 'missing' ? '404 (Not Found)' : '500 (Internal Server Error)']);
+      });
+    }
+
+    test('the cars on the property: filter chips, plate or unit search, and a photo opens full screen', async ({ page }) => {
+      const world = await enter(page, server.origin, 'officeCameras');
+      const cars = page.getByTestId('today-cars');
+      await expect(cars.getByTestId('car-card')).toHaveCount(9, { timeout: 30_000 });
+      const filter = cars.getByRole('group', { name: 'Filter' });
+      await expect(filter.getByRole('button', { name: /^All 9$/ })).toHaveAttribute('aria-pressed', 'true');
+      await filter.getByRole('button', { name: /^No pass/ }).click();
+      const none = await cars.getByTestId('car-card').count();
+      expect(none).toBeGreaterThan(0);
+      for (let i = 0; i < none; i++) await expect(cars.getByTestId('car-card').nth(i)).toHaveAttribute('data-kind', 'none');
+      // The car with a boot request says so.
+      await expect(cars.getByTestId('car-card').filter({ hasText: 'KMD4821' })).toContainText('boot request waiting for you');
+      await filter.getByRole('button', { name: /^All/ }).click();
+      await cars.getByRole('searchbox', { name: 'Find a plate or unit' }).fill('mma-10');
+      await expect(cars.getByTestId('car-card')).toHaveCount(1);
+      await expect(cars.getByTestId('car-card')).toContainText('MMA1021');
+      await cars.getByRole('searchbox', { name: 'Find a plate or unit' }).fill('');
+      await shoot(page, 'office-today-cars', { world });
+
+      await cars.getByRole('button', { name: 'Open the photo of HBT2290 full screen' }).click();
+      await expect(viewer(page)).toBeVisible();
+      await expect(viewer(page).getByRole('heading', { name: 'HBT2290' })).toBeVisible();
+      await expect(page.getByTestId('photo-viewer-count')).toContainText('of 9');
+      await expect(viewer(page)).toContainText('Mayfield Entrance');
+      await viewer(page).getByRole('button', { name: 'Close' }).click();
+      await expect(viewer(page)).toHaveCount(0);
+      await expect(cars.getByRole('button', { name: 'Open the photo of HBT2290 full screen' })).toBeFocused();
+      await settle(page, world);
+      expectClean(world);
+    });
+
+    test('Vehicles: grouped by what needs action, a card opens the details beside the list', async ({ page }) => {
+      const world = await enter(page, server.origin, 'officeCameras');
+      await expect(today(page)).toBeVisible({ timeout: 30_000 });
+      await switchButton(page, 'Vehicles').click();
+      await expect(vehicles(page)).toBeVisible();
+      await expect(page.getByTestId('vehicles-group-none')).toContainText('No parking pass ·');
+      await expect(page.getByTestId('vehicles-group-pass')).toContainText('Parking pass ·');
+      await expect(vehicles(page).getByRole('complementary', { name: 'Selected car' })).toContainText('Pick a car');
+      await page.getByTestId('vehicles-group-none').getByRole('button', { name: /^HBT2290/ }).click();
+      const panel = page.getByTestId('vehicle-panel');
+      await expect(panel).toBeVisible();
+      await expect(panel.getByRole('heading', { name: 'HBT2290' })).toBeVisible();
+      await expect(panel.getByRole('button', { name: 'Hold this car' })).toBeVisible();
+      await expect(panel.getByRole('button', { name: 'Request a tow' })).toBeVisible();
+      await expect(panel.getByTestId('plate-timeline')).toBeVisible();
+      await shoot(page, 'office-vehicles-panel', { world });
+      // The List view keeps the groups.
+      await vehicles(page).getByRole('group', { name: 'Show as' }).getByRole('button', { name: 'List' }).click();
+      await expect(page.getByTestId('vehicles-group-none').locator('.oc-card.is-list').first()).toBeVisible();
+      // Search by the car.
+      await vehicles(page).getByRole('searchbox', { name: 'Find a plate, unit or car' }).fill('transit');
+      await expect(vehicles(page).getByTestId('car-card')).toHaveCount(1);
+      // Request a tow from the panel opens the composer with the plate.
+      await panel.getByRole('button', { name: 'Request a tow' }).click();
+      await expect(page.locator('.req-plate-input').first()).toHaveValue('HBT2290');
+      await settle(page, world);
+      expectClean(world);
+    });
+    test('no serious accessibility problems on Today, the viewer, the confirm sheet and Vehicles, in both themes', async ({ page }) => {
+      const world = await enter(page, server.origin, 'officeCameras');
+      await expect(bootCard(page)).toHaveCount(1, { timeout: 30_000 });
+      const scan = async (label: string, include: string) => {
+        for (const theme of ['light', 'dark'] as const) {
+          await setTheme(page, theme);
+          await settle(page, world);
+          const { violations } = await new AxeBuilder({ page }).include(include)
+            .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
+          const blocking = violations.filter((v) => v.impact === 'serious' || v.impact === 'critical')
+            .map((v) => ({ id: v.id, nodes: v.nodes.map((n) => n.target.join(' ')) }));
+          expect(blocking, `${label} · ${theme}`).toEqual([]);
+        }
+      };
+      await scan('Today', '#main-content');
+      await bootCard(page).getByRole('button', { name: /Open the 3 photos/ }).click();
+      await scan('viewer', '[data-testid="photo-viewer"]');
+      await page.keyboard.press('Escape');
+      await bootCard(page).getByRole('button', { name: 'Approve boot' }).click();
+      await scan('confirm', '[role="dialog"]');
+      await page.getByRole('dialog').getByRole('button', { name: 'Go back' }).click();
+      await switchButton(page, 'Vehicles').click();
+      await page.getByTestId('vehicles-group-none').getByRole('button', { name: /^HBT2290/ }).click();
+      await expect(page.getByTestId('vehicle-panel')).toBeVisible();
+      await scan('Vehicles', '#main-content');
+      expectClean(world);
+    });
+  });
+
+  test.describe('phone', () => {
+    test.use({ viewport: PHONE });
+
+    test('390 px: Today and Vehicles fit, the viewer works with a swipe', async ({ page }) => {
+      const world = await enter(page, server.origin, 'officeCameras');
+      await expect(bootCard(page)).toHaveCount(1, { timeout: 30_000 });
+      const width = await page.evaluate(() => document.documentElement.scrollWidth);
+      expect(width).toBeLessThanOrEqual(PHONE.width);
+      await shoot(page, 'office-today-phone', { world });
+      await bootCard(page).getByRole('button', { name: /Open the 3 photos/ }).click();
+      await expect(page.getByTestId('photo-viewer-count')).toContainText('Photo 1 of 3');
+      const stage = page.getByTestId('photo-viewer-stage');
+      const box = (await stage.boundingBox())!;
+      const y = box.y + box.height / 2;
+      await page.mouse.move(box.x + box.width - 40, y);
+      await page.mouse.down();
+      await page.mouse.move(box.x + 40, y, { steps: 6 });
+      await page.mouse.up();
+      await expect(page.getByTestId('photo-viewer-count')).toContainText('Photo 2 of 3');
+      await shoot(page, 'office-viewer-phone', { world, fullPage: false });
+      await page.keyboard.press('Escape');
+
+      await switchButton(page, 'Vehicles').click();
+      await expect(vehicles(page)).toBeVisible();
+      await page.getByTestId('vehicles-group-none').getByRole('button', { name: /^HBT2290/ }).click();
+      await expect(page.getByTestId('vehicles-group-none').getByTestId('vehicle-panel')).toBeVisible();   // under its group
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(PHONE.width);
+      await shoot(page, 'office-vehicles-phone', { world });
       await settle(page, world);
       expectClean(world);
     });

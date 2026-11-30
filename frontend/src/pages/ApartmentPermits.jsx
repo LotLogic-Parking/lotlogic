@@ -76,6 +76,11 @@ import { Tag } from './permits/parts.jsx';
 // at every width. `onCounts(counts)` hears `segmentCounts` after every load
 // and every decision, in both modes.
 //
+// `bare` (with `pendingOnly`, Today's "Needs your answer" card since
+// 2026-11-30): the rows without the card around them, which Today draws with
+// its boot requests above. Empty, it renders nothing (Today says "Nothing
+// waiting." once for both lists); loading and errors still show.
+//
 // `initialSegment` ('approved' on Vehicles at a property with no camera): the
 // full queue opened on that segment, with the URL left alone.
 
@@ -103,7 +108,7 @@ function replaceQuery(state) {
   } catch { /* history blocked: the view still works, it just will not survive a refresh */ }
 }
 
-export function ApartmentPermits({ property, onRequestTow, title = 'Visitor passes', pendingOnly = false, initialSegment = null, onCounts }) {
+export function ApartmentPermits({ property, onRequestTow, title = 'Visitor passes', pendingOnly = false, bare = false, initialSegment = null, onCounts }) {
   const propertyId = property?.id;
   const propertyName = property?.name || '';
   const cap = capOf(property);
@@ -523,7 +528,7 @@ export function ApartmentPermits({ property, onRequestTow, title = 'Visitor pass
         </ul>
       );
     } else if (waiting.length === 0) {
-      body = <p className="ot-empty">Nothing waiting.</p>;
+      body = bare ? null : <p className="ot-empty">Nothing waiting.</p>;
     } else {
       body = (
         <ul className="ot-regs">
@@ -560,7 +565,17 @@ export function ApartmentPermits({ property, onRequestTow, title = 'Visitor pass
             />,
           )}
           <div className="pq-sr" role="status" aria-live="polite">{announcement}</div>
-          {phoneDetail ? detail : (
+          {phoneDetail ? detail : bare ? (
+            <div className="ot-regs-bare" data-testid="today-registrations" aria-label={title} role="group">
+              {loaded && loadErr && (
+                <div className="pq-banner" role="status">
+                  Couldn't refresh the list — what's shown may be out of date.
+                  <button type="button" className="pq-btn pq-btn--quiet pq-btn--small" onClick={refresh}>Retry</button>
+                </div>
+              )}
+              {body}
+            </div>
+          ) : (
             <section className="ot-card" aria-labelledby="ot-regs-title" data-testid="today-registrations">
               <div className="ot-card-head">
                 <h2 id="ot-regs-title" className="ot-card-title">{title}</h2>

@@ -3976,6 +3976,275 @@
       .ot-pause-reason { display: block; }
     }
 
+    /* ══════════════════════════════════════════════════════════════════
+       Office dashboard redesign (2026-11-30; mockup approved by Gabe,
+       "the dashboard looks good"): the header's enforcement status, four
+       tiles, "Needs your answer" with boot requests (.ob-), the photo cards
+       (.oc-), Vehicles' groups and panel (.ov-), and the full-screen photo
+       viewer (.pv-). Status colours are tokens here, redefined for the light
+       theme below; on a photo a tag is always the solid light chip, which
+       reads on any picture. No fee or amount anywhere.
+       ══════════════════════════════════════════════════════════════════ */
+    :root {
+      --oc-red-bg: rgba(248,113,113,.18); --oc-red-ink: #FCA5A5;
+      --oc-amber-bg: rgba(251,191,36,.16); --oc-amber-ink: #FCD34D;
+      --oc-green-bg: rgba(74,222,128,.16); --oc-green-ink: #86EFAC;
+      --oc-blue-bg: rgba(96,165,250,.18); --oc-blue-ink: #BFDBFE;
+      --oc-boot-bg: rgba(251,146,60,.20); --oc-boot-ink: #FDBA74;
+      --oc-boot-wash: rgba(251,146,60,.07); --oc-boot-line: rgba(251,146,60,.35);
+      --oc-boot: #C2410C; --oc-boot-dark: #9A3412;
+      --oc-red-line: rgba(248,113,113,.55);
+      --oc-photo-bg: #1E293B;
+    }
+    .theme-light {
+      --oc-red-bg: #FEE2E2; --oc-red-ink: #7F1D1D;
+      --oc-amber-bg: #FEF3C7; --oc-amber-ink: #78350F;
+      --oc-green-bg: #DCFCE7; --oc-green-ink: #14532D;
+      --oc-blue-bg: #DBEAFE; --oc-blue-ink: #1E3A8A;
+      --oc-boot-bg: #FED7AA; --oc-boot-ink: #7C2D12;
+      --oc-boot-wash: #FFF7ED; --oc-boot-line: #FED7AA;
+      --oc-red-line: #FCA5A5;
+    }
+
+    /* The status tag: a pill with the words; the colour is the second cue. */
+    .oc-chip {
+      display: inline-flex; align-items: center; flex: 0 0 auto; padding: 4px 10px; border-radius: 999px;
+      font-size: 12px; font-weight: 700; line-height: 1.3; white-space: nowrap;
+      background: var(--oc-blue-bg); color: var(--oc-blue-ink);
+    }
+    .oc-chip.is-none, .oc-chip.is-red { background: var(--oc-red-bg); color: var(--oc-red-ink); }
+    .oc-chip.is-soon, .oc-chip.is-amber { background: var(--oc-amber-bg); color: var(--oc-amber-ink); }
+    .oc-chip.is-pass, .oc-chip.is-green { background: var(--oc-green-bg); color: var(--oc-green-ink); }
+    .oc-chip.is-wait, .oc-chip.is-info { background: var(--oc-blue-bg); color: var(--oc-blue-ink); }
+    .oc-chip.is-boot { background: var(--oc-boot-bg); color: var(--oc-boot-ink); text-transform: uppercase; letter-spacing: .04em; }
+    /* On a photo: the light theme's solid chips, in both themes. */
+    .oc-chip--on, .pv-chip { box-shadow: 0 1px 2px rgba(2,6,23,.35); }
+    .oc-chip--on.is-none, .pv-chip.is-none { background: #FEE2E2; color: #7F1D1D; }
+    .oc-chip--on.is-soon, .pv-chip.is-soon { background: #FEF3C7; color: #78350F; }
+    .oc-chip--on.is-pass, .pv-chip.is-pass { background: #DCFCE7; color: #14532D; }
+    .oc-chip--on.is-wait, .pv-chip.is-wait { background: #DBEAFE; color: #1E3A8A; }
+
+    /* ── The header: address · tow company, and the enforcement status ── */
+    .ot-enf {
+      display: inline-flex; align-items: center; gap: 8px; flex: 0 0 auto; padding: 6px 12px; border-radius: 999px;
+      font-size: 13px; font-weight: 700; line-height: 1.3; background: var(--oc-green-bg); color: var(--oc-green-ink);
+    }
+    .ot-enf-dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+    .ot-enf.is-paused { background: var(--accent); color: var(--on-accent); }
+    .ot-enf.is-starts { background: var(--bg-inset); color: var(--text-secondary); border: 1px solid var(--border); }
+    @media (max-width: 640px) { .ot-enf { order: 1; } .ot-head-tools { order: 2; } }
+
+    /* ── Tiles: four across on a laptop when the cameras tile shows ── */
+    @media (min-width: 1024px) { .ot-tiles--4 { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+    .ot-tile-of { font-size: 22px; font-weight: 700; color: var(--text-secondary); }
+    .ot-tile.is-warn .ot-tile-s { color: var(--oc-boot-ink); font-weight: 600; }
+    .theme-light .ot-tile.is-warn .ot-tile-s { color: #B45309; }
+
+    /* ── Needs your answer ── */
+    .ot-sec-title { margin: 0; font-size: 18px; font-weight: 800; line-height: 1.3; color: var(--text-primary); }
+    .ot-needs-head { display: flex; align-items: center; gap: 10px; }
+    .ot-count {
+      display: inline-flex; align-items: center; justify-content: center; min-width: 24px; padding: 2px 10px; border-radius: 999px;
+      background: var(--oc-blue-bg); color: var(--oc-blue-ink); font-size: 12px; font-weight: 800; font-variant-numeric: tabular-nums;
+    }
+    .ot-needs-note { margin: 0; padding: 12px 20px; font-size: 14px; font-weight: 700; color: var(--text-primary); background: var(--bg-inset); border-bottom: 1px solid var(--border); }
+    .ot-needs .ot-regs-bare .pq-empty { margin: 16px; }
+    .ot-needs .ot-regs-bare:empty { display: none; }
+    .ot-needs .ot-empty { border-top: 1px solid var(--border-subtle); }
+    .ot-needs .ot-regs-bare + .ot-empty { border-top: 0; }
+    /* Registration rows: the bigger photo the mockup asks for, and their tag. */
+    .ot-needs .ot-reg { padding: 16px 20px; }
+    .ot-needs .ot-reg + .ot-reg, .ot-needs .ob-list + .ot-regs-bare .ot-reg:first-child { border-top: 1px solid var(--border-subtle); }
+    .ot-needs .ot-reg-doc .pq-thumb { width: 120px; height: 84px; border-radius: 10px; }
+    .ot-reg-kind { flex: 0 0 auto; align-self: center; display: flex; }
+    @media (max-width: 640px) {
+      .ot-needs .ot-reg { padding: 14px 16px; }
+      .ot-needs .ot-reg-doc .pq-thumb { width: 96px; height: 68px; }
+      .ot-reg-kind { order: -1; flex: 1 1 100%; align-self: flex-start; }
+    }
+
+    /* Boot requests: the orange wash, the big photo, the answer buttons. */
+    .ob-list { list-style: none; margin: 0; padding: 0; }
+    .ob-req {
+      display: flex; flex-wrap: wrap; gap: 16px 20px; padding: 20px;
+      background: var(--oc-boot-wash); border-bottom: 1px solid var(--oc-boot-line);
+    }
+    .ob-req.is-past { opacity: .75; }
+    .ob-photo.ls-thumb { flex: 0 0 280px; width: 280px; height: 190px; border-radius: 12px; border: 0; background: var(--oc-photo-bg); position: relative; }
+    .ob-photo-plate {
+      position: absolute; left: 12px; bottom: 12px; padding: 4px 10px; border-radius: 6px; background: #FFFFFF; color: #0F172A;
+      font-family: 'DM Mono', ui-monospace, 'Courier New', monospace; font-size: 15px; font-weight: 600; letter-spacing: .06em;
+    }
+    .ob-photo-hint {
+      position: absolute; right: 10px; top: 10px; padding: 4px 8px; border-radius: 6px;
+      background: rgba(15,23,42,.72); color: #FFFFFF; font-size: 12px; font-weight: 600;
+    }
+    .ob-main { flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+    .ob-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .ob-exp { font-size: 13px; line-height: 1.4; color: var(--text-secondary); }
+    .ob-plate { font-family: 'DM Mono', ui-monospace, 'Courier New', monospace; font-size: 26px; font-weight: 600; letter-spacing: .04em; color: var(--text-primary); }
+    .ob-reason { font-size: 15px; font-weight: 700; line-height: 1.4; color: var(--text-primary); }
+    .ob-notes { font-size: 15px; line-height: 1.45; color: var(--text-primary); overflow-wrap: anywhere; white-space: pre-line; }
+    .ob-sent { font-size: 13px; line-height: 1.4; color: var(--text-secondary); }
+    .ob-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 6px; }
+    .ob-who { font-size: 13px; font-weight: 700; color: var(--text-secondary); }
+    .pq-btn.ob-approve { background: var(--oc-boot); border-color: var(--oc-boot); color: #FFFFFF; min-width: 140px; }
+    .pq-btn.ob-approve:hover { background: var(--oc-boot-dark); border-color: var(--oc-boot-dark); }
+    .pq-btn.ob-deny { background: var(--bg-card); min-width: 104px; }
+    .ob-seen { flex: 1 1 100%; min-width: 0; }
+    .ob-note-input {
+      width: 100%; box-sizing: border-box; margin: 4px 0 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px;
+      background: var(--bg-inset); color: var(--text-primary); font: inherit; font-size: 15px; resize: vertical;
+    }
+    .ob-sheet-acts .pq-btn.ob-approve, .ob-sheet-acts .pq-btn--primary { flex-grow: 2; }
+    @media (max-width: 640px) {
+      .ob-req { padding: 16px; }
+      .ob-photo.ls-thumb { flex: 1 1 100%; width: 100%; height: auto; aspect-ratio: 3 / 2; }
+      .ob-acts .pq-btn { flex: 1 1 0; }
+    }
+
+    /* ── The photo frame as a button (Photo.jsx onOpen) ── */
+    .ls-thumb--btn { position: relative; padding: 0; font: inherit; color: inherit; cursor: zoom-in; }
+    .ls-thumb--btn:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+    .ls-thumb--btn:hover .ls-thumb-img { filter: brightness(1.06); }
+
+    /* ── On the property now: filters, search and the photo cards ── */
+    .oc-here { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+    .oc-here-head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+    .oc-here-head .ot-sec-title { flex: 1 1 200px; }
+    .oc-filters { display: flex; flex-wrap: wrap; gap: 6px; }
+    .oc-filter {
+      min-height: 40px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg-card);
+      color: var(--text-primary); font-family: inherit; font-size: 13px; font-weight: 700; cursor: pointer; white-space: nowrap;
+    }
+    .oc-filter[aria-pressed="true"] { background: var(--text-primary); border-color: var(--text-primary); color: var(--bg-card); }
+    .oc-filter-n { font-variant-numeric: tabular-nums; opacity: .85; }
+    .oc-search {
+      display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 12px; box-sizing: border-box;
+      background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px; color: var(--text-secondary);
+    }
+    .oc-search:focus-within { border-color: var(--accent); outline: 2px solid var(--accent-line); }
+    .oc-search input {
+      flex: 1 1 auto; min-width: 0; width: 160px; border: 0; outline: none; background: transparent;
+      color: var(--text-primary); font: inherit; font-size: 15px;
+    }
+    .oc-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 16px; }
+    .oc-grid--sm { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 14px; }
+    .oc-card {
+      display: flex; flex-direction: column; min-width: 0; overflow: hidden;
+      background: var(--bg-card); border: 1px solid var(--border); border-radius: 14px;
+    }
+    .oc-card.is-selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+    .oc-grid--sm .oc-card.is-none { border: 2px solid var(--oc-red-line); }
+    .oc-photo.ls-thumb { position: relative; width: 100%; height: 170px; border: 0; border-radius: 0; background: var(--oc-photo-bg); }
+    .oc-grid--sm .oc-photo.ls-thumb { height: 150px; }
+    .oc-photo .oc-chip--on { position: absolute; left: 10px; top: 10px; }
+    .oc-body { display: flex; flex-direction: column; gap: 4px; padding: 14px 16px; min-width: 0; text-align: left; }
+    .oc-body--btn { width: 100%; flex: 1 1 auto; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+    .oc-body--btn:hover { background: var(--bg-inset); }
+    .oc-body--btn:focus-visible { outline: 3px solid var(--accent); outline-offset: -3px; }
+    .oc-top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; min-width: 0; }
+    .oc-plate { font-family: 'DM Mono', ui-monospace, 'Courier New', monospace; font-size: 19px; font-weight: 600; letter-spacing: .04em; color: var(--text-primary); overflow-wrap: anywhere; }
+    .oc-seen { flex: 0 0 auto; font-size: 13px; color: var(--text-secondary); white-space: nowrap; }
+    .oc-line { font-size: 14px; line-height: 1.4; color: var(--text-secondary); overflow-wrap: anywhere; }
+    .oc-empty { background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px; }
+    .oc-card--skel { padding-bottom: 14px; gap: 12px; }
+    .oc-card--skel .ot-skel--name { margin: 0 16px; width: 60%; height: 14px; }
+    .oc-skel-photo { height: 150px; border-radius: 0; }
+    @media (max-width: 640px) {
+      .oc-here-head .oc-search { flex: 1 1 100%; }
+      .oc-filters { flex-wrap: nowrap; overflow-x: auto; max-width: 100%; padding-bottom: 2px; }
+      .oc-grid, .oc-grid--sm { grid-template-columns: repeat(auto-fill, minmax(min(100%, 160px), 1fr)); gap: 10px; }
+      .oc-photo.ls-thumb, .oc-grid--sm .oc-photo.ls-thumb { height: auto; aspect-ratio: 4 / 3; }
+      .oc-body { padding: 10px 12px; }
+      .oc-plate { font-size: 16px; }
+      .oc-line { font-size: 13px; }
+      .oc-photo .oc-chip--on { left: 6px; top: 6px; font-size: 11px; padding: 3px 8px; }
+    }
+    /* List view on Vehicles: one row per car. */
+    .oc-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+    .oc-card.is-list { flex-direction: row; align-items: stretch; }
+    .oc-card.is-list .oc-photo.ls-thumb { flex: 0 0 120px; width: 120px; height: 80px; }
+    .oc-card.is-list .oc-body { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+    .oc-card.is-list .oc-top { flex: 1 1 200px; justify-content: flex-start; }
+    .oc-card.is-list .oc-line { flex: 1 1 220px; }
+
+    /* ── Vehicles ── */
+    .ov-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 16px; }
+    .ov-search { flex: 1 1 260px; min-height: 48px; border-radius: 12px; }
+    .ov-view { flex: 0 0 auto; }
+    .ov-layout { display: flex; flex-direction: column; gap: 24px; }
+    .ov-layout.is-wide { flex-direction: row; align-items: flex-start; }
+    .ov-groups { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 24px; }
+    .ov-group { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+    .ov-group-title { margin: 0; display: flex; align-items: center; gap: 10px; font-size: 17px; font-weight: 800; color: var(--text-primary); }
+    .ov-dot { width: 10px; height: 10px; border-radius: 50%; background: #16A34A; }
+    .ov-dot.is-none { background: #DC2626; }
+    .ov-dot.is-soon { background: #D97706; }
+    .ov-dot.is-wait { background: var(--accent); }
+    .ov-side {
+      flex: 0 0 360px; position: sticky; top: calc(72px + env(safe-area-inset-top)); max-height: calc(100vh - 96px); overflow: auto;
+      background: var(--bg-card); border: 1px solid var(--border); border-radius: 16px;
+    }
+    .ov-side-empty { margin: 0; padding: 24px 20px; font-size: 14px; line-height: 1.5; color: var(--text-secondary); }
+    .ov-group .ov-panel { background: var(--bg-card); border: 1px solid var(--accent); border-radius: 16px; overflow: hidden; }
+    .ov-panel-photo.ls-thumb { position: relative; width: 100%; height: 220px; border: 0; border-radius: 0; background: var(--oc-photo-bg); }
+    .ov-panel-photo .ob-photo-hint { top: auto; bottom: 10px; }
+    .ov-panel-body { display: flex; flex-direction: column; gap: 14px; padding: 18px 20px; }
+    .ov-panel-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+    .ov-panel-plate { margin: 0; flex: 1 1 auto; font-family: 'DM Mono', ui-monospace, 'Courier New', monospace; font-size: 26px; font-weight: 600; letter-spacing: .04em; color: var(--text-primary); }
+    .ov-panel-close { margin-left: auto; }
+    .ov-panel-line { margin: 0; font-size: 14px; color: var(--text-secondary); }
+    .ov-strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+    .ov-strip-photo.ls-thumb { width: 100%; height: 54px; border-radius: 8px; background: var(--oc-photo-bg); }
+    .ov-panel-acts { display: flex; flex-wrap: wrap; gap: 8px; }
+    .ov-panel-acts .pq-btn { flex: 1 1 120px; min-height: 44px; font-size: 14px; }
+    .ov-panel-details.ls-panel { padding: 0; border: 0; background: none; }
+    @media (max-width: 640px) { .ov-panel-photo.ls-thumb { height: auto; aspect-ratio: 4 / 3; } .ov-panel-body { padding: 14px 16px; } }
+
+    /* ── The full-screen photo viewer (ui/PhotoViewer.jsx): always dark ── */
+    .pv {
+      position: fixed; inset: 0; z-index: 3000; display: flex; flex-direction: column; gap: 16px; box-sizing: border-box;
+      padding: max(20px, env(safe-area-inset-top)) 28px max(20px, env(safe-area-inset-bottom));
+      background: rgba(2,6,23,.96); color: #FFFFFF; outline: none;
+    }
+    .pv-top { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
+    .pv-plate { margin: 0; font-family: 'DM Mono', ui-monospace, 'Courier New', monospace; font-size: 26px; font-weight: 600; letter-spacing: .06em; color: #FFFFFF; }
+    .pv-cap { flex: 1 1 200px; min-width: 0; font-size: 15px; color: #CBD5E1; }
+    .pv-dl { font-size: 14px; font-weight: 700; color: #93C5FD; }
+    .pv-dl:hover { color: #BFDBFE; }
+    .pv-close, .pv-arrow, .pv-zoom button {
+      display: inline-flex; align-items: center; justify-content: center; border: 0; color: #FFFFFF; cursor: pointer; font: inherit;
+    }
+    .pv-close { width: 48px; height: 48px; border-radius: 50%; background: rgba(255,255,255,.12); }
+    .pv-arrow { flex: 0 0 56px; width: 56px; height: 56px; border-radius: 50%; background: rgba(255,255,255,.14); }
+    .pv-close:hover, .pv-arrow:hover { background: rgba(255,255,255,.24); }
+    .pv-close:focus-visible, .pv-arrow:focus-visible, .pv-zoom button:focus-visible, .pv-thumb:focus-visible, .pv-dl:focus-visible { outline: 3px solid #93C5FD; outline-offset: 2px; }
+    .pv-main { flex: 1 1 auto; min-height: 0; display: flex; align-items: center; gap: 16px; }
+    .pv-frame { position: relative; flex: 1 1 auto; height: 100%; min-width: 0; border-radius: 12px; background: #0F172A; overflow: hidden; }
+    .pv-stage { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; touch-action: pan-y pinch-zoom; user-select: none; }
+    .pv-stage.is-zoomed { display: block; overflow: auto; touch-action: auto; }
+    .pv-img { display: block; max-width: 100%; max-height: 100%; object-fit: contain; }
+    .pv-empty { margin: 0; font-size: 15px; color: #CBD5E1; }
+    .pv-zoom { position: absolute; right: 16px; bottom: 16px; display: flex; gap: 6px; }
+    .pv-zoom button { width: 44px; height: 44px; border-radius: 10px; background: rgba(15,23,42,.8); font-size: 20px; }
+    .pv-zoom button:disabled { opacity: .4; cursor: default; }
+    .pv-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+    .pv-count { flex: 0 0 auto; font-size: 14px; color: #94A3B8; }
+    .pv-strip { flex: 1 1 auto; display: flex; justify-content: flex-end; gap: 10px; overflow-x: auto; }
+    .pv-thumb { flex: 0 0 auto; padding: 0; border: 2px solid transparent; border-radius: 10px; background: none; cursor: pointer; }
+    .pv-thumb.is-current { border-color: #3B82F6; }
+    .pv-thumb-frame.ls-thumb { width: 112px; height: 70px; border: 0; border-radius: 8px; background: #1E293B; }
+    @media (max-width: 640px) {
+      .pv { padding-left: 12px; padding-right: 12px; gap: 12px; }
+      .pv-plate { font-size: 20px; }
+      .pv-cap { flex-basis: 100%; order: 3; font-size: 13px; }
+      .pv-close { margin-left: auto; }
+      .pv-arrow { display: none; }
+      .pv-hint { display: none; }
+      .pv-thumb-frame.ls-thumb { width: 72px; height: 48px; }
+    }
+
     /* The Pause enforcement sheet (.ps-, src/pages/office/PauseSheet.jsx):
        four choices as full-width rows, the reason, then the box that says
        exactly what will happen. */
