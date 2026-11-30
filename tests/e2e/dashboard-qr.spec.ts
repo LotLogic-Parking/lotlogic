@@ -172,8 +172,8 @@ async function mountPropertyDetail(
   const detail = page.locator('#qr-harness');
   // A manager's page has no chip row until "More" opens (2026-11-11); it opens
   // on Today (2026-11-17). An admin (section 'all') still has chips.
-  // An admin at an apartment gets the simplified page (2026-11-30), where `all` opens Settings.
-  await expect(detail.locator('[data-testid="pd-section-chips"], [data-testid="office-today"], [data-testid="property-simple"]').first()).toBeVisible();
+  // An admin at an apartment gets LotLogic's screen (2026-11-30), where `all` opens More › Settings.
+  await expect(detail.locator('[data-testid="pd-section-chips"], [data-testid="office-today"], [data-testid="property-simple"], [data-testid="property-office-admin"]').first()).toBeVisible();
   return detail;
 }
 

@@ -6,7 +6,7 @@ import { PhotoFrame } from '../lot/Photo.jsx';
 import { createBootRequest, listBootCandidates, listBootRequests, uploadBootRequestPhoto } from '../../lib/requestsApi.js';
 import { bootPhotos, reasonLabel, sentLine } from '../../lib/bootRequests.js';
 import {
-  addPhotos, addPhotosNote, CANDIDATE_HOURS, candidatePhoto, candidatePhotos, candidatePlate, candidateStatus, cleanCandidates,
+  addPhotos, addPhotosNote, CANDIDATE_HOURS, candidatePhoto, candidatePhotoLabel, candidatePhotos, candidatePlate, candidateStatus, cleanCandidates,
   cleanSent, decidedLine, defaultPropertyId, filterCandidates, loadErrorText, MAX_PHOTOS, NOTES_MAX, openRequestChip, patchPhoto,
   photoPercent, photosCountLine, reasonOptions, removePhoto, requestStatus, seenLine, sendBody, sendError, sendState, SENT_REFRESH_MS, sentFlash,
   suggestedReason, upsertSent, uploadErrorText,
@@ -71,7 +71,7 @@ function newDraft({ propertyId, candidate = null, plate = '' }) {
 }
 
 // ── one car the cameras saw ──
-function CandidateCard({ c, now, onOpen, onPhoto }) {
+function CandidateCard({ c, now, onOpen, onPhoto, cameraFree = false }) {
   const plate = candidatePlate(c);
   const status = candidateStatus(c, now);
   const open = openRequestChip(c, now);
@@ -84,7 +84,7 @@ function CandidateCard({ c, now, onOpen, onPhoto }) {
         plate={plate}
         className="oc-photo"
         onOpen={hasPhoto ? onPhoto : null}
-        openLabel={`Open the camera photo of ${plate} full screen`}
+        openLabel={candidatePhotoLabel(plate, { cameraFree })}
       >
         <span className={`oc-chip oc-chip--on is-${status.key}`} aria-hidden="true">{status.text}</span>
       </PhotoFrame>
@@ -267,9 +267,14 @@ function RequestSheet({ draft, sent, now, onClose, onChange, onAddFiles, onRemov
   );
 }
 
-export default function BootRequestsSection({ properties }) {
+// `cameraFree`: no camera word in the car cards' names (LotLogic's property
+// screen, Gabe 2026-11-30: "dont want cameras on there"). `remember` false:
+// the picked property is not stored, so a section scoped to one property
+// (that screen's "Send a boot request") leaves the Enforcement tab's choice
+// alone. The defaults are the Enforcement tab's.
+export default function BootRequestsSection({ properties, cameraFree = false, remember = true }) {
   const list = Array.isArray(properties) ? properties.filter(p => p && p.id != null) : [];
-  const [pid, setPid] = useState(() => defaultPropertyId(list, readStored()));
+  const [pid, setPid] = useState(() => defaultPropertyId(list, remember ? readStored() : ''));
   const [cands, setCands] = useState(null);
   const [candErr, setCandErr] = useState('');
   const [sent, setSent] = useState(null);
@@ -293,7 +298,7 @@ export default function BootRequestsSection({ properties }) {
   // The list arrives after the first render: pick the only property, or the remembered one.
   const ids = list.map(p => String(p.id)).join('|');
   useEffect(() => {
-    setPid(prev => (prev && list.some(p => String(p.id) === prev) ? prev : defaultPropertyId(list, readStored())));
+    setPid(prev => (prev && list.some(p => String(p.id) === prev) ? prev : defaultPropertyId(list, remember ? readStored() : '')));
   }, [ids]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const loadCandidates = useCallback(async () => {
@@ -339,10 +344,10 @@ export default function BootRequestsSection({ properties }) {
     setCands(null); setCandErr(''); setSent(null); setSentErr(''); setQ(''); setFlash(''); setShowAll(false); setOpenKey(null);
     setDrafts(d => { Object.values(d).forEach(revokeAll); return {}; });
     if (!pid) return;
-    writeStored(pid);
+    if (remember) writeStored(pid);
     loadCandidates();
     loadSent();
-  }, [pid, loadCandidates, loadSent]);
+  }, [pid, loadCandidates, loadSent, remember]);
 
   // The sent list again every 30 s while the page is in view, and on coming back to it.
   useEffect(() => {
@@ -541,7 +546,7 @@ export default function BootRequestsSection({ properties }) {
                 {shown.map(c => {
                   const photo = candidatePhoto(c, now);
                   return (
-                    <CandidateCard key={c.normalized_plate || c.plate} c={c} now={now}
+                    <CandidateCard key={c.normalized_plate || c.plate} c={c} now={now} cameraFree={cameraFree}
                       onOpen={() => openCandidate(c)}
                       onPhoto={() => photo && openViewer(candidatePhotos(shown, now), photo.key)} />
                   );

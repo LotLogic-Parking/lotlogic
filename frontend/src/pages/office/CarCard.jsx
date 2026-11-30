@@ -13,13 +13,15 @@ import { carKind, carLine, carStatus, seenLabel } from '../../lib/officeCars.js'
 // `statusText` / `lineText` (the property page for LotLogic and the tow
 // company, lib/propertyPage.js): their own words in place of the office's
 // ("Waiting for approval", not "Waiting for you"). The office passes neither.
+// `audience` ('office' by default; 'lotlogic' on LotLogic's own Today /
+// Vehicles): the words lib/officeCars.js has for who is reading.
 
-export function CarCard({ row, now, bootRequest = null, onOpenPhoto, onSelect = null, selected = false, list = false, panelId, statusText = null, lineText = null }) {
+export function CarCard({ row, now, bootRequest = null, onOpenPhoto, onSelect = null, selected = false, list = false, panelId, statusText = null, lineText = null, audience = 'office' }) {
   const kind = carKind(row, now);
-  const status = statusText ? { ...carStatus(row, now), text: statusText } : carStatus(row, now);
+  const status = statusText ? { ...carStatus(row, now, { audience }), text: statusText } : carStatus(row, now, { audience });
   const plate = String(row?.plate ?? '').trim() || '—';
   const seen = seenLabel(row?.entered_at, now);
-  const line = lineText ?? carLine(row, now, { bootRequest });
+  const line = lineText ?? carLine(row, now, { bootRequest, audience });
   const body = (
     <>
       <span className="oc-top">

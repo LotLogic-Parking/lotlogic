@@ -64,9 +64,11 @@ const num = (v) => (Number.isFinite(v) ? v : null);
  * @param {number|null} [p.boots]   boot requests waiting for an answer; null when the office has none to show
  *                                  (not loaded, or the route is not there): the tile then counts registrations only
  * @param {number} [p.now]
+ * @param {'office'|'lotlogic'} [p.audience] 'lotlogic': LotLogic's own Today, where the second tile is
+ *                                  "Waiting for an answer" (the office answers), not "Waiting for you"
  * @returns {Array<{id: 'onsite'|'waiting'|'enforced', label: string, value: string, sub: string, tone: 'plain'|'attention'|'warn', of?: number}>}
  */
-export function todayTiles({ presence, counts = null, permitsRows = null, summary, cameras, goLiveDate = null, boots = null, now = Date.now() }) {
+export function todayTiles({ presence, counts = null, permitsRows = null, summary, cameras, goLiveDate = null, boots = null, now = Date.now(), audience = 'office' }) {
   const queue = counts || (Array.isArray(permitsRows) ? segmentCounts(permitsRows, '', now) : null);
 
   const hasCameras = typeof presence?.has_cameras === 'boolean' ? presence.has_cameras : cameras !== false;
@@ -88,7 +90,7 @@ export function todayTiles({ presence, counts = null, permitsRows = null, summar
   if (bootN > 0) parts.push(plural(bootN, 'boot request', 'boot requests'));
   if (regs > 0) parts.push(plural(regs, 'registration', 'registrations'));
   const waiting = {
-    id: 'waiting', label: 'Waiting for you', value: total === null ? DASH : String(total),
+    id: 'waiting', label: audience === 'lotlogic' ? 'Waiting for an answer' : 'Waiting for you', value: total === null ? DASH : String(total),
     sub: total === null ? '' : total === 0 ? 'nothing to answer' : parts.join(' · '),
     tone: total > 0 ? 'attention' : 'plain',
   };

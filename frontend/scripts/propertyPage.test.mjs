@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  ATTENTION_PREVIEW, CAR_STATUS_TEXT, PP_TABS, allowedView, attentionShown, bottomNavItems, buildAttention, buildHistory,
+  ATTENTION_PREVIEW, CAR_STATUS_TEXT, LOTLOGIC_TABS, PLACE_TITLES, PP_TABS, allowedView, attentionShown, bottomNavItems, buildAttention, buildHistory,
   carLineFor, checkVerdict, headerLine, historyViewsFor, moreItemsFor, nowChips, nowViewsFor, pageModeFor, pagePolls, reviewEvents, reviewPlates, stuckPlates,
   requestsBadgeKey, reviewLabel, viewForSection, whenLabel,
 } from '../src/lib/propertyPage.js';
@@ -20,12 +20,18 @@ const longTerm = (unit, status = 'approved') => ({ kind: 'long_term', status, un
 
 const BANNED = /\b(residents?|visitors?|guests?|permanent|temporary|drivers?|cameras?)\b|\$/i;
 
-test('pageModeFor: the office, Stevenson\'s and truck plazas keep their pages; everyone else gets the simple one', () => {
+test('pageModeFor: which login gets which page (docs/property-page.md "Who gets which page")', () => {
+  // The leasing office (owner, not a platform admin): Today / Vehicles.
   assert.equal(pageModeFor({ propertyType: 'apartment', isOwner: true }), 'office');
+  // Stevenson's: the classic page for every owner session, the platform admin's included.
   assert.equal(pageModeFor({ propertyType: 'apartment', isOwner: true, classic: true }), 'classic');
   assert.equal(pageModeFor({ propertyType: 'apartment', isOwner: true, platformAdmin: true, classic: true }), 'classic');
-  assert.equal(pageModeFor({ propertyType: 'apartment', isOwner: true, platformAdmin: true }), 'simple');
-  assert.equal(pageModeFor({ propertyType: 'apartment', isOwner: false }), 'simple');            // the tow company, View as Partner
+  // A platform admin at an apartment (Gabe, 2026-11-30: "Office screen is our page"): the office's
+  // Today / Vehicles with LotLogic's places behind More.
+  assert.equal(pageModeFor({ propertyType: 'apartment', isOwner: true, platformAdmin: true }), 'lotlogic');
+  // The tow company, and "View as Partner" (the session's role is 'partner': isOwner and platformAdmin false).
+  assert.equal(pageModeFor({ propertyType: 'apartment', isOwner: false }), 'simple');
+  assert.equal(pageModeFor({ propertyType: 'apartment', isOwner: false, platformAdmin: false }), 'simple');
   assert.equal(pageModeFor({ propertyType: 'apartment', isOwner: false, classic: true }), 'simple');
   assert.equal(pageModeFor({ propertyType: 'truck_plaza', isOwner: true, platformAdmin: true }), 'plaza');
   assert.equal(pageModeFor({ propertyType: 'truck_plaza', isOwner: false }), 'plaza');
@@ -39,6 +45,61 @@ test('tabs, views and the More menu, per role', () => {
   assert.deepEqual(historyViewsFor({ isPartner: true }).map(v => v.id), ['activity']);
   assert.deepEqual(moreItemsFor({ isOwner: true }).map(i => i.id), ['requests', 'review', 'stuck']);
   assert.deepEqual(moreItemsFor({ isPartner: true }).map(i => i.id), ['requests']);
+});
+
+test('LotLogic\'s screen: Today | Vehicles, and More holds seven places, none of them cameras', () => {
+  assert.deepEqual(LOTLOGIC_TABS, ['today', 'vehicles']);
+  const items = moreItemsFor({ lotlogic: true, isOwner: true });
+  assert.deepEqual(items.map(i => [i.id, i.label]), [
+    ['settings', 'Settings'],
+    ['review', 'Plate reads to check'],
+    ['stuck', 'Tow notices not sent'],
+    ['requests', 'Requests'],
+    ['passes', 'Parking passes'],
+    ['history', 'History'],
+    ['boots', 'Send a boot request'],
+  ]);
+  for (const i of items) {
+    assert.doesNotMatch(`${i.id} ${i.label}`, /camera/i);
+    assert.doesNotMatch(i.label, BANNED);
+    assert.equal(PLACE_TITLES[i.id], i.label, i.id);
+  }
+  // The simplified page's More does not change.
+  assert.deepEqual(moreItemsFor({ isOwner: true }).map(i => i.id), ['requests', 'review', 'stuck']);
+});
+
+test('viewForSection on LotLogic\'s screen: old sections and deep links land on Today, Vehicles or a place', () => {
+  const L = { lotlogic: true };
+  assert.deepEqual(viewForSection('now', L), { view: 'today' });
+  assert.deepEqual(viewForSection('today', L), { view: 'today' });
+  assert.deepEqual(viewForSection('passes', L), { view: 'vehicles' });
+  assert.deepEqual(viewForSection('live', L), { view: 'vehicles' });
+  assert.deepEqual(viewForSection('log', L), { view: 'passes' });
+  assert.deepEqual(viewForSection('history', L), { view: 'history', sub: 'activity' });
+  assert.deepEqual(viewForSection('traffic', L), { view: 'history', sub: 'visits' });
+  assert.deepEqual(viewForSection('requests', L), { view: 'requests' });
+  assert.deepEqual(viewForSection('review', L), { view: 'review' });
+  assert.deepEqual(viewForSection('stuck', L), { view: 'stuck' });
+  assert.deepEqual(viewForSection('boots', L), { view: 'boots' });
+  // Settings has no camera setup here: a link to the old Cameras chip opens Settings.
+  for (const s of ['all', 'qr', 'settings', 'cameras']) assert.deepEqual(viewForSection(s, L), { view: 'settings' }, s);
+  assert.equal(viewForSection('lotstatus', L), null);
+  assert.equal(viewForSection('nope', L), null);
+  // Without the flag, the simplified page's map is unchanged.
+  assert.deepEqual(viewForSection('passes'), { view: 'now', sub: 'list' });
+  assert.equal(viewForSection('boots'), null);
+});
+
+test('allowedView on LotLogic\'s screen: Today, Vehicles and the More places; anything else is Today', () => {
+  const L = { lotlogic: true, isOwner: true };
+  for (const v of ['today', 'vehicles', 'settings', 'review', 'stuck', 'requests', 'passes', 'boots']) {
+    assert.deepEqual(allowedView({ view: v }, L), { view: v }, v);
+  }
+  assert.deepEqual(allowedView({ view: 'history', sub: 'visits' }, L), { view: 'history', sub: 'visits' });
+  assert.deepEqual(allowedView({ view: 'history', sub: 'nope' }, L), { view: 'history', sub: 'activity' });
+  assert.deepEqual(allowedView({ view: 'requests', request: 'r1' }, L), { view: 'requests', request: 'r1' });
+  for (const v of ['now', 'cameras', 'nope']) assert.deepEqual(allowedView({ view: v }, L), { view: 'today' }, v);
+  assert.deepEqual(allowedView(null, L), { view: 'today' });
 });
 
 test('viewForSection: every old section lands somewhere', () => {
@@ -284,6 +345,18 @@ test('pagePolls: the page stops a read while the open view reads it itself and h
   // Requests polls its own list every 30 s.
   assert.deepEqual(pagePolls({ view: 'requests' }), { ...all, requests: false });
   assert.deepEqual(pagePolls(null), all);
+});
+
+test('pagePolls on LotLogic\'s screen: Today and Vehicles read the cars, pauses and boot requests themselves', () => {
+  const L = { lotlogic: true };
+  const base = { presence: false, boots: false, pauses: false };
+  assert.deepEqual(pagePolls({ view: 'today' }, L), { ...base, permits: false, requests: true });
+  assert.deepEqual(pagePolls({ view: 'vehicles' }, L), { ...base, permits: false, requests: true });
+  assert.deepEqual(pagePolls({ view: 'settings' }, L), { ...base, permits: false, requests: true });
+  // History lists the passes sent and answered: the page reads them there.
+  assert.deepEqual(pagePolls({ view: 'history', sub: 'activity' }, L), { ...base, permits: true, requests: true });
+  // Requests reads its own list (and hands it up for More's count).
+  assert.deepEqual(pagePolls({ view: 'requests' }, L), { ...base, permits: false, requests: false });
 });
 
 test('plate reads and stuck tow notices: one unit (plates), one set, for Needs attention, More and the place', () => {

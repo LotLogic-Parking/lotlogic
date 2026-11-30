@@ -47,13 +47,18 @@ export function pendingBootRequests(requests) {
     .sort((a, b) => (ms(a.expires_at) || Infinity) - (ms(b.expires_at) || Infinity));
 }
 
-/** The deadline line beside the "Boot request" tag. */
-export function expiryLine(req, now = Date.now()) {
+/**
+ * The deadline line beside the "Boot request" tag. `audience` 'lotlogic'
+ * (LotLogic's own Today, where the office answers and LotLogic waits): "if
+ * the office does not answer" instead of "if you do nothing".
+ */
+export function expiryLine(req, now = Date.now(), { audience = 'office' } = {}) {
   if (isPastDeadline(req, now)) return 'Expired · the car will not be booted';
+  const lotlogic = audience === 'lotlogic';
   const t = ms(req?.expires_at);
-  if (!Number.isFinite(t)) return 'The car will not be booted unless you approve';
+  if (!Number.isFinite(t)) return lotlogic ? 'The car will not be booted unless the office approves' : 'The car will not be booted unless you approve';
   const sameDay = t - now < 20 * 3600000;
-  return `Expires ${sameDay ? fmtETClock(t) : fmtETStamp(t)} if you do nothing · the car will not be booted`;
+  return `Expires ${sameDay ? fmtETClock(t) : fmtETStamp(t)} ${lotlogic ? 'if the office does not answer' : 'if you do nothing'} · the car will not be booted`;
 }
 
 /** "Sent 2:58 PM by Victor · last seen 3:41 PM": who asked and when, and when the camera last saw the car. */

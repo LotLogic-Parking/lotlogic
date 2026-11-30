@@ -16,13 +16,20 @@ admin. Two flags decide what they get:
 | `officeMode` | `src/App.jsx` | owner, not platform admin, not "View as Partner", and **every** property on the account is non-classic |
 | `officeSingle` | `src/App.jsx` | `officeMode` and exactly one property |
 
+The same Today | Vehicles also serves one other login since 2026-11-30:
+
+| Login | Where | Gets |
+|---|---|---|
+| LotLogic platform admin (Gabe, Victor), not in "View as Partner", at an apartment that is not classic | `pageModeFor` → `'lotlogic'` (`src/lib/propertyPage.js`), rendered by `ALPRPropertyDetailPage.jsx` | **LotLogic's screen**: this Today and Vehicles (`audience="lotlogic"`, `cameraFree`), with LotLogic's places behind a More menu beside the switch. `managerOnly` and `officeMode` stay false, so the admin header, nav and bottom bar stay. Details in [`property-page.md`](./property-page.md) |
+
 "Classic" means the property is in `CLASSIC_OFFICE_PROPERTY_IDS`
 (`src/lib/features.js`). Today that is Stevenson's only, which keeps the page
 as it was before 2026-11-11 (Gabe: "change Stevensons back to how it was, this
-was for Memorial and future properties"). Platform admins (Gabe, Victor) and
-tow-company accounts never get the office screen: since 2026-11-30 they get the simplified property
-page (header, one "Needs attention" list, three tabs), described with the full role table in
-[`property-page.md`](./property-page.md). The office screen did not change with it.
+was for Memorial and future properties"). Tow-company accounts (and an admin in "View as Partner")
+never get the office screen: they get the simplified property page (header, one "Needs attention"
+list, three tabs). Platform admins got that page for a few hours on 2026-11-30 and now get LotLogic's
+screen above (Gabe: "I want the office redesign for our side as well"). The full role table is in
+[`property-page.md`](./property-page.md). The office's own screen did not change with either.
 
 ## What the office gets
 
@@ -56,7 +63,7 @@ good").
   - **Hold a car** and **Request a tow** (the Requests composer, on that kind; admin and manager
     roles only), **Check a plate** (one answer in words: Registered, Parking pass, Waiting for
     approval, On hold, Not registered, with "Request a tow" beside Not registered) and **Pause
-    enforcement** (admins of the property only).
+    enforcement** (admins of the property only, and LotLogic's platform admins on their own screen).
   - "2 open requests · See all" when there are any.
   - **On the property now** (camera properties only): the cars as photo cards, each with its
     status tag on the photo (*No parking pass* red, *Pass ends soon* amber for 2 hours or less,
@@ -244,7 +251,7 @@ by Gabe: a pause is at most 72 hours, and when it ends enforcement resumes right
 | 2 | Three quick windows plus a custom one, and the exact window in words before Save; the 72-hour limit is in the sheet's first sentence. | Gabe: "cleaner, simpler, less clutter, easy to interpret". Nobody should meet the limit as an error first. |
 | 3 | A running pause is solid blue with white words; a scheduled one is the blue wash. No amber. | A running pause changes what happens to every car, so it is the loudest thing on the page; blue is the one accent. |
 | 4 | End now and Cancel ask once before posting. | Ending a pause makes every car without a parking pass towable at once and tells the tow company. |
-| 5 | Only an admin of the property sees Pause, End now and Cancel on Today; platform admins have them in the Properties panel. | The backend allows only office admins and platform admins; a button that always fails is clutter, and a platform admin never sees Today. |
+| 5 | Only an admin of the property sees Pause, End now and Cancel on Today; platform admins have them in the Properties panel (and, since 2026-11-30, on Today on LotLogic's screen). | The backend allows only office admins and platform admins; a button that always fails is clutter. (This row once said "a platform admin never sees Today"; LotLogic's screen changed that.) |
 | 6 | The admin table's status column is 200 px (was 176 px) and the tow partner column 114 px (was 132 px). | "Paused until Wed 6:00 PM" was cut off; the property names keep their room. |
 
 ## Changes on 2026-11-17 (a pause holds only new enforcement), and why
@@ -304,6 +311,26 @@ viewer with keys, arrows and a swipe, Vehicles and its panel, 390 px, axe in bot
 `tests/e2e/passes-screens.spec.ts` checks the Passes actions on the office's Vehicles;
 `scripts/officeCars.test.mjs`, `scripts/bootRequests.test.mjs`, `scripts/photoViewer.test.mjs`.
 
+## Changes on 2026-11-30 (LotLogic's screen), and why
+
+Gabe, 2026-11-30: "I want the office redesign for our side as well" → "Office screen is our page"; and
+"dont want cameras on there". The office's own screen does not change: every difference below is
+behind `audience="lotlogic"` / `cameraFree` (defaults `'office'` / `false`).
+
+| # | Change | Why |
+|---|---|---|
+| 1 | A platform admin at an apartment lands on Today (Today \| Vehicles), not the simplified page. | Gabe chose the office screen as LotLogic's page. |
+| 2 | Copy for LotLogic: *Waiting for an answer* (tile), *Needs an answer*, *Waiting for approval* (car tag, filter chip, Vehicles group, viewer), "boot request waiting on the office", "Expires … if the office does not answer", "Waiting on the office to answer." | The office answers; "you" / "your" would be wrong for LotLogic. |
+| 3 | **Pause enforcement** (and End now / Cancel on the banners) shows for LotLogic. | The backend allows platform admins (`min_role` is ignored for them), as the Properties panel already does. |
+| 4 | **Hold a car** / **Request a tow** stay hidden for LotLogic. | They open the Requests composer, which is for the property's admin and manager only; the button would open nothing. |
+| 5 | A boot request has no Approve boot / Deny for LotLogic. | Only the property office decides (`can_decide` is false for a platform admin; the decide route answers 404). |
+| 6 | A More menu beside the switch: Settings, Plate reads to check, Tow notices not sent, Requests, Parking passes, History, Send a boot request. | LotLogic's tools, one tap away, without stacking them on Today. |
+| 7 | No cameras anywhere: no camera tile, count, name or status, no Cameras item, no camera setup in Settings; the no-camera lines say "once LotLogic finishes setup" and "The next car to drive in appears here". | Gabe: "dont want cameras on there". Camera setup remains only on the classic page (Stevenson's, truck plazas); see `property-page.md`. |
+| 8 | Vehicles' foot button reads **Parking passes** for LotLogic (office: Registrations); it and **Open pass** move the focus to the Parking passes place's title. Send a boot request's car cards name their photo button without "camera", and opening that place leaves the Enforcement tab's remembered property alone. | The button names the place it opens; a tapped button that unmounts must not drop the focus to the page; "no cameras" covers screen-reader names too. |
+
+Tests: `tests/e2e/property-office-admin.spec.ts`; `office-today.spec.ts` and `office-pause.spec.ts`
+unchanged for the office.
+
 ## Open questions
 
 - The office can no longer add a property itself. Confirm LotLogic adds
@@ -311,7 +338,8 @@ viewer with keys, arrows and a swipe, Vehicles and its panel, 390 px, axe in bot
 - `CLAUDE.md`'s naming rule allows only "parking pass" in the UI, but the
   Passes screen says Resident and Visitor (Gabe, 2026-11-11). Since 2026-11-30 the office's own
   screens (Today, Vehicles) follow the naming rule; the Passes screen, which only platform
-  admins see now, still uses the old words. Decide whether it changes too.
+  admins see now and only at Stevenson's (elsewhere they get Vehicles), still uses the old words.
+  Decide whether it changes too.
 - The office's Vehicles does not read boot requests (only Today does), so its cards do not say
   when a car has one waiting. Add it there if the office asks.
 

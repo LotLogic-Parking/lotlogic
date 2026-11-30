@@ -162,3 +162,13 @@ test('no cameras tile: dashboards never show cameras (decision 2026-11-30)', () 
   assert.deepEqual(tiles.map(t => t.id), ['onsite', 'waiting', 'enforced']);
   assert.ok(tiles.every(t => !/camera/i.test(`${t.label} ${t.sub}`)));
 });
+
+test('LotLogic\'s Today: the waiting tile is "Waiting for an answer"; the office\'s stays "Waiting for you"', () => {
+  const base = { presence: presence(1, 1), counts: { pending: 2, approved: 3 }, summary: null, now: NOW };
+  const lot = todayTiles({ ...base, audience: 'lotlogic' }).find(t => t.id === 'waiting');
+  assert.equal(lot.label, 'Waiting for an answer');
+  assert.equal(lot.value, '2');
+  assert.equal(todayTiles(base).find(t => t.id === 'waiting').label, 'Waiting for you');
+  assert.equal(todayTiles({ ...base, audience: 'office' }).find(t => t.id === 'waiting').label, 'Waiting for you');
+  assert.deepEqual(todayTiles({ ...base, audience: 'lotlogic' }).map(t => t.id), ['onsite', 'waiting', 'enforced']);
+});

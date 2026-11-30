@@ -140,6 +140,13 @@ async function measurePanel(page: Page) {
   }, RAW_ID.source);
 }
 
+/**
+ * The world each account's rows are drawn from. A platform admin has the Passes rows only at
+ * Stevenson's (the classic page) since 2026-11-30: at any other apartment they get LotLogic's screen,
+ * Today | Vehicles (property-office-admin.spec.ts). The data is the same; only the property id differs.
+ */
+const worldFor = (who: Who): PassesWorld => (who === 'admin' ? passesWorld({ propertyId: CLASSIC_PROPERTY_ID }) : passesWorld());
+
 test.describe('Passes page and car details panel, as they are drawn @desktop-only', () => {
   for (const view of VIEWS) {
     for (const theme of THEMES) {
@@ -147,7 +154,7 @@ test.describe('Passes page and car details panel, as they are drawn @desktop-onl
       const surface = who === 'partner' ? 'live' : 'passes';
 
       test(`${who}, ${width} px, ${theme}: the list, then one car opened`, async ({ page }) => {
-        const world = passesWorld();
+        const world = worldFor(who);
         const seen = await open(page, who, view, theme, world);
         const list = page.getByTestId(listTestId(who, world));
 
@@ -215,7 +222,7 @@ test.describe('Passes page and car details panel, as they are drawn @desktop-onl
   });
 
   test('a visitor with a pass and a resident open with their contact, pass and documents', async ({ page }) => {
-    const world = passesWorld();
+    const world = worldFor('admin');
     const seen = await open(page, 'admin', { width: 1280, height: 900 }, 'light', world);
 
     const visitor = await openPerson(page, 'FNB6631');
@@ -283,7 +290,7 @@ test.describe('Passes page and car details panel, as they are drawn @desktop-onl
   });
 
   test('writes the sample data the screenshots were drawn from', async ({ page }) => {
-    const world = passesWorld();
+    const world = worldFor('admin');
     const seen = await open(page, 'admin', { width: 1280, height: 900 }, 'light', world);
     await openPerson(page, world.featuredPlate);
     await settle(page);

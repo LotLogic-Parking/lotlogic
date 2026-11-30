@@ -97,3 +97,14 @@ test('decisionOutcome: the request as the server now has it decides the words', 
   assert.equal(decisionOutcome('approve', { plate: 'PNX4821', status: 'expired' }), 'This request had already expired. PNX4821 will not be booted.');
   assert.equal(decisionOutcome('approve', null, { plate: 'ABC1' }), 'Approved. Our boot team may boot ABC1.');
 });
+
+test('expiryLine for LotLogic: the office answers, not "you"', () => {
+  const L = { audience: 'lotlogic' };
+  assert.equal(expiryLine(req(), NOW, L), 'Expires 6:12 PM if the office does not answer · the car will not be booted');
+  assert.equal(expiryLine(req({ expires_at: null }), NOW, L), 'The car will not be booted unless the office approves');
+  assert.equal(expiryLine(req({ expires_at: at(-1) }), NOW, L), 'Expired · the car will not be booted');
+  // The office's words are unchanged.
+  assert.equal(expiryLine(req(), NOW), 'Expires 6:12 PM if you do nothing · the car will not be booted');
+  assert.equal(expiryLine(req(), NOW, { audience: 'office' }), expiryLine(req(), NOW));
+  assert.equal(expiryLine(req({ expires_at: null }), NOW), 'The car will not be booted unless you approve');
+});
