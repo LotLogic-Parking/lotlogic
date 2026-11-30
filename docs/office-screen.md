@@ -20,7 +20,9 @@ admin. Two flags decide what they get:
 (`src/lib/features.js`). Today that is Stevenson's only, which keeps the page
 as it was before 2026-11-11 (Gabe: "change Stevensons back to how it was, this
 was for Memorial and future properties"). Platform admins (Gabe, Victor) and
-tow-company accounts never get the office screen.
+tow-company accounts never get the office screen: since 2026-11-30 they get the simplified property
+page (header, one "Needs attention" list, three tabs), described with the full role table in
+[`property-page.md`](./property-page.md). The office screen did not change with it.
 
 ## What the office gets
 
