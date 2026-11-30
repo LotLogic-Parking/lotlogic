@@ -8,6 +8,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { closeVisitOnExit, findLateExitVisit } from "../camera-snapshot/apartment_close.ts";
 import { candidatePlates } from "../camera-snapshot/plate_identity.ts";
+import { isExitCamera } from "./boot_dispatch.ts";
 
 export const EXIT_SWEEP_LOOKBACK_MINUTES_DEFAULT = 15;
 export const EXIT_SWEEP_MIN_SCORE_DEFAULT = 0.8;
@@ -90,4 +91,162 @@ export async function sweepStrayApartmentExits(deps: ExitSweepDeps): Promise<{ e
     }
   }
   return { examined: rows.length, closed };
+}
+
+// ── Quick apartment exits (Norman Lofts, 2026-11-30) ─────────────────────
+//
+// camera-snapshot's apartment parking buffer (index.ts, PARKING_BUFFER_MINUTES
+// = 1.5 for apartments) records an exit read that comes less than 90 s after
+// entry on the visit (session_id set, event_type 'exit') but does not close
+// it: such a read is often the front plate of a car stopped at the keypad on
+// its way in (Gabe, 2026-11-12). Nothing looks at those reads again, so a car
+// that really did turn round and leave stays open in grace, and bootDispatch
+// would text a driver for an empty space at minute 10.
+//
+// This sweep runs before bootDispatch each tick. It closes an open,
+// unregistered grace visit at its buffered exit read once that read is
+// QUICK_EXIT_CONFIRM_MINUTES old and no camera at the property has read the
+// visit's exact plate since (nor bumped its last_detected_at). A keypad car
+// that came in is read again by the entry camera and stays open.
+//
+// Grace only, no parking pass, no violation, no exit hint: closing a
+// registered visit early cancels its pass and writes a hold (sessions.ts
+// applyExitOutcome), which could end in booting a paying guest. A grace visit
+// closes plain closed_clean, no hold. The worst case is a missed boot, never
+// a wrong one. Selected by visit, not by read age, so a missed tick never
+// strands a read.
+
+export const QUICK_EXIT_CONFIRM_MINUTES_DEFAULT = 10;
+/** camera-snapshot's apartment parking buffer: 1.5 min. */
+export const QUICK_EXIT_WINDOW_SECONDS = 90;
+const QUICK_EXIT_MAX_VISITS = 500;
+const QUICK_EXIT_ID_CHUNK = 100;
+
+export type QuickExitVisit = {
+  id: string; property_id: string; normalized_plate: string | null; entered_at: string; last_detected_at: string | null;
+};
+export type QuickExitRead = { id: string; camera_id: string | null; session_id: string | null; created_at: string };
+
+const ms = (iso: string | null | undefined) => (iso ? Date.parse(String(iso).replace(" ", "T").replace(/([+-]\d\d)$/, "$1:00")) : NaN);
+
+/**
+ * The visit's buffered exit read: an exit-camera read attached to the visit,
+ * less than 90 s after its entry. The last one when there are several (one
+ * pass of the car past the camera), so the burst is not "seen again".
+ */
+export function quickExitRead(visit: QuickExitVisit, reads: QuickExitRead[], exitCameras: Set<string>): QuickExitRead | null {
+  const entered = ms(visit.entered_at);
+  if (!Number.isFinite(entered)) return null;
+  let best: QuickExitRead | null = null;
+  for (const r of reads) {
+    if (r.session_id !== visit.id || !r.camera_id || !exitCameras.has(r.camera_id)) continue;
+    const at = ms(r.created_at);
+    if (!Number.isFinite(at) || at < entered || at - entered >= QUICK_EXIT_WINDOW_SECONDS * 1000) continue;
+    if (!best || at > ms(best.created_at)) best = r;
+  }
+  return best;
+}
+
+/**
+ * Close at the buffered read once it is confirmMinutes old, unless the car was
+ * seen after it: a read of its exact plate by any camera at the property, or a
+ * last_detected_at after it.
+ */
+export function quickExitDecision(i: { readAt: string; lastDetectedAt: string | null; seenAfter: boolean; now: Date; confirmMinutes: number }): "close" | "wait" | "seen_again" {
+  const read = ms(i.readAt);
+  if (!Number.isFinite(read)) return "wait";
+  const last = ms(i.lastDetectedAt);
+  if (i.seenAfter || (Number.isFinite(last) && last > read)) return "seen_again";
+  return i.now.getTime() - read >= i.confirmMinutes * 60_000 ? "close" : "wait";
+}
+
+export type QuickExitDeps = { db: SupabaseClient; now?: Date; confirmMinutes?: number };
+
+/** Never throws: a failure is logged and counted, so the steps after it (bootDispatch, stand-downs, closes) still run. */
+export async function sweepQuickApartmentExits(deps: QuickExitDeps): Promise<{ examined: number; closed: number; failed: number }> {
+  const out = { examined: 0, closed: 0, failed: 0 };
+  const now = deps.now ?? new Date();
+  const confirmMinutes = Number.isFinite(deps.confirmMinutes) ? deps.confirmMinutes! : QUICK_EXIT_CONFIRM_MINUTES_DEFAULT;
+  const { db } = deps;
+  try {
+    const v = await db.from("plate_sessions")
+      .select("id,property_id,normalized_plate,entered_at,last_detected_at,properties!inner(property_type)")
+      .eq("state", "grace")
+      .is("exited_at", null)
+      .is("visitor_pass_id", null)
+      .is("violation_id", null)
+      .is("exit_hinted_at", null)
+      .eq("properties.property_type", "apartment")
+      .order("entered_at", { ascending: true })
+      .limit(QUICK_EXIT_MAX_VISITS);
+    if (v.error) throw v.error;
+    const visits = (v.data ?? []) as unknown as QuickExitVisit[];
+    if (visits.length === 0) return out;
+
+    const reads: QuickExitRead[] = [];
+    for (let i = 0; i < visits.length; i += QUICK_EXIT_ID_CHUNK) {
+      const e = await db.from("plate_events")
+        .select("id,camera_id,session_id,created_at")
+        .eq("event_type", "exit")
+        .in("session_id", visits.slice(i, i + QUICK_EXIT_ID_CHUNK).map(s => s.id));
+      if (e.error) throw e.error;
+      reads.push(...((e.data ?? []) as QuickExitRead[]));
+    }
+    if (reads.length === 0) return out;
+
+    const cameraIds = [...new Set(reads.map(r => r.camera_id).filter((c): c is string => !!c))];
+    const exitCameras = new Set<string>();
+    if (cameraIds.length > 0) {
+      const c = await db.from("alpr_cameras").select("id,orientation,exit_order").in("id", cameraIds);
+      if (c.error) throw c.error;
+      for (const cam of (c.data ?? []) as Array<{ id: string; orientation: string | null; exit_order: number | null }>) {
+        if (isExitCamera(cam)) exitCameras.add(cam.id);
+      }
+    }
+
+    for (const visit of visits) {
+      const read = quickExitRead(visit, reads, exitCameras);
+      // No exact plate to look for = cannot tell whether it was seen again: leave it open.
+      if (!read || !visit.normalized_plate) continue;
+      out.examined++;
+      try {
+        const early = quickExitDecision({ readAt: read.created_at, lastDetectedAt: visit.last_detected_at, seenAfter: false, now, confirmMinutes });
+        if (early !== "close") continue;
+        const later = await db.from("plate_events")
+          .select("id")
+          .eq("property_id", visit.property_id)
+          .eq("normalized_plate", visit.normalized_plate)
+          .gt("created_at", read.created_at)
+          .limit(1);
+        if (later.error) throw later.error;
+        const decision = quickExitDecision({ readAt: read.created_at, lastDetectedAt: visit.last_detected_at, seenAfter: (later.data ?? []).length > 0, now, confirmMinutes });
+        if (decision !== "close") continue;
+        const upd = await db.from("plate_sessions")
+          .update({
+            state: "closed_clean",
+            exited_at: read.created_at,
+            exit_camera_id: read.camera_id,
+            exit_plate_event_id: read.id,
+            updated_at: now.toISOString(),
+          })
+          .eq("id", visit.id)
+          .eq("state", "grace")
+          .is("exited_at", null)
+          .is("visitor_pass_id", null)
+          .is("violation_id", null)
+          .select("id");
+        if (upd.error) throw upd.error;
+        if (!upd.data || upd.data.length === 0) continue;
+        out.closed++;
+        console.log(`quick_exit_closed session=${visit.id} plate=${visit.normalized_plate} entered=${visit.entered_at} exit_read=${read.id} at ${read.created_at}`);
+      } catch (err) {
+        out.failed++;
+        console.warn(`quick exit: session ${visit.id} failed: ${String((err as { message?: string })?.message ?? err)}`);
+      }
+    }
+  } catch (err) {
+    out.failed++;
+    console.error(`quick exit sweep failed: ${String((err as { message?: string })?.message ?? err)}`);
+  }
+  return out;
 }

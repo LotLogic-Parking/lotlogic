@@ -43,7 +43,7 @@ import { findStaleGroups, flushGroup } from "../camera-snapshot/weak_plate_reads
 import { handleSystemPaused, heartbeat, redactError } from "./heartbeat.ts";
 import { APARTMENT_GRACE_STALE_HOURS_DEFAULT, graceDecision, holdGraceForPause } from "./grace_policy.ts";
 import { BOOT_CHANNEL, BOOT_MAX_AGE_MINUTES_DEFAULT, BOOT_MAX_LATE_MINUTES_DEFAULT, GRACE_DISPATCH_MINUTES_DEFAULT, BOOT_STALE_HOURS_DEFAULT, bootDispatch, bootRegistrations, bootStandDowns, exitCameraProperties, parsePhoneList, parsePropertyIdList, type BootDeps } from "./boot_dispatch.ts";
-import { EXIT_SWEEP_LOOKBACK_MINUTES_DEFAULT, EXIT_SWEEP_MIN_SCORE_DEFAULT, sweepStrayApartmentExits } from "./exit_sweep.ts";
+import { EXIT_SWEEP_LOOKBACK_MINUTES_DEFAULT, EXIT_SWEEP_MIN_SCORE_DEFAULT, QUICK_EXIT_CONFIRM_MINUTES_DEFAULT, sweepQuickApartmentExits, sweepStrayApartmentExits } from "./exit_sweep.ts";
 import { beforeGoLiveFields, closeCoveredViolation, coverCloseHealth, dismissBeforeGoLive, goLiveDateOf, overstayAction, overstayCandidates, passOverstayKind, pendingDecision, pendingDispatchCandidates, repointSession } from "./pause_hold.ts";
 import { pauseHealth, readPauses, type PauseRead } from "../_shared/pause.ts";
 
@@ -80,6 +80,10 @@ const BOOT_MAX_AGE_MINUTES = Number(Deno.env.get("BOOT_MAX_AGE_MINUTES") ?? Stri
 // against every open visit at the property (exit_sweep.ts).
 const EXIT_SWEEP_LOOKBACK_MINUTES = Number(Deno.env.get("EXIT_SWEEP_LOOKBACK_MINUTES") ?? String(EXIT_SWEEP_LOOKBACK_MINUTES_DEFAULT));
 const EXIT_SWEEP_MIN_SCORE = Number(Deno.env.get("EXIT_SWEEP_MIN_SCORE") ?? String(EXIT_SWEEP_MIN_SCORE_DEFAULT));
+// Apartments: an unregistered visit whose exit read fell inside camera-snapshot's
+// 90 s parking buffer closes at that read once it is this many minutes old and
+// the plate has not been read since (exit_sweep.ts sweepQuickApartmentExits).
+const QUICK_EXIT_CONFIRM_MINUTES = Number(Deno.env.get("QUICK_EXIT_CONFIRM_MINUTES") ?? String(QUICK_EXIT_CONFIRM_MINUTES_DEFAULT));
 const bootDeps = (): BootDeps => {
   const accountSid = Deno.env.get("TWILIO_ACCOUNT_SID") ?? "";
   const authToken = Deno.env.get("TWILIO_AUTH_TOKEN") ?? "";
@@ -128,6 +132,10 @@ Deno.serve(async (_req: Request) => {
 
     const promoted = await registrationTransition();
     const bootRegistered = await bootRegistrations(bootDeps());
+    // Added 2026-11-30, before bootDispatch so a car seen leaving inside the
+    // apartment parking buffer is closed before it can be texted. It tells
+    // drivers not to act, so it runs whatever the pause state. Never throws.
+    const quickExits = await sweepQuickApartmentExits({ db, now: tickAt, confirmMinutes: QUICK_EXIT_CONFIRM_MINUTES });
     const boot = await bootDispatch({ ...bootDeps(), now: tickAt, pauses });
     const grace = await graceExpiry(pauses);
     const overstayExpired = await overstayExpiry(pauses);
@@ -169,6 +177,8 @@ Deno.serve(async (_req: Request) => {
       pass_overstay_fired: passOverstay,
       weak_reads_flushed: weakReads,
       apartment_exits_swept: exitSweep.closed,
+      apartment_quick_exits_closed: quickExits.closed,
+      apartment_quick_exits_failed: quickExits.failed,
       dispatched: dispatch.dispatched,
       dispatch_rate_limited: dispatch.rate_limited,
       auto_no_tow_left_before_tow: dispatch.left_before_tow,

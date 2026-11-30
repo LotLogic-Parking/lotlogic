@@ -272,7 +272,7 @@ async function sendToAll(deps: BootDeps, body: string, mediaUrls: string[]): Pro
 
 const one = <T,>(v: T | T[] | null | undefined): T | null => (Array.isArray(v) ? v[0] ?? null : v ?? null);
 
-const isExitCamera = (c: { orientation: string | null; exit_order: number | null }) => c.orientation === "exit" || c.exit_order === 2;
+export const isExitCamera = (c: { orientation: string | null; exit_order: number | null }) => c.orientation === "exit" || c.exit_order === 2;
 
 /** Properties that may dispatch: an active camera that sees cars leave. Cached per tick. */
 export async function exitCameraProperties(db: SupabaseClient, propertyIds: string[]): Promise<Set<string>> {
