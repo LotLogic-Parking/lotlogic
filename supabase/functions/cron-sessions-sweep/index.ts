@@ -42,7 +42,7 @@ import { createClient } from "@supabase/supabase-js";
 import { findStaleGroups, flushGroup } from "../camera-snapshot/weak_plate_reads.ts";
 import { handleSystemPaused, heartbeat, redactError } from "./heartbeat.ts";
 import { APARTMENT_GRACE_STALE_HOURS_DEFAULT, graceDecision, holdGraceForPause } from "./grace_policy.ts";
-import { BOOT_CHANNEL, BOOT_MAX_LATE_MINUTES_DEFAULT, GRACE_DISPATCH_MINUTES_DEFAULT, BOOT_STALE_HOURS_DEFAULT, bootDispatch, bootRegistrations, bootStandDowns, exitCameraProperties, parsePhoneList, type BootDeps } from "./boot_dispatch.ts";
+import { BOOT_CHANNEL, BOOT_MAX_AGE_MINUTES_DEFAULT, BOOT_MAX_LATE_MINUTES_DEFAULT, GRACE_DISPATCH_MINUTES_DEFAULT, BOOT_STALE_HOURS_DEFAULT, bootDispatch, bootRegistrations, bootStandDowns, exitCameraProperties, parsePhoneList, parsePropertyIdList, type BootDeps } from "./boot_dispatch.ts";
 import { EXIT_SWEEP_LOOKBACK_MINUTES_DEFAULT, EXIT_SWEEP_MIN_SCORE_DEFAULT, sweepStrayApartmentExits } from "./exit_sweep.ts";
 import { beforeGoLiveFields, closeCoveredViolation, coverCloseHealth, dismissBeforeGoLive, goLiveDateOf, overstayAction, overstayCandidates, passOverstayKind, pendingDecision, pendingDispatchCandidates, repointSession } from "./pause_hold.ts";
 import { pauseHealth, readPauses, type PauseRead } from "../_shared/pause.ts";
@@ -66,10 +66,16 @@ const APARTMENT_GRACE_STALE_HOURS = Number(Deno.env.get("APARTMENT_GRACE_STALE_H
 // Boot dispatch to LotLogic drivers at apartments (boot_dispatch.ts). Off
 // until BOOT_DRIVER_PHONES names at least one number.
 const BOOT_DRIVER_PHONES = parsePhoneList(Deno.env.get("BOOT_DRIVER_PHONES"));
+// Per-property opt-in (comma-separated property ids). Unset or empty = no
+// property dispatches, even with BOOT_DRIVER_PHONES set (boot_dispatch.ts).
+const BOOT_PROPERTY_IDS = parsePropertyIdList(Deno.env.get("BOOT_PROPERTY_IDS"));
 const GRACE_DISPATCH_MINUTES = Number(Deno.env.get("GRACE_DISPATCH_MINUTES") ?? String(GRACE_DISPATCH_MINUTES_DEFAULT));
 const BOOT_STALE_HOURS = Number(Deno.env.get("BOOT_STALE_HOURS") ?? String(BOOT_STALE_HOURS_DEFAULT));
 // A boot dispatch more than this many minutes past due is never sent (boot_dispatch.ts).
 const BOOT_MAX_LATE_MINUTES = Number(Deno.env.get("BOOT_MAX_LATE_MINUTES") ?? String(BOOT_MAX_LATE_MINUTES_DEFAULT));
+// A car that entered more than this many minutes ago is never dispatched,
+// unless an enforcement pause held it (boot_dispatch.ts).
+const BOOT_MAX_AGE_MINUTES = Number(Deno.env.get("BOOT_MAX_AGE_MINUTES") ?? String(BOOT_MAX_AGE_MINUTES_DEFAULT));
 // Apartments: exit-camera reads that closed no visit get a second look
 // against every open visit at the property (exit_sweep.ts).
 const EXIT_SWEEP_LOOKBACK_MINUTES = Number(Deno.env.get("EXIT_SWEEP_LOOKBACK_MINUTES") ?? String(EXIT_SWEEP_LOOKBACK_MINUTES_DEFAULT));
@@ -80,6 +86,7 @@ const bootDeps = (): BootDeps => {
   const from = Deno.env.get("TWILIO_FROM_NUMBER") ?? "";
   return {
     db, phones: BOOT_DRIVER_PHONES, dispatchMinutes: GRACE_DISPATCH_MINUTES, staleHours: BOOT_STALE_HOURS, maxLateMinutes: BOOT_MAX_LATE_MINUTES,
+    propertyIds: BOOT_PROPERTY_IDS, maxAgeMinutes: BOOT_MAX_AGE_MINUTES,
     twilio: accountSid && authToken && from ? { accountSid, authToken, from } : null,
   };
 };
@@ -152,6 +159,8 @@ Deno.serve(async (_req: Request) => {
       boot_skipped_no_exit_camera: boot.skipped_no_exit_camera,
       boot_skipped_not_live: boot.skipped_not_live,
       boot_skipped_too_late: boot.skipped_too_late,
+      boot_skipped_too_old: boot.skipped_too_old,
+      boot_skipped_exit_read: boot.skipped_exit_read,
       boot_registered: bootRegistered,
       boot_stood_down: bootStandDown.stood_down,
       boot_stale: bootStandDown.stale,
@@ -247,9 +256,11 @@ async function graceExpiry(pauses: PauseRead): Promise<{ thrown_away: number }> 
   const rows = sessions as GraceSession[];
   const typeOf = (s: GraceSession) => (Array.isArray(s.properties) ? s.properties[0] : s.properties)?.property_type ?? null;
   // Enforcement pause: only where bootDispatch could act on a grace visit
-  // (drivers configured and an exit camera) is there anything to keep it
-  // for. Everywhere else the normal stale rule runs, pause or not.
-  const pausedApartments = [...new Set(rows.filter(s => typeOf(s) === "apartment" && (!pauses.ok || pauses.active.has(s.property_id) || pauses.recentlyEnded.has(s.property_id))).map(s => s.property_id))];
+  // (drivers configured, the property opted in to BOOT_PROPERTY_IDS, and an
+  // exit camera) is there anything to keep it for. Everywhere else the normal
+  // stale rule runs, pause or not.
+  const pausedApartments = [...new Set(rows.filter(s => typeOf(s) === "apartment" && (!pauses.ok || pauses.active.has(s.property_id) || pauses.recentlyEnded.has(s.property_id))).map(s => s.property_id))]
+    .filter(pid => BOOT_PROPERTY_IDS.includes(String(pid).toLowerCase()));
   const bootable = BOOT_DRIVER_PHONES.length > 0 ? await exitCameraProperties(db, pausedApartments) : new Set<string>();
   for (const s of rows) {
     const propertyType = typeOf(s);

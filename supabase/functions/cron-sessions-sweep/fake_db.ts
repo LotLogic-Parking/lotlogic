@@ -6,7 +6,8 @@
 // failReads, tables whose reads return an error. maxRows caps every read,
 // as PostgREST's max-rows does (the first rows in table order).
 // Filters on "properties.<col>" read the embedded properties object, as
-// PostgREST's !inner embed filters do; order() sorts by one column.
+// PostgREST's !inner embed filters do; order() sorts by one column;
+// range(from, to) returns rows from..to inclusive, as supabase-js does.
 
 export type Row = Record<string, unknown>;
 export function fakeDb(tables: Record<string, Row[]>, opts: { failUpdates?: string[]; failReads?: string[]; maxRows?: number } = {}) {
@@ -66,6 +67,7 @@ export function fakeDb(tables: Record<string, Row[]>, opts: { failUpdates?: stri
         rows = rows.filter((r) => terms.some((f) => f(r))); return b;
       };
       self.limit = (n: unknown) => { rows = rows.slice(0, Number(n)); return Promise.resolve(finish()); };
+      self.range = (from: unknown, to: unknown) => { rows = rows.slice(Number(from), Number(to) + 1); return Promise.resolve(finish()); };
       self.maybeSingle = () => { const o = finish(); return Promise.resolve({ data: o.data?.[0] ?? null, error: o.error }); };
       self.single = () => { const o = finish(); return Promise.resolve({ data: o.data?.[0] ?? null, error: o.error }); };
       return b;
