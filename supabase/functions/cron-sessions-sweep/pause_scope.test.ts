@@ -51,3 +51,26 @@ Deno.test("tow-confirm and tow-dispatch-email (notices and stand-downs already s
     assertEquals(/_shared\/pause|enforcement_pauses|readPauses/.test(src), false, rel);
   }
 });
+
+// Go-live (tow-email path). The decisions themselves are under test in
+// pause_hold.test.ts (overstayAction, passOverstayKind, pendingDecision);
+// this checks that index.ts and tow-dispatch-email actually use them, keyed
+// on the right time.
+Deno.test("go-live: the sweep and the tow email sender wire in the go-live checks", async () => {
+  const fns = functions(SWEEP);
+  const overstay = fns.get("overstayExpiry")!;
+  assertEquals(/overstayAction\(db, pauses, s, pass\.valid_until,/.test(overstay), true, "overstay keyed on the pass's end");
+  assertEquals(/action\.kind === "before_go_live"[\s\S]*?createViolationAndDispatch\([^)]*\{ beforeGoLive: action\.goLiveDate \}\)/.test(overstay), true, "overstay written closed");
+  const dispatch = fns.get("dispatchPendingViolations")!;
+  const goLive = dispatch.indexOf('decision.kind === "before_go_live"');
+  assertEquals(goLive > 0 && goLive < dispatch.indexOf("functions/v1/tow-dispatch-email"), true, "dismissed before any send");
+  assertEquals(/dismissBeforeGoLive\(db, v,/.test(dispatch), true);
+  const plaza = fns.get("sweepUnexitedPassesForOverstay")!;
+  assertEquals(/passOverstayKind\(goLiveDate, String\(\(p as \{ valid_until: string \}\)\.valid_until\)/.test(plaza), true, "plaza keyed on the pass's end");
+  assertEquals(/properties!inner\(property_type,go_live_date\)/.test(plaza), true);
+  const sender = await read("../tow-dispatch-email/index.ts");
+  const guard = sender.indexOf("beforeGoLive(property.go_live_date, violation.created_at)");
+  const firstSend = sender.search(/await sendViaResend\(/);
+  assertEquals(guard > 0 && firstSend > guard, true, "sender guard comes before the first send");
+  assertEquals(/\.select\("id, name, address, tow_company_id, go_live_date"\)/.test(sender), true);
+});

@@ -22,6 +22,7 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { excludePaused, heldThroughPause, readPauses, type PauseRead } from "../_shared/pause.ts";
+import { beforeGoLive } from "../_shared/go_live.ts";
 import { findCoveringPass } from "./boot_dispatch.ts";
 import { leftSignal, type LeftSignal } from "./dispatch_guard.ts";
 
@@ -29,18 +30,26 @@ export type Cover = { kind: "pass" | "resident"; id: string };
 
 const normPlate = (s: unknown) => String(s ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
 
+// The property's go_live_date rides along on both candidate reads. A plain
+// join, so no row is dropped that was not dropped before; an inner join only
+// when the pause state is unknown, where excludePaused filters on the
+// property type (as it always has).
+type PropertyEmbed = { property_type?: string | null; go_live_date?: string | null };
+const propertyEmbed = (pauses: PauseRead) => `properties${pauses.ok ? "" : "!inner"}(property_type,go_live_date)`;
+export const goLiveDateOf = (r: { properties?: PropertyEmbed | PropertyEmbed[] | null }): string | null =>
+  (Array.isArray(r.properties) ? r.properties[0] : r.properties)?.go_live_date ?? null;
+
 // ── overstayExpiry ─────────────────────────────────────────────────────────
 
 export type OverstaySession = {
   id: string; property_id: string; plate_text: string; normalized_plate: string | null;
   entry_plate_event_id: string; visitor_pass_id: string | null; exit_hinted_at: string | null;
+  properties?: PropertyEmbed | PropertyEmbed[] | null;
 };
 
 /** Registered, open sessions, less any at a paused property (all apartments when the pause state is unknown). */
 export async function overstayCandidates(db: SupabaseClient, pauses: PauseRead): Promise<OverstaySession[]> {
-  const sel = "id, property_id, plate_text, normalized_plate, entry_plate_event_id, visitor_pass_id, exit_hinted_at";
-  // An unknown pause state needs the property type to hold apartments only (excludePaused).
-  const select: string = pauses.ok ? sel : `${sel}, properties!inner(property_type)`;
+  const select: string = `id, property_id, plate_text, normalized_plate, entry_plate_event_id, visitor_pass_id, exit_hinted_at, ${propertyEmbed(pauses)}`;
   const { data, error } = await excludePaused(
     db.from("plate_sessions").select(select).eq("state", "registered").is("exited_at", null),
     pauses, "properties.property_type");
@@ -57,6 +66,38 @@ export async function overstayCandidates(db: SupabaseClient, pauses: PauseRead):
 export async function heldOverstayCover(db: SupabaseClient, pauses: PauseRead, s: OverstaySession, passValidUntil: string, now: Date): Promise<Cover | null> {
   if (!heldThroughPause(pauses, s.property_id, passValidUntil)) return null;
   return await findCoveringPass(db, s.property_id, s.normalized_plate || normPlate(s.plate_text), now);
+}
+
+/**
+ * What overstayExpiry does with a registered session whose pass ran out:
+ *   • "cover": a pause held it and the car renewed (or is a resident plate)
+ *     before the pause ended: re-point the session, no overstay. First, so a
+ *     renewed car keeps its visit and a later overstay on the new pass is
+ *     still caught.
+ *   • "before_go_live": the pass ran out before the property's go-live:
+ *     write the overstay already closed, never sent. Keyed on the pass's end,
+ *     not on today, so a pause that held it past go-live midnight cannot turn
+ *     it into a tow email.
+ *   • "fire": as before.
+ */
+export type OverstayAction = { kind: "cover"; cover: Cover } | { kind: "before_go_live"; goLiveDate: string } | { kind: "fire" };
+
+export async function overstayAction(db: SupabaseClient, pauses: PauseRead, s: OverstaySession, passValidUntil: string, now: Date): Promise<OverstayAction> {
+  const cover = await heldOverstayCover(db, pauses, s, passValidUntil, now);
+  if (cover) return { kind: "cover", cover };
+  const goLiveDate = goLiveDateOf(s);
+  if (goLiveDate !== null && beforeGoLive(goLiveDate, passValidUntil)) return { kind: "before_go_live", goLiveDate };
+  return { kind: "fire" };
+}
+
+/**
+ * Truck-plaza pass overstay (sweepUnexitedPassesForOverstay): how to record a
+ * pass that ran out with no exit read. Before go-live (keyed on the pass's
+ * end, as overstayExpiry is) beats stale: both are recorded closed, never sent.
+ */
+export function passOverstayKind(goLiveDate: string | null, validUntil: string, staleCutoffIso: string): "before_go_live" | "stale" | "pending" {
+  if (goLiveDate !== null && beforeGoLive(goLiveDate, validUntil)) return "before_go_live";
+  return String(validUntil) < staleCutoffIso ? "stale" : "pending";
 }
 
 /**
@@ -82,6 +123,7 @@ export async function repointSession(db: SupabaseClient, sessionId: string, from
 export type PendingViolation = {
   id: string; session_id: string | null; property_id: string; violation_type: string; created_at: string;
   dispatch_attempts: number | null; left_before_tow_at: string | null;
+  properties?: PropertyEmbed | PropertyEmbed[] | null;
 };
 
 /**
@@ -94,8 +136,7 @@ export async function pendingDispatchCandidates(db: SupabaseClient, o: {
 }): Promise<{ rows: PendingViolation[]; pauses: PauseRead }> {
   const pauses = await readPauses(db, o.now, { recentHours: o.recentHours });
   if (!pauses.ok) console.error(`pause_lookup_failed (dispatch) err=${pauses.error} holding apartment tow emails this tick`);
-  const sel = "id, session_id, property_id, violation_type, created_at, dispatch_attempts, left_before_tow_at";
-  const select: string = pauses.ok ? sel : `${sel}, properties!inner(property_type)`;
+  const select: string = `id, session_id, property_id, violation_type, created_at, dispatch_attempts, left_before_tow_at, ${propertyEmbed(pauses)}`;
   const { data, error } = await excludePaused(
     db.from("alpr_violations")
       .select(select)
@@ -114,6 +155,7 @@ export type PendingDecision =
   | { kind: "skip"; reason: string }
   | { kind: "left"; left: LeftSignal }
   | { kind: "covered"; cover: Cover; sessionId: string }
+  | { kind: "before_go_live"; goLiveDate: string }
   | { kind: "send" };
 
 /**
@@ -122,6 +164,13 @@ export type PendingDecision =
  * the pause held (created before the pause ended), also: the session closed
  * by an exit, the violation stamped left_before_tow_at by an apartment exit,
  * and a live parking pass or resident plate that now covers the car.
+ *
+ * Last, in place of "send": a violation created before its property's
+ * go-live date never goes to the tow company (dismissBeforeGoLive closes it,
+ * no email). It is closed rather than left pending so it cannot go out after
+ * go-live, and so it does not keep a place in the 50-row queue. It comes
+ * after the left / covered checks, which send nothing either: a covered car's
+ * session must still be re-pointed at its new pass.
  */
 export async function pendingDecision(db: SupabaseClient, v: PendingViolation, pauses: PauseRead, now: Date): Promise<PendingDecision> {
   const held = !!heldThroughPause(pauses, v.property_id, v.created_at);
@@ -154,6 +203,8 @@ export async function pendingDecision(db: SupabaseClient, v: PendingViolation, p
     const cover = await findCoveringPass(db, v.property_id, sess.normalized_plate || normPlate(sess.plate_text), now);
     if (cover) return { kind: "covered", cover, sessionId: v.session_id };
   }
+  const goLiveDate = goLiveDateOf(v);
+  if (goLiveDate !== null && beforeGoLive(goLiveDate, v.created_at)) return { kind: "before_go_live", goLiveDate };
   return { kind: "send" };
 }
 
@@ -196,6 +247,43 @@ export async function closeCoveredViolation(db: SupabaseClient, v: PendingViolat
   // which closeExpired closes like any other.
   await repointSession(db, d.sessionId, "expired", d.cover, now);
   console.log(`auto_registered violation=${v.id} session=${d.sessionId} cover=${d.cover.kind} id=${d.cover.id}`);
+  return "closed";
+}
+
+/**
+ * The fields that close a violation from before go-live: dismissed, no tow,
+ * nothing sent (so nothing to stand down). Shared by the dispatch queue and
+ * by overstayExpiry, which writes an overstay from before go-live already
+ * closed. The violation's own notes are kept.
+ */
+export function beforeGoLiveFields(now: Date): Record<string, string> {
+  const nowIso = now.toISOString();
+  return {
+    status: "dismissed",
+    action_taken: "no_tow",
+    action_channel: "auto_before_go_live",
+    action_at: nowIso,
+    resolved_at: nowIso,
+    sms_sent_at: nowIso, // legacy sentinel, as the auto-no-tow path sets it
+    left_before_tow_email_sent_at: nowIso, // pre-claims the stand-down slot: nothing to stand down
+  };
+}
+
+/**
+ * Close a pending violation from before its property's go-live: no tow email,
+ * ever. Conditional on dispatched_at still null, so a row someone else sent in
+ * between is left alone. "failed" leaves it pending; the next tick decides
+ * "before_go_live" again (the decision needs no other read).
+ */
+export async function dismissBeforeGoLive(db: SupabaseClient, v: PendingViolation, goLiveDate: string, now: Date): Promise<CloseResult> {
+  const upd = await db.from("alpr_violations")
+    .update(beforeGoLiveFields(now))
+    .eq("id", v.id)
+    .is("dispatched_at", null)
+    .select("id");
+  if (upd.error) { console.error(`before_go_live_close_failed violation=${v.id}: ${upd.error.message} (left as is; retried next tick)`); return "failed"; }
+  if (!upd.data || upd.data.length === 0) return "not_pending";
+  console.log(`auto_before_go_live violation=${v.id} property=${v.property_id} go_live_date=${goLiveDate} created_at=${v.created_at}`);
   return "closed";
 }
 

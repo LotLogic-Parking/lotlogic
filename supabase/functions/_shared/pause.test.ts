@@ -40,6 +40,21 @@ Deno.test("pausesFromRows: active map holds the effective end; recently ended wi
   assertEquals([...r.recentlyEnded.entries()], [["p2", "2026-11-20T10:00:00Z"]]);
 });
 
+Deno.test("pausesFromRows: recentlyEndedFrom is the start of the held span, widened over back-to-back and overlapping pauses", () => {
+  const rows = [
+    P({ id: "a", property_id: "p1", starts_at: "2026-11-20T10:00:00Z", ends_at: "2026-11-20T12:00:00Z" }),   // first pause
+    P({ id: "b", property_id: "p1", starts_at: "2026-11-20T12:00:00Z", ends_at: "2026-11-20T14:00:00Z" }),   // back to back
+    P({ id: "c", property_id: "p1", starts_at: "2026-11-20T13:00:00Z", ends_at: "2026-11-20T16:00:00Z" }),   // overlaps; ends last
+    P({ id: "d", property_id: "p2", starts_at: "2026-11-20T08:00:00Z", ends_at: "2026-11-20T09:00:00Z" }),   // a gap: separate
+    P({ id: "e", property_id: "p2", starts_at: "2026-11-20T19:30:00Z", ends_at: "2026-11-20T20:00:00Z" }),
+  ];
+  const r = pausesFromRows(rows, at("2026-11-20T20:01:00Z"), 24);
+  assertEquals(r.recentlyEnded.get("p1"), "2026-11-20T16:00:00Z");
+  assertEquals(r.recentlyEndedFrom.get("p1"), "2026-11-20T10:00:00Z");
+  assertEquals(r.recentlyEnded.get("p2"), "2026-11-20T20:00:00Z");
+  assertEquals(r.recentlyEndedFrom.get("p2"), "2026-11-20T19:30:00Z");
+});
+
 Deno.test("endsLocal: Eastern weekday and clock, whatever the server zone, both sides of the DST change", () => {
   assertEquals(endsLocal("2026-11-21T23:00:00Z"), "Sat 6:00 PM");   // EST
   assertEquals(endsLocal("2026-10-31T22:00:00Z"), "Sat 6:00 PM");   // EDT

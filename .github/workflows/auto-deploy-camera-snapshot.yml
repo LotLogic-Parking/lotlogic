@@ -23,6 +23,7 @@ on:
       - 'supabase/functions/pr-ingest/r2.ts'
       - 'supabase/functions/pr-ingest/normalize.ts'
       - 'supabase/functions/pr-ingest/types.ts'
+      - 'supabase/functions/_shared/go_live.ts'
   workflow_dispatch:
 
 jobs:

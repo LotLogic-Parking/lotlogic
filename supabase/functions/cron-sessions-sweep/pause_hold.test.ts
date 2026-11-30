@@ -2,7 +2,7 @@ import { assertEquals } from "https://deno.land/std@0.224.0/assert/mod.ts";
 import { pausesFromRows, readPauses, type PauseRead } from "../_shared/pause.ts";
 import { fakeDb, type Row } from "./fake_db.ts";
 import {
-  closeCoveredViolation, coverCloseHealth, heldOverstayCover, overstayCandidates, pendingDecision, pendingDispatchCandidates, repointSession,
+  beforeGoLiveFields, closeCoveredViolation, coverCloseHealth, dismissBeforeGoLive, goLiveDateOf, overstayAction, passOverstayKind, heldOverstayCover, overstayCandidates, pendingDecision, pendingDispatchCandidates, repointSession,
   type OverstaySession, type PendingViolation,
 } from "./pause_hold.ts";
 
@@ -181,4 +181,129 @@ Deno.test("sent before the pause: an overstay already fired (session claimed) is
   const ids = async (at: Date) => (await overstayCandidates(fakeDb({ plate_sessions: [fired, waiting] }), readAt(at))).map(s => s.id);
   assertEquals(await ids(DURING), []);
   assertEquals(await ids(AFTER), ["s2"]);
+});
+
+// ── go-live (tow-email path) ───────────────────────────────────────────────
+// Norman-style property: go-live 2026-12-01, which starts 05:00 UTC.
+const GO_LIVE = "2026-12-01";
+const D1 = new Date("2026-12-01T15:00:00Z");
+const NO_PAUSE: PauseRead = { ok: true, missing: false, ...pausesFromRows([], D1, 24) };
+const glViolation = (id: string, created_at: string, go_live_date: string | null | undefined): Row => ({
+  ...violation(id, "pg", null, created_at),
+  ...(go_live_date === undefined ? {} : { properties: { property_type: "apartment", go_live_date } }),
+});
+const glTables = (rows: Row[]) => ({ alpr_violations: rows, plate_sessions: [] as Row[], visitor_passes: [] as Row[], resident_plates: [] as Row[], enforcement_pauses: [] as Row[] });
+
+Deno.test("go-live: a violation from before go-live is closed with no tow email and never comes back after go-live", async () => {
+  const rows = [glViolation("v1", "2026-11-30T23:00:00Z", GO_LIVE)];
+  const db = fakeDb(glTables(rows));
+  const picked = await pendingAt(db, D1);
+  assertEquals(picked.rows.map(r => r.id), ["v1"]);
+  const d = await pendingDecision(db, picked.rows[0], picked.pauses, D1);
+  assertEquals(d, { kind: "before_go_live", goLiveDate: GO_LIVE });
+  assertEquals(await dismissBeforeGoLive(db, picked.rows[0], GO_LIVE, D1), "closed");
+  assertEquals([rows[0].status, rows[0].action_taken, rows[0].action_channel, rows[0].dispatched_at], ["dismissed", "no_tow", "auto_before_go_live", null]);
+  assertEquals(rows[0].left_before_tow_email_sent_at, D1.toISOString());
+  // Out of the queue for good: a week after go-live it is not a candidate.
+  assertEquals((await pendingAt(fakeDb(glTables(rows)), new Date("2026-12-08T15:00:00Z"))).rows, []);
+});
+
+Deno.test("go-live: the boundary is 00:00 Eastern on the go-live day", async () => {
+  const db = fakeDb(glTables([]));
+  const at = (created_at: string) => pendingDecision(db, glViolation("v", created_at, GO_LIVE) as unknown as PendingViolation, NO_PAUSE, D1);
+  assertEquals((await at("2026-12-01T04:59:59Z")).kind, "before_go_live");
+  assertEquals((await at("2026-12-01T05:00:00Z")).kind, "send");
+});
+
+Deno.test("go-live: a property going live later (2027-01-01) sends nothing now", async () => {
+  const db = fakeDb(glTables([]));
+  const v = glViolation("v", "2026-12-15T15:00:00Z", "2027-01-01") as unknown as PendingViolation;
+  assertEquals(await pendingDecision(db, v, NO_PAUSE, new Date("2026-12-15T15:10:00Z")), { kind: "before_go_live", goLiveDate: "2027-01-01" });
+});
+
+Deno.test("go-live: no go_live_date (or no property row) keeps today's rules", async () => {
+  const db = fakeDb(glTables([]));
+  for (const gl of [null, undefined] as const) {
+    const v = glViolation("v", "2020-01-01T00:00:00Z", gl) as unknown as PendingViolation;
+    assertEquals(await pendingDecision(db, v, NO_PAUSE, D1), { kind: "send" });
+  }
+  // The embed as PostgREST returns it for a to-one join can be an array too.
+  assertEquals(goLiveDateOf({ properties: [{ go_live_date: GO_LIVE }] }), GO_LIVE);
+  assertEquals(goLiveDateOf({ properties: null }), null);
+});
+
+Deno.test("go-live: a violation from before go-live, held by a pause over go-live midnight, is still never sent", async () => {
+  // Paused 11/30 20:00 Eastern → 12/01 12:00 Eastern; the violation was created during it, before go-live.
+  const pause = { ...PAUSE, property_id: "pg", starts_at: "2026-12-01T01:00:00Z", ends_at: "2026-12-01T17:00:00Z" };
+  const rows = [glViolation("v1", "2026-12-01T02:00:00Z", GO_LIVE)];
+  const tables = () => ({ ...glTables(rows), enforcement_pauses: [pause as Row] });
+  const after = new Date("2026-12-01T17:01:00Z");
+  const picked = await pendingAt(fakeDb(tables()), after);
+  assertEquals(picked.rows.map(r => r.id), ["v1"]);
+  assertEquals((await pendingDecision(fakeDb(tables()), picked.rows[0], picked.pauses, after)).kind, "before_go_live");
+});
+
+Deno.test("go-live: a row already sent by someone else is left alone; a failed close is retried, never sent", async () => {
+  const sent: Row[] = [{ ...glViolation("v1", "2026-11-30T23:00:00Z", GO_LIVE), dispatched_at: "2026-11-30T23:10:00Z" }];
+  assertEquals(await dismissBeforeGoLive(fakeDb(glTables(sent)), sent[0] as unknown as PendingViolation, GO_LIVE, D1), "not_pending");
+  assertEquals(sent[0].status, "pending");
+  const rows = [glViolation("v2", "2026-11-30T23:00:00Z", GO_LIVE)];
+  assertEquals(await dismissBeforeGoLive(fakeDb(glTables(rows), { failUpdates: ["alpr_violations"] }), rows[0] as unknown as PendingViolation, GO_LIVE, D1), "failed");
+  assertEquals(rows[0].status, "pending");
+  // Next tick: same decision, no other read needed.
+  assertEquals((await pendingDecision(fakeDb(glTables(rows)), rows[0] as unknown as PendingViolation, NO_PAUSE, D1)).kind, "before_go_live");
+});
+
+Deno.test("go-live: the overstay candidates carry go_live_date, and an overstay written before go-live is born closed", async () => {
+  const sessions: Row[] = [{ ...regSession("s1", "pg", "ABC1234", "pass1"), properties: { property_type: "apartment", go_live_date: GO_LIVE } }];
+  const [s] = await overstayCandidates(fakeDb({ plate_sessions: sessions }), NO_PAUSE);
+  assertEquals(goLiveDateOf(s), GO_LIVE);
+  const f = beforeGoLiveFields(D1);
+  assertEquals([f.status, f.action_taken, f.action_channel, f.sms_sent_at], ["dismissed", "no_tow", "auto_before_go_live", D1.toISOString()]);
+  // Born closed = never a dispatch candidate.
+  const born: Row[] = [{ ...glViolation("v9", "2026-11-30T23:00:00Z", GO_LIVE), ...f }];
+  assertEquals((await pendingAt(fakeDb(glTables(born)), D1)).rows, []);
+});
+
+Deno.test("go-live overstay: keyed on the pass's end, so a pause that held it past go-live midnight still never sends", async () => {
+  // Paused 11/30 20:00 → 12/01 12:00 Eastern; the pass ran out 11/30 22:00 Eastern; swept after the pause.
+  const pause = { ...PAUSE, property_id: "pg", starts_at: "2026-12-01T01:00:00Z", ends_at: "2026-12-01T17:00:00Z" };
+  const after = new Date("2026-12-01T17:01:00Z");
+  const pauses: PauseRead = { ok: true, missing: false, ...pausesFromRows([pause], after, 24) };
+  const s = { ...regSession("s1", "pg", "ABC1234", "old1"), properties: { property_type: "apartment", go_live_date: GO_LIVE } } as unknown as OverstaySession;
+  const db = fakeDb({ visitor_passes: [], resident_plates: [] });
+  assertEquals(await overstayAction(db, pauses, s, "2026-12-01T03:00:00Z", after), { kind: "before_go_live", goLiveDate: GO_LIVE });
+  // A pass that ran out after go-live fires as before; so does any pass at a property with no go_live_date.
+  assertEquals(await overstayAction(db, NO_PAUSE, s, "2026-12-01T05:00:00Z", D1), { kind: "fire" });
+  const noDate = { ...s, properties: { property_type: "apartment", go_live_date: null } } as unknown as OverstaySession;
+  assertEquals(await overstayAction(db, NO_PAUSE, noDate, "2026-11-30T03:00:00Z", D1), { kind: "fire" });
+});
+
+Deno.test("go-live overstay: a car that renewed during the pause is re-pointed first, so its new pass is still watched", async () => {
+  const pause = { ...PAUSE, property_id: "pg", starts_at: "2026-12-01T01:00:00Z", ends_at: "2026-12-01T17:00:00Z" };
+  const after = new Date("2026-12-01T17:01:00Z");
+  const pauses: PauseRead = { ok: true, missing: false, ...pausesFromRows([pause], after, 24) };
+  const s = { ...regSession("s1", "pg", "ABC1234", "old1"), properties: { property_type: "apartment", go_live_date: GO_LIVE } } as unknown as OverstaySession;
+  const passes = [{ id: "new1", property_id: "pg", plate_text: "ABC1234", back_plate: null, valid_from: "2026-12-01T04:00:00Z", valid_until: "2026-12-03T04:00:00Z", cancelled_at: null, status: "active" }];
+  assertEquals(await overstayAction(fakeDb({ visitor_passes: passes, resident_plates: [] }), pauses, s, "2026-12-01T03:00:00Z", after), { kind: "cover", cover: { kind: "pass", id: "new1" } });
+});
+
+Deno.test("go-live tow email: a held pre-go-live violation on a car now covered is re-pointed (covered), not just dismissed", async () => {
+  const pause = { ...PAUSE, property_id: "pg", starts_at: "2026-12-01T01:00:00Z", ends_at: "2026-12-01T17:00:00Z" };
+  const after = new Date("2026-12-01T17:01:00Z");
+  const rows = [{ ...glViolation("v1", "2026-12-01T03:05:00Z", GO_LIVE), session_id: "s1" }];
+  const sessions = [{ id: "s1", property_id: "pg", state: "expired", exit_hinted_at: null, exited_at: null, normalized_plate: "ABC1234", plate_text: "ABC1234" }];
+  const passes = [{ id: "new1", property_id: "pg", plate_text: "ABC1234", back_plate: null, valid_from: "2026-12-01T04:00:00Z", valid_until: "2026-12-03T04:00:00Z", cancelled_at: null, status: "active" }];
+  const db = fakeDb({ ...glTables(rows), plate_sessions: sessions, visitor_passes: passes, enforcement_pauses: [pause as Row] });
+  const picked = await pendingAt(db, after);
+  assertEquals((await pendingDecision(db, picked.rows[0], picked.pauses, after)).kind, "covered");
+});
+
+Deno.test("go-live truck-plaza pass overstay: keyed on the pass's end, before go-live beats stale, none without a date", () => {
+  const stale = "2026-12-01T09:00:00Z"; // now − 6 h
+  assertEquals(passOverstayKind(GO_LIVE, "2026-12-01T04:59:40Z", stale), "before_go_live");
+  assertEquals(passOverstayKind(GO_LIVE, "2026-12-01T05:10:00Z", stale), "stale");
+  assertEquals(passOverstayKind(GO_LIVE, "2026-12-01T12:00:00Z", stale), "pending");
+  assertEquals(passOverstayKind(null, "2026-11-01T00:00:00Z", stale), "stale");
+  assertEquals(passOverstayKind(null, "2026-12-01T12:00:00Z", stale), "pending");
 });

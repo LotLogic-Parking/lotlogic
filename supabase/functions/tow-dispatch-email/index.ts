@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.177.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { beforeGoLive } from "../_shared/go_live.ts";
 
 // Internal-only function — gated by INTERNAL_TOKEN, never called from a
 // browser, so no CORS preflight needed.
@@ -187,10 +188,32 @@ serve(async (req) => {
 
   const { data: property, error: pErr } = await supabase
     .from("properties")
-    .select("id, name, address, tow_company_id")
+    .select("id, name, address, tow_company_id, go_live_date")
     .eq("id", violation.property_id)
     .single();
   if (pErr || !property) return json({ error: "Property not found", detail: pErr?.message }, 404);
+
+  // Last-line go-live guard. cron-sessions-sweep already closes violations
+  // from before a property's go-live date without sending; this catches any
+  // other caller. Closed the same way (no tow, nothing to stand down), so the
+  // queue stops retrying it. No go_live_date: no gate (_shared/go_live.ts).
+  if (property.go_live_date && beforeGoLive(property.go_live_date, violation.created_at)) {
+    const nowIso = new Date().toISOString();
+    console.log(JSON.stringify({
+      skipped_dispatch: true, reason: "before_go_live", violation_id: violationId,
+      go_live_date: property.go_live_date, created_at: violation.created_at,
+    }));
+    await supabase.from("alpr_violations").update({
+      status: "dismissed",
+      action_taken: "no_tow",
+      action_channel: "auto_before_go_live",
+      action_at: nowIso,
+      resolved_at: nowIso,
+      sms_sent_at: nowIso,
+      left_before_tow_email_sent_at: nowIso,
+    }).eq("id", violationId).is("sms_sent_at", null).is("dispatched_at", null);
+    return json({ ok: true, skipped: "before_go_live" }, 200);
+  }
   if (!property.tow_company_id) return json({ error: "Property has no tow_company_id" }, 409);
 
   const { data: partner, error: partErr } = await supabase
