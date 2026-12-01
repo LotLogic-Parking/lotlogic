@@ -82,7 +82,7 @@ export function bootStatus(b) {
   if (IN_FLIGHT.includes(b?.pending_status)) return { tone: 'wait', text: PENDING_WORD[b.pending_purpose] || 'Waiting' };
   if (hasFault(b)) return { tone: 'ready', text: 'Fault' };
   if (lowBattery(b) || b?.low_battery) return { tone: 'ready', text: 'Battery low' };
-  if (isPuck(b)) return comboKnown(b) ? { tone: 'grey', text: 'Ready' } : { tone: 'ready', text: 'No combination' };
+  if (isPuck(b)) return { tone: 'grey', text: 'Ready' };   // a combination is optional: without one an agent removes it
   return { tone: 'grey', text: isOpenState(b?.state) ? 'Open' : 'Closed' };
 }
 
@@ -91,7 +91,7 @@ export function bootSubline(b, now = Date.now()) {
   const where = onCar(b?.deployment_status) && b?.plate_text ? `On ${b.plate_text}`
     : hasFault(b) ? 'Last move interrupted'
       : lowBattery(b) || b?.low_battery ? 'Charge before use'
-        : isPuck(b) && !comboKnown(b) ? 'Set the combination'
+        : isPuck(b) && !comboKnown(b) ? 'Ready · no combination'
         : b?.stored_at && b?.state === 0 ? 'In storage' : 'Ready';
   return `${where} · checked in ${ago(b?.last_report_at, now)}`;
 }
@@ -154,16 +154,18 @@ export function bootNotices(detail) {
     const title = RELEASE_WORD[d.release_reason] || (d.paid_at ? `Paid ${money(d.paid_amount_cents ?? d.fee_cents)} at ${timeOf(d.paid_at)}` : 'Cleared to release');
     out.push({
       tone: 'done', title,
-      text: isPuck(b)
-        ? `The pay page gives the motorist the combination. Take the boot off${d.property ? ` at ${d.property}` : ''} (or collect it from the curb) and mark it removed.`
-        : `The boot can come off. Pick it up${d.property ? ` at ${d.property}` : ''} once it opens.`,
+      text: !isPuck(b)
+        ? `The boot can come off. Pick it up${d.property ? ` at ${d.property}` : ''} once it opens.`
+        : comboKnown(b)
+          ? `The pay page gives the motorist the combination. Take the boot off${d.property ? ` at ${d.property}` : ''} (or collect it from the curb) and mark it removed.`
+          : `No combination on file, so the motorist is waiting for you. Go and take the boot off${d.property ? ` at ${d.property}` : ''}, then mark it removed.`,
     });
   }
   if (isPuck(b) && b.tamper) {
     out.push({ tone: 'ready', title: 'Tamper', text: 'The puck felt the boot being moved or struck. Check the car, and listen to the latest clip below.' });
   }
   if (isPuck(b) && !d && !comboKnown(b)) {
-    out.push({ tone: 'ready', title: 'No combination on file', text: "This boot can't be placed until dispatch sets its 3-digit combination." });
+    out.push({ tone: 'grey', title: 'No combination on file', text: 'It can still be placed. Once the motorist pays, an agent has to come and take it off.' });
   }
   if (!d && needsPickup(detail)) {
     const dep = detail.deployment;
@@ -191,8 +193,8 @@ export function bootActions(detail) {
   if (isPuck(b)) {
     // Placed and taken off by hand: no open, close, cancel or "send release again".
     if (!d) {
-      a.push({ act: 'place', label: 'Place on a car', kind: 'primary', disabled: lowBattery(b) || !comboKnown(b) });
-      a.push({ act: 'combo', label: comboKnown(b) ? 'Change combination' : 'Set combination', kind: comboKnown(b) ? 'secondary' : 'primary' });
+      a.push({ act: 'place', label: 'Place on a car', kind: 'primary', disabled: lowBattery(b) });
+      a.push({ act: 'combo', label: comboKnown(b) ? 'Change combination' : 'Set combination', kind: 'secondary' });
     }
     if (d?.status === 'active') a.push({ act: 'waive', label: 'Release without payment', kind: 'secondary' });
     if (d?.status === 'release_authorized') a.push({ act: 'removed', label: 'Mark removed', kind: 'primary' });
@@ -285,9 +287,7 @@ export function stepMissing(f, step, ctx = {}) {
     else {
       if (lowBattery(b)) m.push('a boot with more battery');
       if (hasFault(b)) m.push('a boot without a fault');
-      if (isPuck(b)) {
-        if (!comboKnown(b)) m.push('a combination set for this boot');
-      } else {
+      if (!isPuck(b)) {   // a boot_00 needs nothing more: no open state, and a combination is optional
         if (ctx.pending && ctx.pending.purpose !== 'fit') m.push('wait for the boot to finish');
         if (!isOpenState(b.state)) m.push(ctx.opening ? 'wait for the boot to open' : 'open the boot');
       }

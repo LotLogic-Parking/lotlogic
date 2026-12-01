@@ -290,7 +290,7 @@ function PlaceFlow({ boots, properties, pausesUnknown = false, startBootId, me, 
           </fieldset>
           {picked && isPuck(picked) && (comboKnown(picked)
             ? <Notice n={{ tone: 'done', title: `${picked.label} has a combination lock`, text: 'Fit it on the wheel, close the lock and scramble the dial, then take the photo.' }} />
-            : <Notice n={{ tone: 'ready', title: `${picked.label} has no combination set`, text: 'Set the combination on its boot page first.' }} />)}
+            : <Notice n={{ tone: 'grey', title: `${picked.label} has no combination on file`, text: 'Fit it on the wheel and close the lock, then take the photo. Once the motorist pays, an agent has to come and take it off.' }} />)}
           {picked && !isPuck(picked) && (isOpen
             ? <Notice n={{ tone: 'done', title: `${picked.label} is open`, text: 'Fit it on the wheel, then take the photo.' }} />
             : ctx.opening

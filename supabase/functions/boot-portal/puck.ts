@@ -23,13 +23,6 @@ export function refuseMotorOnly(route: string): never {
   throw new HttpError(409, "combination_lock", MOTOR_ONLY[route] ?? "This boot has a combination lock.");
 }
 
-/** A boot_00 can go on a car only with its combination on file, or the motorist couldn't be given it. */
-export function placeCheck(combo: { combo_code: string | null } | null) {
-  if (!combo?.combo_code) {
-    throw new HttpError(409, "combo_required", "This boot has no combination on file. Ask dispatch to set it.");
-  }
-}
-
 /** Marking a boot_00 removed: only once it is released (paid, waived or emergency). */
 export function removeCheck<T extends { status: string; plate_text: string }>(dep: T | null): asserts dep is T {
   if (!dep) throw new HttpError(409, "not_on_car", "This boot isn't on a car.");
@@ -48,7 +41,8 @@ export type NewBoot = { label: string; model: string; combo: string | null };
 
 /** POST /boot-add's body, checked: a name, a model, and, for a boot_00, the combination if it is known yet.
  *  A puck can go on any boot, so its combination is optional here: dispatch sets it (POST /set-combo) whenever the
- *  puck goes on a boot, and placing refuses until it is on file (placeCheck). A motor boot has none. */
+ *  puck goes on a boot. It may also be placed with none: then, once paid, an agent removes it (the pay page says so).
+ *  A motor boot has none. */
 export function newBoot(body: Record<string, unknown>): NewBoot {
   const label = typeof body.label === "string" ? body.label.trim().slice(0, 60) : "";
   if (label.length < 2) throw new HttpError(400, "label_required", "Name the boot, e.g. Boot 07.");

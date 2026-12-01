@@ -6,6 +6,7 @@
 // Paying moves the deployment to release_authorized; the boot picks the unlock up on its next LTE report.
 // A boot_00 (combination lock, boots.model) has nothing to unlock: once released, GET gives the motorist the
 // combination (`combo_code`) and stamps boot_deployments.combo_shown_at, so the lock is re-set before the next car.
+// One placed with no combination on file gets `agent_removes: true` and instructions saying an agent is on the way.
 // Processing: the webhook is the main path. If a webhook is late or lost, the page's status poll asks Square for the
 // order directly (at most every 15 s per deployment), so a paid motorist is never stuck waiting on a webhook.
 // Refunds are issued in the Square dashboard; the refund.* webhooks record them. A refund never re-locks a boot.
@@ -98,13 +99,18 @@ async function view(db: SupabaseClient, code: string | null) {
       ? Math.max(0, Math.round((lastReport + boot.poll_s * 1000 - Date.now()) / 1000))
       : boot.poll_s,
     return_instructions: dep.status === "unlocked" || dep.status === "release_authorized"
-      ? (puck ? PUCK_RETURN : boot.return_instructions) : null,
+      ? (!puck ? boot.return_instructions : dep.status === "unlocked" ? PUCK_REMOVED : combo ? PUCK_RETURN : PUCK_AGENT_REMOVES)
+      : null,
     combo_code: combo,                           // boot_00, released only
+    // boot_00 placed with no combination on file: nothing to open it with, so an agent comes to take it off.
+    agent_removes: puck && dep.status === "release_authorized" && !combo,
   };
 }
 
 const PUCK_RETURN = "Open the lock with the combination, take the boot off the wheel and leave it on the curb next to your car. " +
   "Close the lock again so it isn't lost.";
+const PUCK_AGENT_REMOVES = "Paid. A LotLogic agent is on the way to remove the boot. Please stay with your vehicle.";
+const PUCK_REMOVED = "The boot has been removed. You're free to go.";
 
 /** A released boot_00's combination, noting the first time a motorist was shown it. */
 async function revealCombo(db: SupabaseClient, bootId: string, dep: Record<string, any>): Promise<string | null> {

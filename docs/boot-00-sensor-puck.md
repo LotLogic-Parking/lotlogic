@@ -13,15 +13,23 @@ Code: `supabase/functions/boot-report/{index,audio}.ts`, `boot-portal/{index,puc
 
 | Step | Who | What happens |
 |---|---|---|
-| Add | LotLogic admin | Enforcement tab → **Add boot**: name, kind (boot_00) and, optionally, the lock's **3-digit combination** (`POST /boot-portal/boot-add` → `boot_provision(label, partner, null, 'boot_00', '482' or null)`). A puck can go on any boot, so the combination can wait until it goes on one (Set combination); placing is refused until it is on file. The boot joins LotLogic's fleet. The page shows its QR code and, once only, the `PROV` setup line to flash into the puck. The combination is kept in `boot_secrets.combo_code` (service role only). |
+| Add | LotLogic admin | Enforcement tab → **Add boot**: name, kind (boot_00) and, optionally, the lock's **3-digit combination** (`POST /boot-portal/boot-add` → `boot_provision(label, partner, null, 'boot_00', '482' or null)`). A puck can go on any boot, so the combination can wait until it goes on one (Set combination), or be left unset. The boot joins LotLogic's fleet. The page shows its QR code and, once only, the `PROV` setup line to flash into the puck. The combination is kept in `boot_secrets.combo_code` (service role only). |
 | Change combination | Admin or dispatch, boot off a car | Boot page → **Change combination** (`POST /boot-portal/set-combo`), if the lock is ever re-set. |
-| Place | Agent | The same four steps as a motor boot, minus "open the boot". The placement is `active` at once (nothing to wait for). |
+| Place | Agent | The same four steps as a motor boot, minus "open the boot". The placement is `active` at once (nothing to wait for). It works with or without a combination on file. Without one, the paid motorist's pay page says an agent is on the way (`agent_removes: true`), and the boot page tells the agent to go and take it off. |
 | Pay | Motorist | Scans the QR code and pays, as today. `boot_mark_paid` moves it to `release_authorized` and, for a boot_00, queues no UNLOCK. |
 | Release | Motorist or agent | The pay page (`GET /boot-pay?code=`) returns `lock: "combination"` and the 3-digit `combo_code` once released (paid, waived or emergency), and stamps `boot_deployments.combo_shown_at` as a record. Dispatch can waive (`POST /unlock` with `waive`); any agent can do an emergency release (no command, logged). |
 | Removed | Agent | **Mark removed** (`POST /boot-portal/removed`): placement → `unlocked`, `unlock_transport = 'manual'`. The combination stays the same; scramble the dial. |
 
 Motor-only routes (`/open`, `/store`, `/setup-wifi`) are refused for a boot_00 with a
 message saying what to do instead.
+
+## Asleep off a car, listening on one
+
+`boot-report`'s reply to a boot_00 carries `"mode"`: `"listen"` while the boot has an open placement (locking,
+active or released), otherwise `"sleep"`. A puck told `sleep` (fw 0xA2+, saved in NVS so a restart keeps it) deep-sleeps
+with no microphone, no clips and no tamper alerts, checks in every hour (`STORED_CHECKIN_S`), and checks in early when
+it is moved (at most every 15 min) so a fresh placement is seen within minutes. Told `listen`, it goes back to
+always-listen with motion and talking triggers. Console `MODE SLEEP|LISTEN` still overrides both.
 
 ## The puck's check-in (unchanged protocol)
 

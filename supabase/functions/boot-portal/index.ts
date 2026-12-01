@@ -50,7 +50,7 @@
 import bcrypt from "npm:bcryptjs@2.4.3";
 import type { SupabaseClient } from "npm:@supabase/supabase-js@2.45.4";
 import { admin, AUDIO_BUCKET, bytesToHex, CMD, CORS, HttpError, isPuck, json, loadSecret, wifiPassword, wifiSsid } from "../_shared/boot.ts";
-import { cleanCombo, comboChangeCheck, newBoot, placeCheck, refuseMotorOnly, removeCheck } from "./puck.ts";
+import { cleanCombo, comboChangeCheck, newBoot, refuseMotorOnly, removeCheck } from "./puck.ts";
 import { adminEmails, adminFromAuthMe, DEFAULT_DASHBOARD_API, looksLikeJwt, memberFromAuthMe } from "./admin.ts";
 import { addAgent, isLotLogicAgent, listAgents, removeAgent, resendAgent, supabaseStore, type TeamCall } from "./agents.ts";
 import { joinSquare, logSince, matchProperty, placementPoint, squareDashboardUrl, squareFeeCents, type PropertyPoint, type SquarePayment } from "./payments.ts";
@@ -535,12 +535,9 @@ async function lock(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
   const open = await openDeployment(db, b.id);
   if (open) throw new HttpError(409, "boot_in_use", `This boot is already on ${open.plate_text}.`);
   const puck = isPuck(b);
-  // boot_00: the agent closes the combination lock by hand, so there is no open state to wait for, but there must
-  // be a combination the motorist can be given once they pay.
-  if (puck) {
-    const { data: combo } = await db.from("boot_secrets").select("combo_code").eq("boot_id", b.id).maybeSingle();
-    placeCheck(combo);
-  } else if (!OPEN_STATES.includes(b.state)) {
+  // boot_00: the agent closes the combination lock by hand, so there is no open state to wait for. A combination is
+  // optional: without one the pay page tells the paid motorist an agent is coming to remove the boot.
+  if (!puck && !OPEN_STATES.includes(b.state)) {
     throw new HttpError(409, "boot_not_open", "The boot doesn't report open yet. Open it first, fit it on the wheel, then lock it.");
   }
   const pending = await pendingCommand(db, b.id);
