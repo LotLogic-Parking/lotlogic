@@ -44,12 +44,12 @@ const REFRESH_MS = 30000;
 const METRIC_DAYS = 7;
 const WIDE_QUERY = '(min-width: 1024px)';
 
-function CarPanel({ row, now, propertyId, permitsRow, onZoom, onOpenPass, onRequestTow, onHold, onClose, wide, audience = 'office' }) {
+function CarPanel({ row, now, propertyId, propertyAddress = '', permitsRow, onZoom, onOpenPass, onRequestTow, onHold, onClose, wide, audience = 'office' }) {
   const [openViewer, viewer] = usePhotoViewer();
   const [events, setEvents] = useState([]);
   const groups = useMemo(() => detailSections(row, { permitsRow, list: 'on_property', now }), [row, permitsRow, now]);
   const unit = String(row.pass?.unit ?? permitsRow?.unit_number ?? permitsRow?.host_unit ?? '').trim();
-  const cards = permitsRow ? liveDocumentCards(permitsRow) : [];
+  const cards = permitsRow ? liveDocumentCards(permitsRow, { propertyAddress }) : [];
   const status = carStatus(row, now, { audience });
   const plate = String(row.plate ?? '').trim() || '—';
   // The car's photos: the entry photo, then every visit's camera photo.
@@ -123,7 +123,7 @@ function CarPanel({ row, now, propertyId, permitsRow, onZoom, onOpenPass, onRequ
   );
 }
 
-export function OfficeVehicles({ propertyId, onRequestTow, onOpenPass, onHold, onOpenRegistrations, noCameraList = null, audience = 'office', cameraFree = false }) {
+export function OfficeVehicles({ propertyId, propertyAddress = '', onRequestTow, onOpenPass, onHold, onOpenRegistrations, noCameraList = null, audience = 'office', cameraFree = false }) {
   const [data, setData] = useState(null);
   const [permits, setPermits] = useState(null);
   const [visits, setVisits] = useState([]);
@@ -216,6 +216,7 @@ export function OfficeVehicles({ propertyId, onRequestTow, onOpenPass, onHold, o
         now={now}
         wide={wide}
         propertyId={propertyId}
+        propertyAddress={propertyAddress}
         permitsRow={findPermitsRow(permits, selectedRow.pass)}
         onZoom={setDocView}
         onOpenPass={onOpenPass}

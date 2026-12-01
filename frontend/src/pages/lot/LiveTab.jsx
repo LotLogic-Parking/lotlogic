@@ -65,10 +65,10 @@ export function DetailGroup({ group }) {
   );
 }
 
-function PersonPanel({ row, list, propertyId, permitsRow, now, onZoom, onOpenPass, onRequestTow }) {
+function PersonPanel({ row, list, propertyId, propertyAddress = '', permitsRow, now, onZoom, onOpenPass, onRequestTow }) {
   const groups = useMemo(() => detailSections(row, { permitsRow, list, now }), [row, permitsRow, list, now]);
   const unit = String(row.pass?.unit ?? permitsRow?.unit_number ?? permitsRow?.host_unit ?? '').trim();
-  const cards = permitsRow ? liveDocumentCards(permitsRow) : [];
+  const cards = permitsRow ? liveDocumentCards(permitsRow, { propertyAddress }) : [];
   // Every photo here opens the full-screen viewer (office redesign, 2026-11-30).
   const [openViewer, viewer] = usePhotoViewer();
   const entry = row.entry_photo_url
@@ -145,7 +145,7 @@ export function PersonRow({ row, list, open, onToggle, panelId, now, chipOverrid
   );
 }
 
-export function LiveTab({ propertyId, propertyName = '', onRequestTow, onOpenPass, cameraFree = false, permits: permitsIn, onPresence }) {
+export function LiveTab({ propertyId, propertyName = '', propertyAddress = '', onRequestTow, onOpenPass, cameraFree = false, permits: permitsIn, onPresence }) {
   const [data, setData] = useState(null);
   const [ownPermits, setPermits] = useState(null);
   // The page that holds the permits already (the simplified property page)
@@ -234,6 +234,7 @@ export function LiveTab({ propertyId, propertyName = '', onRequestTow, onOpenPas
       panelId: `ls-person-${key.replace(/[^A-Za-z0-9_-]/g, '_')}`,
       now,
       propertyId,
+      propertyAddress,
       permitsRow: findPermitsRow(permits, row.pass),
       onZoom: setDocView,
       onOpenPass,

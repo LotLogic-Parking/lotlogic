@@ -8,7 +8,8 @@
 //                    S1 Before you start → S2 About you → S3 Vehicle n (×N,
 //                    plate, make, model and color, plate photo, registration
 //                    card, optional vehicle photo) →
-//                    S3b Your vehicles → S4 Your ID and lease → S5 Check your
+//                    S3b Your vehicles → S4 Your ID and lease (and proof of
+//                    insurance where the property asks for it) → S5 Check your
 //                    answers → S6 Request received. The model — strings, step
 //                    router, validation, persistence, error map — is
 //                    ./shared/aptFlow.js; each document is a card from
@@ -35,7 +36,8 @@ import {
   parseStep, resolveStep, nextStep, prevStep, stepCaption,
   vehicleCap, canAddVehicle, requiresRegistration,
   formatPhone, phoneToE164, validateField, validateStep,
-  requiresLease, startNeeds, documentSlots,
+  requiresLease, requiresInsurance, startNeeds, documentSlots, documentsTitle, documentsIntro,
+  personDocFields, insuranceSentFlag,
   slotId, cardId, docRefs, docState, serializeFlow, restoreFlow, receiptFlow,
   registerErrorMessage, rejectedUnknownFields, docFields, sentFlags, invalidDocSlots,
   formatSubmitted, copyText, displayPlate, vehicleRowStatus,
@@ -56,14 +58,22 @@ const pathParts = window.location.pathname.split('/').filter(Boolean);
 let qrCodeId = (pathParts.length >= 2 ? pathParts[pathParts.length - 1] : null)
   || new URLSearchParams(window.location.search).get('qr');
 
-// The two rule columns are read with the rest; before the backend migration
-// grants them (or adds them) the wide read fails and the narrow one is used:
-// no cap line, no registration card, and the page still works.
+// The rule columns are read with the rest; before the backend migration
+// grants them (or adds them) the wide read fails and a narrower one is used:
+// no cap line, no registration card, and the page still works. Proof of
+// insurance came later, so it is its own tier: a database without its grant
+// drops only the insurance card, never the cap or the registration card.
 const BASE_COLUMNS = 'id,name,address,property_type,policy_phone';
 const RULE_COLUMNS = 'max_vehicles_per_unit,require_vehicle_registration,require_lease';
+const INSURANCE_COLUMNS = 'require_insurance';
+const COLUMN_TIERS = [
+  `${BASE_COLUMNS},${RULE_COLUMNS},${INSURANCE_COLUMNS}`,
+  `${BASE_COLUMNS},${RULE_COLUMNS}`,
+  BASE_COLUMNS,
+];
 
 let property = null;
-let rules = { cap: null, requireRegistration: false, requireLease: true };
+let rules = { cap: null, requireRegistration: false, requireLease: true, requireInsurance: false };
 let flow = null;            // the long-term request, see ./shared/aptFlow.js
 const slots = new Map();    // document slot id → its upload pipeline (holds the bytes in memory)
 let cards = [];             // the document cards drawn on the current screen
@@ -142,7 +152,12 @@ async function init() {
       return;
     }
     property = data;
-    rules = { cap: vehicleCap(property), requireRegistration: requiresRegistration(property), requireLease: requiresLease(property) };
+    rules = {
+      cap: vehicleCap(property),
+      requireRegistration: requiresRegistration(property),
+      requireLease: requiresLease(property),
+      requireInsurance: requiresInsurance(property),
+    };
     if (recaptchaBlocked) showBlocked(); // the panel learned the office's phone
     showFirstScreen();
   } catch (err) {
@@ -203,12 +218,16 @@ function renderPick(siblings) {
 }
 
 async function loadPropertyRow() {
-  try {
-    return await pgRest(propertyQuery(qrCodeId, `${BASE_COLUMNS},${RULE_COLUMNS}`));
-  } catch (err) {
-    if (!err || !err.status) throw err; // timeout / network — not a column problem
-    console.warn('property rule columns unreadable — no cap line and no registration card:', err.message);
-    return await pgRest(propertyQuery(qrCodeId, BASE_COLUMNS));
+  for (let i = 0; ; i += 1) {
+    try {
+      return await pgRest(propertyQuery(qrCodeId, COLUMN_TIERS[i]));
+    } catch (err) {
+      // Timeout / network is not a column problem; and the last tier has nothing narrower.
+      if (!err || !err.status || i === COLUMN_TIERS.length - 1) throw err;
+      console.warn(i === 0
+        ? 'property column require_insurance unreadable — no insurance card:'
+        : 'property rule columns unreadable — no cap line and no registration card:', err.message);
+    }
   }
 }
 
@@ -1027,22 +1046,32 @@ function renderVehicles() {
   setTitle(S.vehicles.title);
 }
 
-// ── S4 your ID and lease ────────────────────────────────────────────────────
+// ── S4 your ID and lease (and proof of insurance) ───────────────────────────
 function renderDocuments() {
   app.innerHTML = `
     ${topBar()}
     <form id="residentForm" class="flow" data-step="documents" novalidate>
-      ${stepHeader('documents', rules.requireLease ? S.documents.title : S.documents.titleIdOnly)}
-      <p class="intro">${esc(rules.requireLease ? S.documents.intro : S.documents.introIdOnly)}</p>
+      ${stepHeader('documents', documentsTitle(rules))}
+      <p class="intro">${esc(documentsIntro(rules))}</p>
       ${cardField('id')}
       ${rules.requireLease ? cardField('lease') : ''}
+      ${rules.requireInsurance ? cardField('insurance') : ''}
       <p class="privacy-line">${esc(S.documents.privacy)} <a class="text-link" href="/privacy.html">${esc(S.documents.privacyLink)}</a></p>
       ${actionsHtml(S.continue)}
     </form>`;
   bindForm(onContinue);
   mountCard('id', { title: S.documents.idTitle, makeSure: S.documents.idChecks, sizeLine: S.documents.size, schematic: 'id' });
   if (rules.requireLease) mountCard('lease', { title: S.documents.leaseTitle, makeSure: S.documents.leaseChecks, sizeLine: S.documents.size, schematic: 'lease' });
-  setTitle(rules.requireLease ? S.documents.title : S.documents.titleIdOnly);
+  if (rules.requireInsurance) {
+    mountCard('insurance', {
+      title: S.documents.insuranceTitle,
+      note: S.documents.insuranceNote({ name: property.name, address: property.address, unit: flow.unit.trim() }),
+      makeSure: S.documents.insuranceChecks,
+      sizeLine: S.documents.size,
+      schematic: 'insurance',
+    });
+  }
+  setTitle(documentsTitle(rules));
 }
 
 // ── S5 check your answers ───────────────────────────────────────────────────
@@ -1109,7 +1138,7 @@ function renderReview() {
       </section>
       <section class="summary" aria-labelledby="sumDocs">
         <h2 class="summary-h2" id="sumDocs">${esc(S.review.documentsHeading)}</h2>
-        <dl class="summary-list">${docRow('id', S.review.id, S.review.hidden.id)}${rules.requireLease ? docRow('lease', S.review.lease, S.review.hidden.lease) : ''}</dl>
+        <dl class="summary-list">${docRow('id', S.review.id, S.review.hidden.id)}${rules.requireLease ? docRow('lease', S.review.lease, S.review.hidden.lease) : ''}${rules.requireInsurance ? docRow('insurance', S.review.insurance, S.review.hidden.insurance) : ''}</dl>
       </section>
       <p class="statement">${esc(S.review.statement)}</p>
       <p class="attest">${esc(S.review.attest(flow.unit.trim()))}</p>
@@ -1136,6 +1165,7 @@ function renderReceived() {
         <dt>${esc(S.received.reference)}</dt><dd data-ref>${esc(v.ref)}</dd>
       </dl>
       ${v.registrationSent ? '' : `<p class="receipt-note">${esc(S.received.registrationNotSent)}</p>`}
+      ${v.insuranceSent === false ? `<p class="receipt-note">${esc(S.received.insuranceNotSent)}</p>` : ''}
       ${v.vehiclePhotoSent === false ? `<p class="receipt-note">${esc(S.received.vehiclePhotoNotSent)}</p>` : ''}
       ${v.detailsSent === false ? `<p class="receipt-note">${esc(S.received.vehicleDetailsNotSent)}</p>` : ''}
     </li>`).join('');
@@ -1250,7 +1280,7 @@ function titleFor(key) {
     case 'about': return S.about.title;
     case 'vehicle': return S.vehicle.title(flow.vehicles.findIndex((v) => v.vid === p.vid) + 1);
     case 'vehicles': return S.vehicles.title;
-    case 'documents': return rules.requireLease ? S.documents.title : S.documents.titleIdOnly;
+    case 'documents': return documentsTitle(rules);
     case 'review': return S.review.title;
     default: return S.received.title;
   }
@@ -1310,21 +1340,21 @@ function payloadFor(v) {
 
 /** One vehicle → one pending request. Each call mints its own reCAPTCHA token. */
 async function registerVehicle(v) {
-  const extra = { ...docFields(v, rules), ...vehicleFields(v) };
+  const extra = { ...docFields(v, rules), ...personDocFields(flow, rules), ...vehicleFields(v) };
   const send = async (fields) => backendRegister('/resident_plates/register',
     { ...payloadFor(v), ...fields, recaptcha_token: await mintToken('plate_register') }, 15000);
   try {
-    return { result: await send(extra), ...sentFlags(v, rules) };
+    return { result: await send(extra), ...sentFlags(v, rules), insuranceSent: insuranceSentFlag(flow, rules) };
   } catch (err) {
     const dropped = rejectedUnknownFields(err, Object.keys(extra));
     if (!dropped.length) throw err;
     // TEMPORARY (remove once backend tasks B1, B3 and B4 are live): an older
     // backend's model forbids a field it does not have yet (the registration
-    // card, the vehicle photo, the make, model and color), so send the request
-    // once more without it; the receipt says what did not go.
+    // card, the vehicle photo, proof of insurance, the make, model and color),
+    // so send the request once more without it; the receipt says what did not go.
     console.warn(`register: this backend does not accept ${dropped.join(', ')} yet; sent without ${dropped.length > 1 ? 'them' : 'it'} until it does`);
     const fields = Object.fromEntries(Object.entries(extra).filter(([name]) => !dropped.includes(name)));
-    return { result: await send(fields), ...sentFlags(v, rules, dropped) };
+    return { result: await send(fields), ...sentFlags(v, rules, dropped), insuranceSent: insuranceSentFlag(flow, rules, dropped) };
   }
 }
 
@@ -1344,6 +1374,7 @@ async function onSend(e) {
   setSending(true);
   const refs = {};
   const registrationSent = {};
+  const insuranceSent = {};
   const vehiclePhotoSent = {};
   const detailsSent = {};
   let current = null;
@@ -1355,12 +1386,14 @@ async function onSend(e) {
         const result = sent.result;
         v.ref = String((result && (result.reference_id || String(result.id || '').slice(-8))) || '').toUpperCase();
         v.registrationSent = sent.registrationSent;
+        v.insuranceSent = sent.insuranceSent;
         v.vehiclePhotoSent = sent.vehiclePhotoSent;
         v.detailsSent = sent.detailsSent;
         saveNow(); // a vehicle that landed is never sent twice
       }
       refs[v.vid] = v.ref;
       registrationSent[v.vid] = v.registrationSent !== false;
+      insuranceSent[v.vid] = v.insuranceSent !== false;
       vehiclePhotoSent[v.vid] = v.vehiclePhotoSent;
       detailsSent[v.vid] = v.detailsSent !== false;
     }
@@ -1370,7 +1403,7 @@ async function onSend(e) {
     return;
   }
   sending = false;
-  flow = receiptFlow(flow, { now: Date.now(), refs, registrationSent, vehiclePhotoSent, detailsSent });
+  flow = receiptFlow(flow, { now: Date.now(), refs, registrationSent, insuranceSent, vehiclePhotoSent, detailsSent });
   slots.clear();
   saveNow();
   show('received', { mode: 'push' });
@@ -1380,8 +1413,13 @@ function reportSendError(err, v) {
   const plate = v ? displayPlate(v.plate) : '';
   const m = registerErrorMessage(err, { unit: flow.unit.trim(), plate, limit: rules.cap, vid: v ? v.vid : null, phone: officePhone() });
   let field = m.field;
+  if (m.code === 'insurance_required' && !rules.requireInsurance) {
+    // The backend asks for proof of insurance the page could not read the rule
+    // for (the column's grant not live yet): ask for it from here on.
+    rules = { ...rules, requireInsurance: true };
+  }
   if (m.code === 'invalid_document') {
-    // Ask again for the key the backend refused (or, when none looks wrong, this vehicle's and the shared two).
+    // Ask again for the key the backend refused (or, when none looks wrong, this vehicle's and the shared ones).
     const scoped = Object.fromEntries(Object.entries(docRefs(flow, rules))
       .filter(([id]) => !id.includes(':') || (v && id.endsWith(`:${v.vid}`))));
     const bad = invalidDocSlots(scoped, property.id);

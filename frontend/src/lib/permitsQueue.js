@@ -414,7 +414,25 @@ export const DENY_REASONS = Object.freeze([
   { id: 'other', label: 'Other (explain)' },
 ]);
 
+/**
+ * The proof-of-insurance check (properties.require_insurance): the document is
+ * there to show the person's address here, so a wrong or old address gets its
+ * own reason. Offered right after the name reason, only where the property asks
+ * for proof of insurance or the request carries one.
+ */
+export const ADDRESS_MISMATCH_REASON = Object.freeze({
+  id: 'address_mismatch', label: "The proof of insurance doesn't show the address here",
+});
+
+/** The deny sheet's reasons for this request: the seven, plus the address reason where insurance applies. */
+export function denyReasonsFor(row, { requireInsurance = false } = {}) {
+  if (!requireInsurance && !(row && row.has_insurance === true)) return DENY_REASONS;
+  const at = DENY_REASONS.findIndex(r => r.id === 'name_mismatch') + 1;
+  return [...DENY_REASONS.slice(0, at), ADDRESS_MISMATCH_REASON, ...DENY_REASONS.slice(at)];
+}
+
 const REASON_SENTENCES = {
+  address_mismatch: () => "Your proof of insurance doesn't show your address at this property — please send your request again with an insurance declarations page or insurance card that lists your name and your address here",
   document_missing: () => 'A required document was missing from your request — please send it again with every document attached',
   document_unreadable: () => 'One of your documents was hard to read or cut off — please send your request again with a clear photo of the whole document',
   name_mismatch: () => "The name on your documents doesn't match the lease — please send your request again with documents in a leaseholder's name",
@@ -455,9 +473,9 @@ export function decisionEmailLine({ propertyName = '', reason = '' } = {}) {
 export const TOW_NOTE = "Please note: vehicles parked on the property without an approved parking pass are subject to tow at the vehicle owner's expense.";
 
 /** Which reason the sheet opens on: over limit from that button, missing when a document is. */
-export function initialDenyReason(row, { viaOverLimit = false, requireRegistration = false, requireLease = true } = {}) {
+export function initialDenyReason(row, { viaOverLimit = false, requireRegistration = false, requireLease = true, requireInsurance = false } = {}) {
   if (viaOverLimit) return 'over_cap';
-  if (missingDocs(row, { requireRegistration, requireLease }).length) return 'document_missing';
+  if (missingDocs(row, { requireRegistration, requireLease, requireInsurance }).length) return 'document_missing';
   return null;
 }
 
@@ -470,8 +488,14 @@ export function initialDenyReason(row, { viaOverLimit = false, requireRegistrati
  * requests only ever carry a plate photo and a photo ID. The plate photo also
  * names the car on the request (task F5b), so the manager can match the car
  * in the photo.
+ *
+ * Proof of insurance (`has_insurance`, 2026-11-30) is a sixth, after the lease,
+ * where the property asks for it (`requireInsurance`) or one came anyway. It
+ * should name the person and show their address here: the property's address
+ * (`propertyAddress`) and their unit. Nothing reads the document; the office
+ * checks the match by eye.
  */
-export function evidenceCards(row, { requireLease = true } = {}) {
+export function evidenceCards(row, { requireLease = true, requireInsurance = false, propertyAddress = '' } = {}) {
   const plate = plateText(row);
   const name = holderName(row);
   const unit = unitText(row);
@@ -489,13 +513,28 @@ export function evidenceCards(row, { requireLease = true } = {}) {
   const leasePresent = !!row?.has_lease;
   const leaseCard = { which: 'lease', title: 'Lease', short: 'Lease', present: leasePresent, should: [leaseLine] };
   if (!requireLease && !leasePresent) leaseCard.notRequired = true;
-  return [
+  const cards = [
     plateCard,
     { which: 'vehicle', title: 'Vehicle photo', short: 'Car', present: !!row?.has_vehicle_photo, should: [plateLine] },
     { which: 'registration', title: 'Registration', short: 'Registration', present: !!row?.has_registration, should: [plateLine, "Should be in a leaseholder's name"] },
     idCard,
     leaseCard,
   ];
+  // Most properties never ask for it: no card at all there, unless one came anyway.
+  const insurancePresent = !!row?.has_insurance;
+  if (requireInsurance || insurancePresent) {
+    cards.push({ which: 'insurance', title: 'Proof of insurance', short: 'Insurance', present: insurancePresent, should: [nameLine, insuranceAddressLine(propertyAddress, unit)] });
+  }
+  return cards;
+}
+
+/** "Should show 1901 West Blvd, unit 214": the address the proof of insurance must carry. */
+export function insuranceAddressLine(propertyAddress, unit) {
+  const address = trimmed(propertyAddress);
+  const u = trimmed(unit);
+  if (address && u) return `Should show ${address}, unit ${u}`;
+  if (address) return `Should show ${address}`;
+  return u ? `Should show the address here, unit ${u}` : 'Should show the address here';
 }
 
 /** The scoped docs proxy path (`GET /apartment/docs/{kind}/{id}/{which}`). */
@@ -506,9 +545,9 @@ export function docPath(row, which) {
 // Documents a request may leave out: never "missing", never a deny reason.
 const OPTIONAL_DOCS = new Set(['vehicle']);
 
-/** Expected documents the row lacks; the registration card only where the property requires it. */
-export function missingDocs(row, { requireRegistration = false, requireLease = true } = {}) {
-  return evidenceCards(row, { requireLease })
+/** Expected documents the row lacks; the registration card and proof of insurance only where the property requires them. */
+export function missingDocs(row, { requireRegistration = false, requireLease = true, requireInsurance = false } = {}) {
+  return evidenceCards(row, { requireLease, requireInsurance })
     .filter(card => !card.present && !card.notRequired && !OPTIONAL_DOCS.has(card.which) && (card.which !== 'registration' || requireRegistration))
     .map(card => card.which);
 }

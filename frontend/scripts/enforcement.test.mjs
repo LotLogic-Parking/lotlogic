@@ -159,3 +159,38 @@ test('agentStatus and agentCoverage', () => {
   assert.equal(agentCoverage({ role: 'driver', properties: [] }), 'No properties: cannot boot anywhere');
   assert.equal(agentRoleLabel('dispatcher'), 'Dispatcher');
 });
+
+// ── Sensor puck audio ──
+import { audioQuery, clipLevel, clipStartAt, etDayStart, triggerLabel, triggerPct, triggerTone } from '../src/lib/enforcement.js';
+
+test('audio: trigger labels and tones', () => {
+  assert.equal(triggerLabel('talking'), 'Talking');
+  assert.equal(triggerLabel('motion'), 'Motion');
+  assert.equal(triggerLabel('weird'), 'Clip');
+  assert.equal(triggerTone('motion'), 'bad');
+  assert.equal(triggerTone('test'), 'muted');
+});
+
+test('audio: playback starts 2 s before the trigger; marker as a percent', () => {
+  assert.equal(clipStartAt({ trigger_at_s: 10 }), 8);
+  assert.equal(clipStartAt({ trigger_at_s: 1 }), 0);
+  assert.equal(clipStartAt({}), 0);
+  assert.equal(triggerPct({ trigger_at_s: 15, seconds: 30 }), 50);
+  assert.equal(triggerPct({ trigger_at_s: 10, seconds: 0 }), null);
+});
+
+test('audio: level and Charlotte day boundaries', () => {
+  assert.equal(clipLevel(-56), 'about 64 dB');
+  assert.equal(clipLevel(null), '');
+  assert.equal(etDayStart('2026-11-30'), '2026-11-30T05:00:00.000Z');   // EST
+  assert.equal(etDayStart('2026-07-01'), '2026-07-01T04:00:00.000Z');   // EDT
+  assert.equal(etDayStart('2026-11-30', 1), '2026-12-01T05:00:00.000Z');
+  assert.equal(etDayStart('nope'), null);
+});
+
+test('audio: filter form to GET /audio query', () => {
+  assert.deepEqual(audioQuery({}), { limit: '100' });
+  assert.deepEqual(audioQuery({ bootId: 'b1', trigger: 'talking', from: '2026-11-29', to: '2026-11-30' }), {
+    limit: '100', boot_id: 'b1', trigger: 'talking', since: '2026-11-29T05:00:00.000Z', until: '2026-12-01T05:00:00.000Z',
+  });
+});

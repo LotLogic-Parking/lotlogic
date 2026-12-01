@@ -43,7 +43,8 @@ export function canSeeEnforcement(owner, viewAs = null) {
 }
 
 // What the boot reports (boot-report: 0 locked, 1 and 2 open, 3 stuck).
-export function stateLabel(state) {
+export function stateLabel(state, model) {
+  if (model === 'boot_00') return 'Combination lock';
   if (state === 0) return 'Locked';
   if (state === 1 || state === 2) return 'Open';
   if (state === 3) return 'Stuck';
@@ -92,6 +93,64 @@ export function money(cents) {
 
 export function mapUrl(lat, lon) {
   return typeof lat === 'number' && typeof lon === 'number' ? `https://www.google.com/maps?q=${lat},${lon}` : null;
+}
+
+// ── Sensor puck audio clips (boot-portal GET /audio, POST /audio-url) ──
+// A clip is 30 s: about 10 s before the trigger and 20 s after. Links last 5 minutes and every play or
+// download is logged server-side, so the page asks for a link only when someone presses Play or Download.
+
+const TRIGGER_LABEL = { motion: 'Motion', talking: 'Talking', loud: 'Loud', test: 'Test', unknown: 'Clip' };
+export function triggerLabel(t) {
+  return TRIGGER_LABEL[t] || 'Clip';
+}
+export function triggerTone(t) {
+  return t === 'motion' || t === 'talking' || t === 'loud' ? 'bad' : 'muted';
+}
+
+/** Where playback starts: 2 s before the trigger, so the moment itself is heard. */
+export function clipStartAt(clip) {
+  const t = Number(clip?.trigger_at_s);
+  return Number.isFinite(t) ? Math.max(0, t - 2) : 0;
+}
+
+/** The trigger's place on the clip's timeline, 0-100 (%), or null. */
+export function triggerPct(clip) {
+  const t = Number(clip?.trigger_at_s), len = Number(clip?.seconds);
+  if (!Number.isFinite(t) || !Number.isFinite(len) || len <= 0) return null;
+  return Math.max(0, Math.min(100, (t / len) * 100));
+}
+
+/** "about 64 dB" from the loudest block's dBFS (a rough sound level), or ''. */
+export function clipLevel(maxDbfs) {
+  return typeof maxDbfs === 'number' ? `about ${maxDbfs + 120} dB` : '';
+}
+
+/** Midnight in Charlotte (America/New_York) on a yyyy-mm-dd day, as an ISO time; plus `days`. */
+export function etDayStart(day, days = 0) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day || '');
+  if (!m) return null;
+  const utcNoon = Date.UTC(+m[1], +m[2] - 1, +m[3] + days, 12);
+  const etHour = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: 'numeric', hourCycle: 'h23' })
+    .format(new Date(utcNoon)));
+  const offsetH = 12 - etHour;   // 5 in winter, 4 in summer
+  return new Date(Date.UTC(+m[1], +m[2] - 1, +m[3] + days, offsetH)).toISOString();
+}
+
+/** GET /audio's query from the filter form. `to` includes the whole day. */
+export function audioQuery({ bootId = '', from = '', to = '', trigger = '' } = {}) {
+  const q = { limit: '100' };
+  if (bootId) q.boot_id = bootId;
+  if (trigger) q.trigger = trigger;
+  const since = etDayStart(from), until = etDayStart(to, 1);
+  if (since) q.since = since;
+  if (until) q.until = until;
+  return q;
+}
+
+/** Ask for a 5-minute link to a clip (logged as a play or a download). */
+export async function clipLink(clipId, action = 'play') {
+  const r = await portal('audio-url', { method: 'POST', body: { clip_id: clipId, action } });
+  return r.url;
 }
 
 const OPEN_DEPLOYMENT = ['locking', 'active', 'release_authorized'];

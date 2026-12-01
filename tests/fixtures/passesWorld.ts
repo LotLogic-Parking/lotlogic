@@ -180,7 +180,7 @@ export function cameraFrame(o: { plate: string; at: number; color?: string | nul
 
 /** What `GET /apartment/docs/{kind}/{id}/{which}` answers with: a labelled sample page, never a real document. */
 function sampleDocument(which: string, line: string): string {
-  const title: Record<string, string> = { plate: 'Plate photo', id: 'Photo ID', lease: 'Lease', vehicle: 'Vehicle photo', registration: 'Registration' };
+  const title: Record<string, string> = { plate: 'Plate photo', id: 'Photo ID', lease: 'Lease', vehicle: 'Vehicle photo', registration: 'Registration', insurance: 'Proof of insurance' };
   return [
     `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600" viewBox="0 0 800 600">`,
     `<rect width="800" height="600" fill="#e9edf2"/><rect x="60" y="60" width="680" height="480" rx="18" fill="#fff" stroke="#c3ccd8" stroke-width="3"/>`,
@@ -248,7 +248,7 @@ type Seed = {
   plate: string; here: number; state: 'grace' | 'registered' | 'resident' | 'expired'; seen: Car | null; dispatched?: boolean;
   pass?: { kind: 'short_term' | 'long_term'; status: 'active' | 'expired' | 'approved' | 'pending'; who: Person; car: Car;
     /** minutes after the car entered that the pass was filed (negative: filed before arriving) */ filedAfter: number;
-    /** short-term: how long the pass is for */ hours?: number; docs?: Partial<Record<'id' | 'lease' | 'plate' | 'vehicle' | 'registration', boolean>> };
+    /** short-term: how long the pass is for */ hours?: number; docs?: Partial<Record<'id' | 'lease' | 'plate' | 'vehicle' | 'registration' | 'insurance', boolean>> };
 };
 
 // Residents: an approved long-term pass, seen entering and not seen leaving.
@@ -350,11 +350,11 @@ const normPlate = (s: unknown) => String(s ?? '').toUpperCase().replace(/[^A-Z0-
 const PERSON_KEYS = new Set([
   // services.lot_status.DENIED_KEYS
   'holder_name', 'visitor_name', 'host_name', 'contact_name', 'unit_number', 'host_unit', 'phone', 'email', 'created_by_email',
-  'actor_email', 'actor_display', 'id_doc_url', 'lease_doc_url', 'plate_photo_url', 'registration_doc_url', 'vehicle_photo_url',
+  'actor_email', 'actor_display', 'id_doc_url', 'lease_doc_url', 'plate_photo_url', 'registration_doc_url', 'vehicle_photo_url', 'insurance_doc_url',
   'id_photo_url', 'photo_key', 'note', 'reject_reason', 'resolution_note', 'reviewed_by', 'cancelled_by', 'resolved_by',
   'name', 'unit', 'signed_up_by', 'signup_phone', 'documents',
   // services.manager_activity.PARTNER_DENIED_KEYS adds
-  'approved_by', 'has_id', 'has_lease', 'has_plate_photo', 'has_vehicle_photo', 'has_registration',
+  'approved_by', 'has_id', 'has_lease', 'has_plate_photo', 'has_vehicle_photo', 'has_registration', 'has_insurance',
 ]);
 /** `services.manager_activity.redact`: the tow company's view of an office payload. */
 export function redact(node: any): any {
@@ -373,7 +373,7 @@ export function passesWorld(opts: { propertyId?: string } = {}): PassesWorld {
     address_line1: '4912 Daybreak Dr', city: 'Charlotte', state: 'NC', postal_code: '28269', property_type: 'apartment',
     owner_id: ACCOUNTS.office.id, tow_company_id: PARTNER_ID, partner_id: PARTNER_ID, qr_code_id: 'mayfield-memorial',
     verification_status: 'verified', verification_note: null, archived_at: null, app_enabled: true, pay_to_park_enabled: false,
-    guest_auto_approve: true, require_lease: true, require_vehicle_registration: false, max_vehicles_per_unit: 2,
+    guest_auto_approve: true, require_lease: true, require_vehicle_registration: false, require_insurance: false, max_vehicles_per_unit: 2,
     policy_text: null, policy_phone: null, reject_tow_disclaimer: null, go_live_date: '2026-11-09',
     created_at: pyIso(et(2, 10, 12)), updated_at: pyIso(et(11, 15, 40)),
   };
@@ -393,7 +393,7 @@ export function passesWorld(opts: { propertyId?: string } = {}): PassesWorld {
     const entered = ago(s.here, s.plate);
     const created = entered + p.filedAfter * MIN;
     const id = uuid(`pass:${s.plate}`);
-    const docs = { id: true, lease: p.kind === 'long_term', plate: true, vehicle: p.kind === 'long_term', registration: p.kind === 'long_term', ...(p.docs ?? {}) };
+    const docs = { id: true, lease: p.kind === 'long_term', plate: true, vehicle: p.kind === 'long_term', registration: p.kind === 'long_term', insurance: false, ...(p.docs ?? {}) };
     if (p.kind === 'short_term') {
       const from = created + 2 * 1000;                       // auto-approved as it is filed: reviewed_at = valid_from
       const until = from + (p.hours ?? 24) * HOUR;
@@ -419,6 +419,7 @@ export function passesWorld(opts: { propertyId?: string } = {}): PassesWorld {
       decided_at: p.reviewed === null ? null : pyIso(p.reviewed), approved_at: approved ? pyIso(p.reviewed!) : null,
       approved_by: approved ? reviewer : null,
       has_id: p.docs.id, has_lease: p.docs.lease, has_plate_photo: p.docs.plate, has_vehicle_photo: p.docs.vehicle, has_registration: p.docs.registration,
+      has_insurance: p.docs.insurance,
     };
   }
   const covered = (p: Pass | undefined) => !!p && (p.status === 'approved' || p.status === 'pending' || (p.status === 'active' && (p.minutesLeft ?? 0) > 0));
@@ -501,6 +502,7 @@ export function passesWorld(opts: { propertyId?: string } = {}): PassesWorld {
       id: p.id, plate_text: p.seed.plate, back_plate: p.seed.plate, unit_number: w.unit, holder_name: w.name, status: p.status, phone: w.phone, email: w.email,
       vehicle_make: c.make, vehicle_model: c.model, vehicle_color: c.color, vehicle_description: carText(c),
       has_id: p.docs.id, has_lease: p.docs.lease, has_plate: p.docs.plate, has_registration: p.docs.registration, has_vehicle_photo: p.docs.vehicle,
+      has_insurance: p.docs.insurance,
       valid_from: null, created_at: pyIso(p.created), reviewed_at: p.reviewed === null ? null : pyIso(p.reviewed), reviewed_by: p.reviewed === null ? null : reviewer,
       vehicle: carText(c),
     };
@@ -1117,7 +1119,7 @@ export async function mockBackend(page: Page, world: PassesWorld, opts: MockOpti
       if (!normPlate(query.plate) && !String(query.unit ?? '').trim() && !String(query.name ?? '').trim()) return json(route, { detail: 'query_required' }, 400);
       return json(route, world.history(who, query));
     }
-    const doc = p.match(/^\/apartment\/docs\/(resident|guest)\/([^/]+)\/(plate|id|lease|vehicle|registration)$/);
+    const doc = p.match(/^\/apartment\/docs\/(resident|guest)\/([^/]+)\/(plate|id|lease|vehicle|registration|insurance)$/);
     if (get && doc) {
       note(req, who);
       const row = [...world.permits('office').residents, ...world.permits('office').guests].find((r: any) => r.id === decodeURIComponent(doc[2]));

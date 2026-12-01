@@ -7,12 +7,16 @@
 // Commands (LOCK / UNLOCK / PULSE_TEST / CLEAR_TAMPER) are queued in boot_commands by the driver portal, a payment or a
 // waiver. The reply carries the pending one, signed over THIS report's nonce: mac = HMAC(secret, boot_id||nonce||cmd).
 // Long-poll: a report with "wait_s" (1..25) is held open until a command is queued or the time runs out.
+// A boot_00 (sensor puck, combination lock) reports here the same way, minus the lock state, and uploads microphone
+// clips in chunks to this same path: a signed body with "audio" in place of "report_seq" (audio.ts). It never takes
+// LOCK or UNLOCK.
 // Deploy with verify_jwt = false (the boot has no Supabase key; the HMAC is the auth).
 import {
-  admin, batteryPct, bytesToBytea, bytesToHex, CMD, CMD_ACTION, commandMac, ctEqual, hexToBytes, hmac, HttpError, json,
-  loadSecret,
+  admin, batteryPct, bytesToBytea, bytesToHex, CMD, CMD_ACTION, commandMac, ctEqual, hexToBytes, hmac, HttpError, isPuck,
+  json, loadSecret,
 } from "../_shared/boot.ts";
 import { ingestDeviceEvents, parseEvents } from "../_shared/events.ts";
+import { ingestAudio } from "./audio.ts";
 import type { SupabaseClient } from "npm:@supabase/supabase-js@2.45.4";
 
 const MAX_BODY = 16 * 1024;
@@ -49,6 +53,16 @@ Deno.serve(async (req) => {
 
     let body: Record<string, any>;
     try { body = JSON.parse(new TextDecoder().decode(raw)); } catch { throw new HttpError(400, "bad_json"); }
+
+    // Puck audio chunk (audio.ts): no report_seq; a replayed chunk only re-stores the same bytes. Signed reply.
+    if (body.audio && typeof body.audio === "object") {
+      if (typeof body.nonce !== "string" || !/^[0-9a-fA-F]{32}$/.test(body.nonce)) throw new HttpError(400, "nonce_required");
+      const text = JSON.stringify({ ...(await ingestAudio(db, id, body.audio)), nonce: body.nonce });
+      const sig = bytesToHex(await hmac(secret, enc.encode(text)));
+      return new Response(`{"sig":"${sig}","reply":${text}}`, {
+        status: 200, headers: { "Content-Type": "application/json", "X-Server-Sig": sig, ...BOOT_CORS },
+      });
+    }
 
     const reportSeq = Number(body.report_seq);
     if (!Number.isSafeInteger(reportSeq) || reportSeq < 1) throw new HttpError(400, "report_seq_required");
@@ -116,9 +130,10 @@ Deno.serve(async (req) => {
     await settleDelivered(db, id, state, events, now);
 
     // 2. Safety net: paid/waived but still locked and nothing pending -> queue the unlock.
+    //    Not for a boot_00: it has no lock to open; the combination and the agent release it.
     const { data: dep } = await db.from("boot_deployments").select("id, status")
       .eq("boot_id", id).in("status", ["locking", "active", "release_authorized"]).maybeSingle();
-    if (dep?.status === "release_authorized" && (state === 0 || state === 3)) {
+    if (!isPuck(boot) && dep?.status === "release_authorized" && (state === 0 || state === 3)) {
       const { data: pending } = await db.from("boot_commands").select("id")
         .eq("boot_id", id).in("status", ["queued", "delivered"]).maybeSingle();
       if (!pending) {

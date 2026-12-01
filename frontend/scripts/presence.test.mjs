@@ -114,6 +114,7 @@ import {
   detailSections,
   filterPeople,
   findPermitsRow,
+  liveDocumentCards,
   matchesSearch,
   peopleRows,
   personName,
@@ -253,4 +254,26 @@ test('EMPTY_COPY.not_set_up: the camera-free empty state, with no place a tow co
     assert.doesNotMatch(EMPTY_COPY[k], /\bcameras?\b/i, k);
     assert.doesNotMatch(EMPTY_COPY[k], /\b(residents?|visitors?|guests?|drivers?)\b/i, k);
   }
+});
+
+
+test('detailSections: proof of insurance shows on the Live panel only when the pass has one', () => {
+  const insured = { residents: [{ ...PERMITS.residents[0], has_insurance: true }], guests: PERMITS.guests };
+  const groups = detailSections(PEOPLE[0], { permitsRow: findPermitsRow(insured, PEOPLE[0].pass), now: NOW });
+  const docs = Object.fromEntries(groups.find(g => g.key === 'documents').items.map(i => [i.label, i.value]));
+  assert.equal(docs['Proof of insurance'], 'Provided');
+  assert.ok(!('Lease' in docs));
+  const plain = detailSections(PEOPLE[0], { permitsRow: findPermitsRow(PERMITS, PEOPLE[0].pass), now: NOW });
+  assert.ok(!('Proof of insurance' in Object.fromEntries(plain.find(g => g.key === 'documents').items.map(i => [i.label, i.value]))));
+});
+
+test('liveDocumentCards: the insurance card names the property address the page passes, like the review screen', () => {
+  const insured = { residents: [{ ...PERMITS.residents[0], has_insurance: true }], guests: PERMITS.guests };
+  const row = findPermitsRow(insured, PEOPLE[0].pass);
+  const card = (opts) => liveDocumentCards(row, opts).find(c => c.which === 'insurance');
+  const unit = String(row.unit_number ?? '').trim();
+  const withAddress = card({ propertyAddress: '1901 West Blvd, Charlotte, NC 28208' });
+  assert.equal(withAddress.should[1], unit ? `Should show 1901 West Blvd, Charlotte, NC 28208, unit ${unit}` : 'Should show 1901 West Blvd, Charlotte, NC 28208');
+  assert.match(card().should[1], /^Should show the address here/, 'no address passed: the generic line');
+  assert.ok(!liveDocumentCards(row, { propertyAddress: 'x' }).some(c => c.which === 'lease'));
 });

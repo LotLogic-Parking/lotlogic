@@ -4,6 +4,8 @@
 //   POST /boot-pay/square-webhook                 Square payment.* and refund.* webhooks (signature checked)
 //   POST /boot-pay  {code, action:"dev_pay"}      test-only fake payment; refused on production
 // Paying moves the deployment to release_authorized; the boot picks the unlock up on its next LTE report.
+// A boot_00 (combination lock, boots.model) has nothing to unlock: once released, GET gives the motorist the
+// combination (`combo_code`) and stamps boot_deployments.combo_shown_at, so the lock is re-set before the next car.
 // Processing: the webhook is the main path. If a webhook is late or lost, the page's status poll asks Square for the
 // order directly (at most every 15 s per deployment), so a paid motorist is never stuck waiting on a webhook.
 // Refunds are issued in the Square dashboard; the refund.* webhooks record them. A refund never re-locks a boot.
@@ -13,7 +15,7 @@
 //   SQUARE_WEBHOOK_SIGNATURE_KEY
 //   SQUARE_WEBHOOK_URL  the exact notification URL registered in Square (default: <SUPABASE_URL>/functions/v1/boot-pay/square-webhook)
 //   BOOT_PAY_PAGE_URL   where Square sends the payer back, e.g. https://pay.lotlogic.example/boot
-import { admin, CORS, hmac, HttpError, json } from "../_shared/boot.ts";
+import { admin, CORS, hmac, HttpError, isPuck, json } from "../_shared/boot.ts";
 import type { SupabaseClient } from "npm:@supabase/supabase-js@2.45.4";
 
 const PROD_REF = "nzdkoouoaedbbccraoti";
@@ -42,7 +44,8 @@ Deno.serve(async (req) => {
 async function findByCode(db: SupabaseClient, code: unknown) {
   if (typeof code !== "string" || !/^[2-9A-HJ-NP-Z]{8}$/i.test(code)) throw new HttpError(404, "unknown_boot");
   const { data: boot } = await db.from("boots")
-    .select("id, label, qr_code, partner_id, state, last_report_at, poll_s, return_instructions, active")
+    // "*", not a column list: boots.model arrives with a migration, and a missing column must not break motor boots.
+    .select("*")
     .eq("qr_code", code.toUpperCase()).maybeSingle();
   if (!boot || !boot.active) throw new HttpError(404, "unknown_boot");
   // The open deployment, else the most recent one (so the page still shows "released" after the unlock).
@@ -73,9 +76,12 @@ async function view(db: SupabaseClient, code: string | null) {
     property = (await db.from("properties").select("name").eq("id", dep.property_id).maybeSingle()).data;
   }
   const lastReport = boot.last_report_at ? new Date(boot.last_report_at).getTime() : null;
+  const puck = isPuck(boot);
+  const combo = puck && dep.status === "release_authorized" ? await revealCombo(db, boot.id, dep) : null;
   return {
     ok: true,
     status: dep.status,                          // locking | active | release_authorized | unlocked
+    lock: puck ? "combination" : "motor",        // combination: no unlock to wait for; use combo_code
     paid: !!dep.paid_at,
     release_reason: dep.release_reason,
     plate: maskPlate(dep.plate_text),
@@ -91,8 +97,29 @@ async function view(db: SupabaseClient, code: string | null) {
     release_eta_s: dep.status === "release_authorized" && lastReport
       ? Math.max(0, Math.round((lastReport + boot.poll_s * 1000 - Date.now()) / 1000))
       : boot.poll_s,
-    return_instructions: dep.status === "unlocked" || dep.status === "release_authorized" ? boot.return_instructions : null,
+    return_instructions: dep.status === "unlocked" || dep.status === "release_authorized"
+      ? (puck ? PUCK_RETURN : boot.return_instructions) : null,
+    combo_code: combo,                           // boot_00, released only
   };
+}
+
+const PUCK_RETURN = "Open the lock with the combination, take the boot off the wheel and leave it on the curb next to your car. " +
+  "Close the lock again so it isn't lost.";
+
+/** A released boot_00's combination, noting the first time a motorist was shown it. */
+async function revealCombo(db: SupabaseClient, bootId: string, dep: Record<string, any>): Promise<string | null> {
+  const { data: s } = await db.from("boot_secrets").select("combo_code").eq("boot_id", bootId).maybeSingle();
+  if (!s?.combo_code) return null;
+  if (!dep.combo_shown_at) {
+    const { data: first } = await db.from("boot_deployments").update({ combo_shown_at: new Date().toISOString() })
+      .eq("id", dep.id).is("combo_shown_at", null).select("id").maybeSingle();
+    if (first) {
+      await db.from("boot_events").insert({
+        boot_id: bootId, deployment_id: dep.id, source: "web", transport: "web", action: "combo_shown", details: {},
+      });
+    }
+  }
+  return s.combo_code;
 }
 
 function squareBase() {
