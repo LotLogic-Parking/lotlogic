@@ -46,11 +46,14 @@ export function comboChangeCheck(open: { plate_text: string } | null) {
 
 export type NewBoot = { label: string; model: string; combo: string | null };
 
-/** POST /boot-add's body, checked: a name, a model, and the combination a boot_00 needs (a motor boot has none). */
+/** POST /boot-add's body, checked: a name, a model, and, for a boot_00, the combination if it is known yet.
+ *  A puck can go on any boot, so its combination is optional here: dispatch sets it (POST /set-combo) whenever the
+ *  puck goes on a boot, and placing refuses until it is on file (placeCheck). A motor boot has none. */
 export function newBoot(body: Record<string, unknown>): NewBoot {
   const label = typeof body.label === "string" ? body.label.trim().slice(0, 60) : "";
   if (label.length < 2) throw new HttpError(400, "label_required", "Name the boot, e.g. Boot 07.");
   const model = body.model === MODEL.MOTOR ? MODEL.MOTOR : body.model === undefined || body.model === MODEL.BOOT_00 ? MODEL.BOOT_00 : null;
   if (!model) throw new HttpError(400, "bad_model", "Pick the kind of boot.");
-  return { label, model, combo: model === MODEL.BOOT_00 ? cleanCombo(body.combo) : null };
+  const given = body.combo !== undefined && body.combo !== null && body.combo !== "";
+  return { label, model, combo: model === MODEL.BOOT_00 && given ? cleanCombo(body.combo) : null };
 }

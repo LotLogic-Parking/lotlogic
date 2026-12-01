@@ -449,12 +449,13 @@ function AddBootForm({ onAdded }) {
   const [busy, setBusy] = React.useState(false);
   const [err, setErr] = React.useState('');
   const [added, setAdded] = React.useState(null);
-  const ready = label.trim().length >= 2 && (model !== 'boot_00' || combo.length === 3);
+  // A puck can go on any boot, so its combination is optional now and set when it goes on one.
+  const ready = label.trim().length >= 2 && (model !== 'boot_00' || combo.length === 0 || combo.length === 3);
   const submit = async (e) => {
     e.preventDefault();
     setBusy(true); setErr('');
     try {
-      const r = await portal('boot-add', { method: 'POST', body: { label: label.trim(), model, combo: model === 'boot_00' ? combo : undefined } });
+      const r = await portal('boot-add', { method: 'POST', body: { label: label.trim(), model, combo: model === 'boot_00' && combo ? combo : undefined } });
       setAdded({ ...r, label: label.trim() }); setLabel(''); setCombo(''); onAdded();
     } catch (x) { setErr(x.message || 'Could not add the boot.'); } finally { setBusy(false); }
   };
@@ -481,10 +482,10 @@ function AddBootForm({ onAdded }) {
         </select>
       </label>
       {model === 'boot_00' && (
-        <label className="pq-field"><span className="pq-label">Lock combination</span>
+        <label className="pq-field"><span className="pq-label">Lock combination (optional)</span>
           <input value={combo} onChange={e => setCombo(e.target.value.replace(/\D/g, '').slice(0, 3))} inputMode="numeric" maxLength={3}
             autoComplete="off" className="enf-mono" placeholder="3 digits" />
-          <span className="enf-muted">The motorist is given this once they pay.</span>
+          <span className="enf-muted">The puck can go on any boot. Set the lock's combination now or when it goes on a boot (Change combination); it has to be on file before placing. The motorist is given it once they pay.</span>
         </label>
       )}
       {err && <p className="enf-err" role="alert">{err}</p>}

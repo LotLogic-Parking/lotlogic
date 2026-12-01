@@ -13,7 +13,7 @@ Code: `supabase/functions/boot-report/{index,audio}.ts`, `boot-portal/{index,puc
 
 | Step | Who | What happens |
 |---|---|---|
-| Add | LotLogic admin | Enforcement tab → **Add boot**: name, kind (boot_00) and the lock's **3-digit combination** (`POST /boot-portal/boot-add` → `boot_provision(label, partner, null, 'boot_00', '482')`). The boot joins LotLogic's fleet. The page shows its QR code and, once only, the `PROV` setup line to flash into the puck. The combination is kept in `boot_secrets.combo_code` (service role only). |
+| Add | LotLogic admin | Enforcement tab → **Add boot**: name, kind (boot_00) and, optionally, the lock's **3-digit combination** (`POST /boot-portal/boot-add` → `boot_provision(label, partner, null, 'boot_00', '482' or null)`). A puck can go on any boot, so the combination can wait until it goes on one (Set combination); placing is refused until it is on file. The boot joins LotLogic's fleet. The page shows its QR code and, once only, the `PROV` setup line to flash into the puck. The combination is kept in `boot_secrets.combo_code` (service role only). |
 | Change combination | Admin or dispatch, boot off a car | Boot page → **Change combination** (`POST /boot-portal/set-combo`), if the lock is ever re-set. |
 | Place | Agent | The same four steps as a motor boot, minus "open the boot". The placement is `active` at once (nothing to wait for). |
 | Pay | Motorist | Scans the QR code and pays, as today. `boot_mark_paid` moves it to `release_authorized` and, for a boot_00, queues no UNLOCK. |
