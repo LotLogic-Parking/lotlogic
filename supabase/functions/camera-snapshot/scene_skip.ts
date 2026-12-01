@@ -59,12 +59,6 @@ export const LUT: Uint8Array = (() => {
 
 // ── Luma grid ─────────────────────────────────────────────────────────────
 
-// np.rint semantics (round half to even) so the grid matches prep.py.
-function rintHalfEven(x: number): number {
-  const r = Math.round(x);
-  return (r - x === 0.5 && r % 2 !== 0) ? r - 1 : r;
-}
-
 /**
  * Rec.601 luma (0.299R + 0.587G + 0.114B) box-averaged over a 160x120 grid of
  * equal cells (8x8 px at 1280x960). Cell i spans pixels
@@ -77,34 +71,42 @@ export function lumaGrid(rgba: Uint8Array | Uint8ClampedArray, width: number, he
     throw new Error(`lumaGrid: frame ${width}x${height} smaller than ${GRID_W}x${GRID_H}`);
   }
   if (rgba.length < width * height * 4) throw new Error("lumaGrid: rgba buffer too short");
-  const colCell = new Uint16Array(width);
-  for (let i = 0; i < GRID_W; i++) {
-    const x0 = Math.floor((i * width) / GRID_W);
-    const x1 = Math.floor(((i + 1) * width) / GRID_W);
-    for (let x = x0; x < x1; x++) colCell[x] = i;
-  }
+  const xs = new Int32Array(GRID_W + 1);
+  for (let i = 0; i <= GRID_W; i++) xs[i] = Math.floor((i * width) / GRID_W);
   const out = new Uint8Array(GRID_W * GRID_H);
+  // Integer luma x1000 (299R + 587G + 114B): exact sums, so the mean and its
+  // rounding are exact too (float64 holds these integers exactly).
   const acc = new Float64Array(GRID_W);
-  const cnt = new Float64Array(GRID_W);
   for (let j = 0; j < GRID_H; j++) {
     const y0 = Math.floor((j * height) / GRID_H);
     const y1 = Math.floor(((j + 1) * height) / GRID_H);
     acc.fill(0);
-    cnt.fill(0);
     for (let y = y0; y < y1; y++) {
-      let p = y * width * 4;
-      for (let x = 0; x < width; x++, p += 4) {
-        const c = colCell[x];
-        acc[c] += 0.299 * rgba[p] + 0.587 * rgba[p + 1] + 0.114 * rgba[p + 2];
-        cnt[c] += 1;
+      const rowBase = y * width * 4;
+      for (let i = 0; i < GRID_W; i++) {
+        let s = 0;
+        const pEnd = rowBase + xs[i + 1] * 4;
+        for (let p = rowBase + xs[i] * 4; p < pEnd; p += 4) {
+          s += 299 * rgba[p] + 587 * rgba[p + 1] + 114 * rgba[p + 2];
+        }
+        acc[i] += s;
       }
     }
+    const rows = y1 - y0;
     for (let i = 0; i < GRID_W; i++) {
-      const v = rintHalfEven(acc[i] / cnt[i]);
-      out[j * GRID_W + i] = v < 0 ? 0 : v > 255 ? 255 : v;
+      const den = rows * (xs[i + 1] - xs[i]) * 1000;
+      out[j * GRID_W + i] = roundDivHalfEven(acc[i], den);
     }
   }
   return out;
+}
+
+// round(num / den) with ties to even (np.rint), for non-negative integers.
+function roundDivHalfEven(num: number, den: number): number {
+  const q = Math.floor(num / den);
+  const twiceRem = 2 * (num - q * den);
+  const v = twiceRem > den ? q + 1 : twiceRem < den ? q : (q % 2 === 0 ? q : q + 1);
+  return v > 255 ? 255 : v;
 }
 
 // ── Features ──────────────────────────────────────────────────────────────

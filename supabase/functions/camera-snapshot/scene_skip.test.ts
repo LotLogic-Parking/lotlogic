@@ -225,12 +225,15 @@ Deno.test("lumaGrid: Rec.601 box mean over 160x120 cells, rint ties to even", ()
       rgba[p] = 200; rgba[p + 1] = 100; rgba[p + 2] = 50; rgba[p + 3] = 255;
       // Cell (0,0): half the pixels 10, half 11 -> mean 10.5 -> 10 (even).
       if (x < 8 && y < 8) { const v = x < 4 ? 10 : 11; rgba[p] = v; rgba[p + 1] = v; rgba[p + 2] = v; }
+      // Cell (2,0): 11 and 12 -> 11.5 -> 12 (even).
+      if (x >= 16 && x < 24 && y < 8) { const v = x < 20 ? 11 : 12; rgba[p] = v; rgba[p + 1] = v; rgba[p + 2] = v; }
     }
   }
   const g = lumaGrid(rgba, w, h);
   assertEquals(g.length, GRID_W * GRID_H);
   assertEquals(g[0], 10);
   assertEquals(g[1], Math.round(0.299 * 200 + 0.587 * 100 + 0.114 * 50)); // 124
+  assertEquals(g[2], 12);
   // Non-multiple sizes use floor(i*W/160) cell bounds and still cover every pixel.
   const g2 = lumaGrid(new Uint8Array(333 * 250 * 4).fill(77), 333, 250);
   assert(g2.every((v) => v === 77));
