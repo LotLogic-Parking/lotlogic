@@ -19,6 +19,7 @@
 // JPEG decoding via jpeg-js (pure JS, works in Deno edge functions).
 
 import { decode as decodeJpeg } from "https://esm.sh/jpeg-js@0.4.4";
+import { lumaGrid } from "./scene_skip.ts";
 
 export type ImageHashes = {
   sha256: string;      // 64 hex chars
@@ -30,12 +31,16 @@ export type ImageHashes = {
   meanLuma: number;
   width: number;   // 0 when the JPEG did not decode
   height: number;
+  // 160x120 Rec.601 luma grid for the static-scene skip (scene_skip.ts),
+  // built from the same decode. Only when asked for; null when not asked,
+  // when the JPEG did not decode, or when the grid could not be built.
+  lumaGrid: Uint8Array | null;
 };
 
-export async function computeImageHashes(bytes: Uint8Array): Promise<ImageHashes> {
+export async function computeImageHashes(bytes: Uint8Array, opts: { lumaGrid?: boolean } = {}): Promise<ImageHashes> {
   const sha256 = await sha256Hex(bytes);
-  const result = await computeDHashSafe(bytes);
-  return { sha256, dhash: result.dhash, meanLuma: result.meanLuma, width: result.width, height: result.height };
+  const result = await computeDHashSafe(bytes, !!opts.lumaGrid);
+  return { sha256, dhash: result.dhash, meanLuma: result.meanLuma, width: result.width, height: result.height, lumaGrid: result.lumaGrid };
 }
 
 async function sha256Hex(bytes: Uint8Array): Promise<string> {
@@ -45,16 +50,30 @@ async function sha256Hex(bytes: Uint8Array): Promise<string> {
     .join("");
 }
 
-async function computeDHashSafe(bytes: Uint8Array): Promise<{ dhash: string | null; meanLuma: number; width: number; height: number }> {
+async function computeDHashSafe(
+  bytes: Uint8Array,
+  wantGrid: boolean,
+): Promise<{ dhash: string | null; meanLuma: number; width: number; height: number; lumaGrid: Uint8Array | null }> {
   try {
     // Cap memory usage. Typical Milesight JPEGs decode to 2-8MB of raw
     // RGBA. 50MB is far above that ceiling but guards against malformed
     // headers claiming enormous dimensions.
     const decoded = decodeJpeg(bytes, { useTArray: true, maxMemoryUsageInMB: 50 });
-    return { ...computeDHash(decoded.data as Uint8Array, decoded.width, decoded.height), width: decoded.width, height: decoded.height };
+    let grid: Uint8Array | null = null;
+    if (wantGrid) {
+      try {
+        grid = lumaGrid(decoded.data as Uint8Array, decoded.width, decoded.height);
+      } catch (err) {
+        console.warn("luma grid failed:", err instanceof Error ? err.message : String(err));
+      }
+    }
+    return {
+      ...computeDHash(decoded.data as Uint8Array, decoded.width, decoded.height),
+      width: decoded.width, height: decoded.height, lumaGrid: grid,
+    };
   } catch (err) {
     console.warn("dhash decode failed:", err instanceof Error ? err.message : String(err));
-    return { dhash: null, meanLuma: 0, width: 0, height: 0 };
+    return { dhash: null, meanLuma: 0, width: 0, height: 0, lumaGrid: null };
   }
 }
 
