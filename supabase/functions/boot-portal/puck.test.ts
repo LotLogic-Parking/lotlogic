@@ -40,7 +40,9 @@ Deno.test("no combination change while on a car", () => {
 Deno.test("newBoot: a boot_00 needs its 3-digit combination; a motor boot has none", () => {
   assertEquals(newBoot({ label: " Boot 07 ", combo: "482" }), { label: "Boot 07", model: "boot_00", combo: "482" });
   assertEquals(newBoot({ label: "Boot 08", model: "motor", combo: "482" }), { label: "Boot 08", model: "motor", combo: null });
-  assertEquals(code(() => newBoot({ label: "Boot 07" })), "bad_combo");
+  // A puck can go on any boot: no combination yet is fine; one given must be 3 digits.
+  assertEquals(newBoot({ label: "Puck 01" }), { label: "Puck 01", model: "boot_00", combo: null });
+  assertEquals(newBoot({ label: "Puck 01", combo: "" }), { label: "Puck 01", model: "boot_00", combo: null });
   assertEquals(code(() => newBoot({ label: "Boot 07", combo: "4821" })), "bad_combo");
   assertEquals(code(() => newBoot({ label: "B", combo: "482" })), "label_required");
   assertEquals(code(() => newBoot({ label: "Boot 07", model: "tank", combo: "482" })), "bad_model");
