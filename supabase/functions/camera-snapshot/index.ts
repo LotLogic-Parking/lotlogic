@@ -1089,7 +1089,7 @@ Deno.serve(async (req: Request) => {
             _regions: PR_REGIONS || null,
             _pr_call_made: true,
             _pr_source: prResp.source,
-            _usdot_called: USDOT_ENABLED && !!USDOT_TOKEN,
+            _usdot_called: shouldCallUsdot,
             _usdot_found: usdotResult.kind !== "none",
             ...(imageError ? { _r2_error: imageError } : {}),
             ...(extracted.rawMeta ?? {}),
@@ -1106,7 +1106,7 @@ Deno.serve(async (req: Request) => {
         events: 0,
         reason: "all_below_threshold",
         pr_results: results.length,
-        usdot_called: USDOT_ENABLED && !!USDOT_TOKEN,
+        usdot_called: shouldCallUsdot,
         usdot_found: usdotResult.kind !== "none",
       });
     }
