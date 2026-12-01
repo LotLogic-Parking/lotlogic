@@ -67,6 +67,10 @@ const isOpenState = (s) => s === 1 || s === 2;          // boot-report: 0 locked
 export const lowBattery = (b) => typeof b?.battery_pct === 'number' && b.battery_pct < LOW_BATTERY_PCT;
 export const hasFault = (b) => b?.state === 3 || !!b?.fault;
 export const onCar = (status) => OPEN_DEPLOYMENT.includes(status);
+/** boot_00: a passive boot on a combination lock with a sensor puck. No open/closed state, no commands. */
+export const isPuck = (b) => b?.model === 'boot_00';
+/** A boot_00 has a combination on file (GET /boots gives combo_set, GET /boot the code). */
+export const comboKnown = (b) => b?.combo_set === true || !!b?.combo_code;
 
 const PENDING_WORD = { fit: 'Opening', place: 'Locking', release: 'Releasing', store: 'Closing', emergency: 'Unlocking' };
 
@@ -78,6 +82,7 @@ export function bootStatus(b) {
   if (IN_FLIGHT.includes(b?.pending_status)) return { tone: 'wait', text: PENDING_WORD[b.pending_purpose] || 'Waiting' };
   if (hasFault(b)) return { tone: 'ready', text: 'Fault' };
   if (lowBattery(b) || b?.low_battery) return { tone: 'ready', text: 'Battery low' };
+  if (isPuck(b)) return comboKnown(b) ? { tone: 'grey', text: 'Ready' } : { tone: 'ready', text: 'No combination' };
   return { tone: 'grey', text: isOpenState(b?.state) ? 'Open' : 'Closed' };
 }
 
@@ -86,6 +91,7 @@ export function bootSubline(b, now = Date.now()) {
   const where = onCar(b?.deployment_status) && b?.plate_text ? `On ${b.plate_text}`
     : hasFault(b) ? 'Last move interrupted'
       : lowBattery(b) || b?.low_battery ? 'Charge before use'
+        : isPuck(b) && !comboKnown(b) ? 'Set the combination'
         : b?.stored_at && b?.state === 0 ? 'In storage' : 'Ready';
   return `${where} · checked in ${ago(b?.last_report_at, now)}`;
 }
@@ -121,6 +127,7 @@ export function openDeployment(detail) {
 /** A released boot left open by the car: someone has to collect it and close it. */
 export function needsPickup(detail) {
   const d = detail?.deployment; const b = detail?.boot;
+  if (isPuck(b)) return false; // a boot_00 is marked removed by the agent who took it off
   if (!d || d.status !== 'unlocked' || !b || !isOpenState(b.state)) return false;
   return !b.stored_at || new Date(b.stored_at) < new Date(d.unlocked_at || d.released_at || 0);
 }
@@ -145,7 +152,18 @@ export function bootNotices(detail) {
   }
   if (d?.status === 'release_authorized') {
     const title = RELEASE_WORD[d.release_reason] || (d.paid_at ? `Paid ${money(d.paid_amount_cents ?? d.fee_cents)} at ${timeOf(d.paid_at)}` : 'Cleared to release');
-    out.push({ tone: 'done', title, text: `The boot can come off. Pick it up${d.property ? ` at ${d.property}` : ''} once it opens.` });
+    out.push({
+      tone: 'done', title,
+      text: isPuck(b)
+        ? `The pay page gives the motorist the combination. Take the boot off${d.property ? ` at ${d.property}` : ''} (or collect it from the curb) and mark it removed.`
+        : `The boot can come off. Pick it up${d.property ? ` at ${d.property}` : ''} once it opens.`,
+    });
+  }
+  if (isPuck(b) && b.tamper) {
+    out.push({ tone: 'ready', title: 'Tamper', text: 'The puck felt the boot being moved or struck. Check the car, and listen to the latest clip below.' });
+  }
+  if (isPuck(b) && !d && !comboKnown(b)) {
+    out.push({ tone: 'ready', title: 'No combination on file', text: "This boot can't be placed until dispatch sets its 3-digit combination." });
   }
   if (!d && needsPickup(detail)) {
     const dep = detail.deployment;
@@ -170,6 +188,17 @@ export function bootNotices(detail) {
 export function bootActions(detail) {
   const b = detail?.boot || {}; const d = openDeployment(detail); const pend = pendingCommand(detail);
   const a = [];
+  if (isPuck(b)) {
+    // Placed and taken off by hand: no open, close, cancel or "send release again".
+    if (!d) {
+      a.push({ act: 'place', label: 'Place on a car', kind: 'primary', disabled: lowBattery(b) || !comboKnown(b) });
+      a.push({ act: 'combo', label: comboKnown(b) ? 'Change combination' : 'Set combination', kind: comboKnown(b) ? 'secondary' : 'primary' });
+    }
+    if (d?.status === 'active') a.push({ act: 'waive', label: 'Release without payment', kind: 'secondary' });
+    if (d?.status === 'release_authorized') a.push({ act: 'removed', label: 'Mark removed', kind: 'primary' });
+    if (d && d.status !== 'release_authorized') a.push({ act: 'emergency', label: 'Emergency release', kind: 'danger-ghost' });
+    return a;
+  }
   if (!d && !pend) {
     const pickup = needsPickup(detail);
     if (pickup) a.push({ act: 'store', label: 'Close for storage', kind: 'primary' });
@@ -256,8 +285,12 @@ export function stepMissing(f, step, ctx = {}) {
     else {
       if (lowBattery(b)) m.push('a boot with more battery');
       if (hasFault(b)) m.push('a boot without a fault');
-      if (ctx.pending && ctx.pending.purpose !== 'fit') m.push('wait for the boot to finish');
-      if (!isOpenState(b.state)) m.push(ctx.opening ? 'wait for the boot to open' : 'open the boot');
+      if (isPuck(b)) {
+        if (!comboKnown(b)) m.push('a combination set for this boot');
+      } else {
+        if (ctx.pending && ctx.pending.purpose !== 'fit') m.push('wait for the boot to finish');
+        if (!isOpenState(b.state)) m.push(ctx.opening ? 'wait for the boot to open' : 'open the boot');
+      }
     }
     if (!f.photo_path) m.push('photo of the boot');
   }
