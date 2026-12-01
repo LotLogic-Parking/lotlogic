@@ -133,7 +133,8 @@ export function classifyUploadFailure(r) {
   if (res.status === 413 || detail === 'file too large') return 'too_large';
   if (detail === 'unsupported file type') return 'wrong_type';
   // TEMPORARY (remove with the register retry in apt.js once backend tasks B1
-  // and B3 are live): an older backend has no "registration" or "vehicle" kind.
+  // and B3 and the proof-of-insurance kind are live): an older backend has no
+  // "registration", "vehicle" or "insurance" kind.
   if (detail === 'invalid kind') return 'unsupported_kind';
   if (detail === 'empty file') return 'unreadable';
   return 'upload_failed';
@@ -476,6 +477,8 @@ const SCHEMATICS = {
   card: '<rect x="4" y="6" width="64" height="36" rx="3"/><path d="M12 15h28M12 22h40M12 29h34M12 36h18"/>',
   id: '<rect x="4" y="6" width="64" height="36" rx="3"/><circle cx="20" cy="21" r="6"/><path d="M11 36c2-5 6-7 9-7s7 2 9 7M36 16h24M36 23h20M36 30h16"/>',
   lease: '<path d="M18 2h28l10 10v34H18z"/><path d="M46 2v10h10M24 18h24M24 25h24M24 32h18M24 39h12"/>',
+  // proof of insurance: a card with a shield where the ID's photo would be
+  insurance: '<rect x="4" y="6" width="64" height="36" rx="3"/><path d="M20 12l7 2.5v6c0 4.5-3 7.5-7 8.5-4-1-7-4-7-8.5v-6z"/><path d="M17 21l2 2 4-4M36 16h24M36 23h20M36 30h16M12 36h20"/>',
 };
 
 function schematicSvg(name) {

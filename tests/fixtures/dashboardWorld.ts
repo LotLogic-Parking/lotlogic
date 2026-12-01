@@ -163,7 +163,7 @@ export interface ResidentRow extends Row {
   id: string; property_id: string; plate_text: string; back_plate: string | null; unit_number: string; holder_name: string;
   status: 'pending' | 'approved' | 'rejected'; phone: string | null; email: string | null;
   vehicle_make: string | null; vehicle_model: string | null; vehicle_color: string | null; vehicle_description: string | null; vehicle: string;
-  has_id: boolean; has_lease: boolean; has_plate: boolean; has_registration: boolean; has_vehicle_photo: boolean;
+  has_id: boolean; has_lease: boolean; has_plate: boolean; has_registration: boolean; has_vehicle_photo: boolean; has_insurance: boolean;
   valid_from: null; created_at: string; reviewed_at: string | null; reviewed_by: string | null;
 }
 
@@ -265,7 +265,7 @@ function resident(p: PropertySeed, n: number, o: Partial<ResidentRow> & Pick<Res
     id: uid(40 + Object.keys(PROPERTIES).indexOf(p.key), n), property_id: p.id, back_plate: null, status,
     phone: `(704) 555-01${String(10 + n).padStart(2, '0')}`, email: `${o.holder_name.toLowerCase().replace(/[^a-z]+/g, '.')}@example.com`,
     vehicle_make: null, vehicle_model: null, vehicle_color: null, vehicle_description: null,
-    has_id: true, has_lease: true, has_plate: true, has_registration: true, has_vehicle_photo: false,
+    has_id: true, has_lease: true, has_plate: true, has_registration: true, has_vehicle_photo: false, has_insurance: false,
     valid_from: null, reviewed_at: status === 'pending' ? null : o.created_at, reviewed_by: status === 'pending' ? null : OWNERS[p.owner].email,
     ...o,
     vehicle: vehicleText(o.vehicle_color, o.vehicle_make, o.vehicle_model),
@@ -348,6 +348,7 @@ function passCover(row: ResidentRow | GuestRow, now: Date): Row {
     valid_from: row.valid_from, created_at: row.created_at, decided_at: row.reviewed_at,
     approved_at: pending ? null : row.reviewed_at, approved_by: pending ? null : row.reviewed_by,
     has_id: !!row.has_id, has_lease: !!row.has_lease, has_plate_photo: !!row.has_plate, has_vehicle_photo: !!row.has_vehicle_photo, has_registration: !!row.has_registration,
+    has_insurance: !!(row as Row).has_insurance,
   };
 }
 
@@ -521,7 +522,7 @@ function propertyRow(p: PropertySeed, now: Date): Row {
     go_live_date: p.go_live_date, units: p.units, lat: p.lat, lng: p.lng,
     policy_text: p.property_type === 'truck_plaza' ? 'Paid parking only. 24 or 48 hour stays.' : null,
     policy_phone: p.property_type === 'truck_plaza' ? '(704) 555-0190' : null,
-    require_lease: true, require_vehicle_registration: true, guest_auto_approve: false, max_vehicles_per_unit: 2,
+    require_lease: true, require_vehicle_registration: true, require_insurance: false, guest_auto_approve: false, max_vehicles_per_unit: 2,
     pay_to_park_enabled: false, reject_tow_disclaimer: null, notes: null,
     created_at: clock(now).ago((30 + Object.keys(PROPERTIES).indexOf(p.key)) * DAY),
   };
@@ -981,10 +982,10 @@ const API_ROUTES: ApiRoute[] = [
   }],
 
   // ── documents (routers/apartment_docs.py): the bytes of one uploaded document, or 404 when the pass has none ──
-  ['GET', /^\/apartment\/docs\/(resident|guest)\/([^/]+)\/(id|lease|plate|registration|vehicle)$/, 'passes.doc', ({ world, m }) => {
+  ['GET', /^\/apartment\/docs\/(resident|guest)\/([^/]+)\/(id|lease|plate|registration|vehicle|insurance)$/, 'passes.doc', ({ world, m }) => {
     const [, kind, id, which] = m;
     const row = (kind === 'resident' ? world.residents : world.guests).find((r) => r.id === id);
-    const flag = ({ id: 'has_id', lease: 'has_lease', plate: 'has_plate', registration: 'has_registration', vehicle: 'has_vehicle_photo' } as const)[which as 'id'];
+    const flag = ({ id: 'has_id', lease: 'has_lease', plate: 'has_plate', registration: 'has_registration', vehicle: 'has_vehicle_photo', insurance: 'has_insurance' } as const)[which as 'id'];
     if (!row || !inScope(world, row.property_id) || !row[flag]) return detail(404, 'Not found');
     return { status: 200, contentType: 'image/png', body: docPng(which, row.plate_text) };
   }],
@@ -1394,7 +1395,7 @@ function pngFromRects(width: number, height: number, rects: Rect[]): Buffer {
   return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), pngChunk('IHDR', head), pngChunk('IDAT', zlib.deflateSync(raw)), pngChunk('IEND', Buffer.alloc(0))]);
 }
 const DOC_CACHE = new Map<string, Buffer>();
-/** One sample document per slot (`id`, `lease`, `plate`, `registration`, `vehicle`), tinted by the plate so two cars differ. */
+/** One sample document per slot (`id`, `lease`, `plate`, `registration`, `vehicle`, `insurance`), tinted by the plate so two cars differ. */
 function docPng(which: string, plate: string): Buffer {
   const key = `${which}:${plate}`;
   const hit = DOC_CACHE.get(key);
@@ -1411,7 +1412,7 @@ function docPng(which: string, plate: string): Buffer {
   } else if (which === 'vehicle') {
     out = pngFromRects(480, 320, [[0, 0, 480, 190, 0xbfd3e6], [0, 190, 480, 130, 0x6b7280], [0, 232, 480, 4, 0xe5e7eb], [70, 150, 340, 70, tint], [130, 100, 220, 60, tint], [146, 110, 88, 40, 0x1f2937], [246, 110, 88, 40, 0x1f2937], [110, 205, 56, 56, 0x111827], [314, 205, 56, 56, 0x111827], [128, 223, 20, 20, 0x9ca3af], [332, 223, 20, 20, 0x9ca3af]]);
   } else {
-    // `id` and `registration`: a card with a coloured band, a photo box (id) and lines of text.
+    // `id`, `registration` and `insurance`: a card with a coloured band, a photo box (id) and lines of text.
     const isId = which === 'id';
     out = pngFromRects(480, 300, [[0, 0, 480, 300, isId ? 0xe8eef5 : 0xf5efe0], [0, 0, 480, 48, tint], [20, 16, 180, 14, 0xffffff],
       ...(isId ? [[24, 72, 120, 150, 0xcbd5e1] as Rect, [54, 96, 60, 60, 0x94a3b8] as Rect, [42, 160, 84, 62, 0x94a3b8] as Rect] : []),

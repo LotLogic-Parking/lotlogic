@@ -11,11 +11,11 @@ export const EDITABLE_PROPERTY_KEYS = Object.freeze([
   'notes', 'policy_text', 'policy_phone',
   // The parking rules (apartments). The PATCH body carries real booleans and
   // a number or null for these — never the strings a form control holds.
-  'guest_auto_approve', 'require_lease', 'require_vehicle_registration',
+  'guest_auto_approve', 'require_lease', 'require_vehicle_registration', 'require_insurance',
   'max_vehicles_per_unit',
 ]);
 
-const BOOLEAN_KEYS = new Set(['guest_auto_approve', 'require_lease', 'require_vehicle_registration']);
+const BOOLEAN_KEYS = new Set(['guest_auto_approve', 'require_lease', 'require_vehicle_registration', 'require_insurance']);
 const CAP_KEY = 'max_vehicles_per_unit';
 
 /** `true`, `'true'` and `1` are on; `false`, `''`, `null`, `undefined` and `0` are off. */
@@ -81,6 +81,7 @@ export function settingsSaveErrorMessage(err, fallback = 'Failed to save setting
     if (field === 'guest_auto_approve') return 'Choose whether short-term passes are approved automatically or reviewed by the office.';
     if (field === 'require_lease') return 'Choose whether a copy of the lease is required with long-term requests.';
     if (field === 'require_vehicle_registration') return 'Choose whether the vehicle registration card is required with long-term requests.';
+    if (field === 'require_insurance') return 'Choose whether proof of insurance is required with long-term requests.';
     return 'One of those values is not valid.';
   }
   return SETTINGS_ERROR_COPY[code] || fallback;

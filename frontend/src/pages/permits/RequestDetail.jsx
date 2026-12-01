@@ -37,6 +37,9 @@ export function RequestDetail({
   propertyName,
   cap,
   requireLease = true,
+  // Proof of insurance (properties.require_insurance) and the address it should show.
+  requireInsurance = false,
+  propertyAddress = '',
   overLimit,
   ageChip,
   unitChip,
@@ -146,7 +149,7 @@ export function RequestDetail({
 
       <h3 className="pq-section-label">Documents</h3>
       <div className="pq-evidence">
-        {evidenceCards(row, { requireLease }).map(card => (
+        {evidenceCards(row, { requireLease, requireInsurance, propertyAddress }).map(card => (
           <EvidenceCard key={`${row.key}:${card.which}`} row={row} card={card} onZoom={onZoom} />
         ))}
       </div>

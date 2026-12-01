@@ -6,7 +6,8 @@
 //   S3 vehicle:vN Vehicle n — plate, make, model and color, plate photo,
 //                 registration card, and an optional photo of the vehicle
 //   S3b vehicles  Your vehicles — the list, "another?" until the unit's cap
-//   S4 documents  Your ID and lease
+//   S4 documents  Your ID and lease (and proof of insurance where the
+//                 property asks for it)
 //   S5 review     Check your answers — then "Send for review"
 //   S6 received   Request received — the receipt, one reference per vehicle
 //
@@ -93,6 +94,7 @@ export const STRINGS = {
       needRegistration: 'Vehicle registration card for each car, in your name',
       needId: 'Photo ID',
       needLease: 'A copy or photo of your lease',
+      needInsurance: 'Proof of insurance that shows your name and your address here',
       needFiles: 'Photos or PDFs, up to 10 MB each.',
       time: 'About 5 minutes. If you stop, your answers stay on this phone for 24 hours.',
       gateLegend: 'Is your name on the lease for this unit?',
@@ -186,17 +188,36 @@ export const STRINGS = {
     documents: {
       title: 'Your ID and lease',
       titleIdOnly: 'Your ID',
+      titleIdInsurance: 'Your ID and insurance',
+      titleAll: 'Your ID, lease and insurance',
       intro: "The property office and its parking enforcement company use these documents to confirm you're on the lease for this unit and that the cars are yours.",
       introIdOnly: "The property office and its parking enforcement company use this to confirm you're on the lease for this unit and that the cars are yours.",
+      // Where the property asks for proof of insurance, the intro says what it is
+      // for: the office checks the name and the address on it (by eye).
+      introInsurance: "The property office and its parking enforcement company use these documents to confirm you're on the lease for this unit and that the cars are yours. The office also checks that your proof of insurance shows your name and your address here.",
+      introIdInsurance: "The property office and its parking enforcement company use your ID to confirm the cars are yours. The office also checks that your proof of insurance shows your name and your address here.",
       idTitle: 'Photo ID',
       idChecks: ['Government-issued, not expired', 'Name matches your lease', 'All four corners visible, no glare'],
       leaseTitle: 'Lease',
       leaseChecks: ['Shows your name and the unit number', 'The signature page or the first page is enough', 'You can cover rent amounts'],
+      // Proof of insurance (properties.require_insurance): the office checks by
+      // eye that the name and the address match; nothing reads it automatically.
+      insuranceTitle: 'Proof of insurance',
+      // Many insurance ID cards print no street address; the declarations page
+      // does. The address is the property's own line, the one the office checks.
+      insuranceNote: ({ name, address, unit } = {}) => {
+        const where = address
+          ? `here: ${address}${unit ? `, unit ${unit}` : ''}`
+          : `at ${name || 'this property'}${unit ? `, unit ${unit}` : ', including your unit number'}`;
+        return `Your insurance declarations page, or your insurance card if it shows your address. It must show your name and your address ${where}.`;
+      },
+      insuranceChecks: ['Your name is on it', 'Your address here and your unit number are on it', 'The policy is current', 'All four corners visible, no glare'],
       size: 'Photo or PDF, up to 10 MB.',
       privacy: 'How we store documents:',
       privacyLink: 'Privacy policy',
       errorId: 'Add a photo of your ID',
       errorLease: 'Add your lease',
+      errorInsurance: 'Add your proof of insurance',
     },
 
     card: {
@@ -240,6 +261,7 @@ export const STRINGS = {
       email: 'Email',
       id: 'Photo ID',
       lease: 'Lease',
+      insurance: 'Proof of insurance',
       change: 'Change',
       hidden: {
         name: ' name',
@@ -248,6 +270,7 @@ export const STRINGS = {
         email: ' email',
         id: ' photo ID',
         lease: ' lease',
+        insurance: ' proof of insurance',
         vehicle: (plate) => ` vehicle ${plate}`,
       },
       notAdded: 'Not added',
@@ -264,6 +287,7 @@ export const STRINGS = {
       unitLimit: (unit, limit) => `Unit ${unit} already has ${limit} ${plural(limit, 'vehicle', 'vehicles')} registered or waiting for approval. Ask the office if one should be removed.`,
       unitLimitUnknown: (unit) => `Unit ${unit} already has the most vehicles allowed registered or waiting for approval. Ask the office if one should be removed.`,
       registrationRequired: 'Add your vehicle registration card.',
+      insuranceRequired: 'Add your proof of insurance. It must show your name and your address here.',
       vehicleRequired: 'Add the make, model and color of the vehicle.',
       vehicleColorInvalid: 'Pick the color from the list.',
       duplicate: (plate) => `${plate} already has an approved parking pass at this property.`,
@@ -286,6 +310,7 @@ export const STRINGS = {
       status: 'Pending approval',
       protected: 'Protected from towing while the office reviews your request (up to 72 hours).',
       registrationNotSent: 'Sent without registration — the office may ask for it.',
+      insuranceNotSent: 'Sent without proof of insurance — the office may ask for it.',
       vehiclePhotoNotSent: "Sent without the photo of the vehicle. It's optional, so nothing else is needed.",
       vehicleDetailsNotSent: 'Sent without the make, model and color — the office may ask for them.',
       submitted: (when) => `Sent ${when}`,
@@ -317,6 +342,7 @@ const newVehicle = (vid) => ({
   docs: { plate: null, registration: null, vehicle: null }, // vehicle: the optional photo of the car
   ref: null,
   registrationSent: null,
+  insuranceSent: null, // whether proof of insurance went with this vehicle's request (null: not sent yet)
   vehiclePhotoSent: null,
   detailsSent: null,  // whether the make, model and color went with the request (null: not sent yet)
 });
@@ -332,7 +358,7 @@ export function emptyFlow() {
     vehicles: [newVehicle('v1')],
     nextVid: 2,         // vehicle ids are never reused, so a stale history entry cannot land on a new vehicle
     another: null,      // S3b: 'yes' | 'no'
-    docs: { id: null, lease: null },
+    docs: { id: null, lease: null, insurance: null }, // insurance: only where the property asks for it
     returnTo: null,     // 'review' while a "Change" from S5 is being made
     receipt: null,
   };
@@ -384,7 +410,12 @@ export function requiresLease(property) {
   return !property || property.require_lease !== false;
 }
 
-/** The "You will need" lines on S1 for these rules (`ctx.requireRegistration`, `ctx.requireLease`). */
+/** `properties.require_insurance`; a missing column (an older database) reads false. */
+export function requiresInsurance(property) {
+  return !!property && property.require_insurance === true;
+}
+
+/** The "You will need" lines on S1 for these rules (`ctx.requireRegistration`, `ctx.requireLease`, `ctx.requireInsurance`). */
 export function startNeeds(ctx = {}) {
   const S1 = STRINGS.en.start;
   return [
@@ -392,12 +423,36 @@ export function startNeeds(ctx = {}) {
     ctx.requireRegistration ? S1.needRegistration : null,
     S1.needId,
     ctx.requireLease !== false ? S1.needLease : null,
+    ctx.requireInsurance ? S1.needInsurance : null,
   ].filter(Boolean);
 }
 
-/** The document cards on S4, and the rows under "Documents" on S5: the lease only where the property asks for it. */
+/**
+ * The document cards on S4, and the rows under "Documents" on S5: the lease
+ * only where the property asks for it, proof of insurance only where it asks
+ * for that.
+ */
 export function documentSlots(ctx = {}) {
-  return ctx.requireLease !== false ? ['id', 'lease'] : ['id'];
+  return ['id', ctx.requireLease !== false ? 'lease' : null, ctx.requireInsurance ? 'insurance' : null].filter(Boolean);
+}
+
+/** S4's heading for these rules: "Your ID", "Your ID and lease", "Your ID and insurance" or all three. */
+export function documentsTitle(ctx = {}) {
+  const D = STRINGS.en.documents;
+  const lease = ctx.requireLease !== false;
+  if (ctx.requireInsurance) return lease ? D.titleAll : D.titleIdInsurance;
+  return lease ? D.title : D.titleIdOnly;
+}
+
+/**
+ * S4's opening line: one document ("this") or several ("these documents"); with
+ * proof of insurance, a line that says why it is asked for (and, without the
+ * lease, never mentions the lease).
+ */
+export function documentsIntro(ctx = {}) {
+  const D = STRINGS.en.documents;
+  if (ctx.requireInsurance) return ctx.requireLease !== false ? D.introInsurance : D.introIdInsurance;
+  return documentSlots(ctx).length > 1 ? D.intro : D.introIdOnly;
 }
 
 // ── steps ───────────────────────────────────────────────────────────────────
@@ -487,7 +542,7 @@ export function stepCaption(key, flow, ctx = {}) {
 
 // ── ids ─────────────────────────────────────────────────────────────────────
 
-/** A document slot: `'id'`, `'lease'`, `'plate:v1'`, `'registration:v1'`, `'vehicle:v1'`. */
+/** A document slot: `'id'`, `'lease'`, `'insurance'`, `'plate:v1'`, `'registration:v1'`, `'vehicle:v1'`. */
 export const slotId = (kind, vid) => (vid ? `${kind}:${vid}` : kind);
 export const fieldId = (name, vid) => `${name}-${vid}`;
 export const cardId = (slot) => `card-${slot.replace(':', '-')}`;
@@ -501,6 +556,7 @@ const slotKind = (slot) => slot.split(':')[0];
 export function docRefs(flow, ctx = {}) {
   const out = { id: flow.docs.id };
   if (ctx.requireLease !== false) out.lease = flow.docs.lease;
+  if (ctx.requireInsurance) out.insurance = flow.docs.insurance || null;
   for (const v of flow.vehicles) {
     out[slotId('plate', v.vid)] = v.docs.plate;
     if (ctx.requireRegistration) out[slotId('registration', v.vid)] = v.docs.registration;
@@ -709,8 +765,11 @@ export function validateStep(key, flow, ctx = {}) {
       const id = docError('id', flow.docs.id, ctx, S.documents.errorId, cardId('id'));
       const lease = ctx.requireLease === false ? null
         : docError('lease', flow.docs.lease, ctx, S.documents.errorLease, cardId('lease'));
+      const insurance = !ctx.requireInsurance ? null
+        : docError('insurance', flow.docs.insurance || null, ctx, S.documents.errorInsurance, cardId('insurance'));
       if (id) errors.push(id);
       if (lease) errors.push(lease);
+      if (insurance) errors.push(insurance);
       return errors;
     }
     case 'review': {
@@ -779,6 +838,7 @@ function cleanReceipt(r) {
       color: cleanColor(v.color),
       ref: cleanRefId(v.ref),
       registrationSent: v.registrationSent !== false,
+      insuranceSent: v.insuranceSent !== false,
       vehiclePhotoSent: flag(v.vehiclePhotoSent),
       detailsSent: v.detailsSent !== false,
     }));
@@ -808,12 +868,17 @@ function pickFlow(flow) {
       },
       ref: v.ref,
       registrationSent: v.registrationSent,
+      insuranceSent: v.insuranceSent,
       vehiclePhotoSent: v.vehiclePhotoSent,
       detailsSent: v.detailsSent,
     })),
     nextVid: flow.nextVid,
     another: flow.another,
-    docs: { id: pickDoc(flow.docs && flow.docs.id), lease: pickDoc(flow.docs && flow.docs.lease) },
+    docs: {
+      id: pickDoc(flow.docs && flow.docs.id),
+      lease: pickDoc(flow.docs && flow.docs.lease),
+      insurance: pickDoc(flow.docs && flow.docs.insurance),
+    },
     returnTo: flow.returnTo,
     receipt: flow.receipt,
   };
@@ -856,6 +921,7 @@ export function restoreFlow(raw, { now, propertyId, ttlMs = TTL_MS }) {
         },
         ref: cleanRefId(v.ref),
         registrationSent: flag(v.registrationSent),
+        insuranceSent: flag(v.insuranceSent),
         vehiclePhotoSent: flag(v.vehiclePhotoSent),
         detailsSent: flag(v.detailsSent),
       };
@@ -877,7 +943,11 @@ export function restoreFlow(raw, { now, propertyId, ttlMs = TTL_MS }) {
     vehicles,
     nextVid,
     another: oneOf(f.another, ['yes', 'no']),
-    docs: { id: cleanDoc(docs.id, propertyId, 'id'), lease: cleanDoc(docs.lease, propertyId, 'lease') },
+    docs: {
+      id: cleanDoc(docs.id, propertyId, 'id'),
+      lease: cleanDoc(docs.lease, propertyId, 'lease'),
+      insurance: cleanDoc(docs.insurance, propertyId, 'insurance'),
+    },
     returnTo: oneOf(f.returnTo, ['review']),
     receipt: cleanReceipt(f.receipt),
   };
@@ -890,9 +960,10 @@ export function restoreFlow(raw, { now, propertyId, ttlMs = TTL_MS }) {
  * plate, make, model and color, so the receipt can say "white Honda Civic ·
  * ABC1234".
  * @param {{now: number, refs: Record<string,string>, registrationSent: Record<string,boolean>,
- *          vehiclePhotoSent?: Record<string,boolean|null>, detailsSent?: Record<string,boolean>}} sent
+ *          insuranceSent?: Record<string,boolean>, vehiclePhotoSent?: Record<string,boolean|null>,
+ *          detailsSent?: Record<string,boolean>}} sent
  */
-export function receiptFlow(flow, { now, refs, registrationSent, vehiclePhotoSent = {}, detailsSent = {} }) {
+export function receiptFlow(flow, { now, refs, registrationSent, insuranceSent = {}, vehiclePhotoSent = {}, detailsSent = {} }) {
   const vehicles = flow.vehicles.map((v) => ({
     plate: normalizePlate(v.plate),
     make: normalizeVehicleText(v.make),
@@ -900,6 +971,7 @@ export function receiptFlow(flow, { now, refs, registrationSent, vehiclePhotoSen
     color: cleanColor(v.color),
     ref: cleanRefId(refs[v.vid] || v.ref),
     registrationSent: registrationSent[v.vid] !== false,
+    insuranceSent: insuranceSent[v.vid] !== false,
     vehiclePhotoSent: flag(vehiclePhotoSent[v.vid]),
     detailsSent: detailsSent[v.vid] !== false,
   }));
@@ -961,6 +1033,7 @@ export function registerErrorMessage(err, ctx) {
     return { code: 'unit_vehicle_limit', message, field: vehicleField };
   }
   if (detail === 'registration_required') return { code: 'registration_required', message: E.registrationRequired, field: vehicleField };
+  if (detail === 'insurance_required') return { code: 'insurance_required', message: E.insuranceRequired, field: 'review-insurance' };
   const vehicle = vehicleBackendError(e);
   if (vehicle) {
     // The fields are on the vehicle's own step: name the one to start at.
@@ -977,12 +1050,12 @@ export function registerErrorMessage(err, ctx) {
   return { code: 'unknown', message: E.generic, field: null };
 }
 
-// TEMPORARY (remove once backend tasks B1, B3 and B4 are live): the fields an
-// older backend does not have yet — the two documents, then the make, model and
-// color. Its register model forbids extra fields, so it answers 422 and the page
-// sends the request once more without them (apt.js registerVehicle), saying so
-// on the receipt.
-export const NEWER_FIELDS = ['registration_doc_url', 'vehicle_photo_url', ...Object.values(VEHICLE_REQUEST_FIELD)];
+// TEMPORARY (remove once backend tasks B1, B3 and B4 and the proof-of-insurance
+// field are live): the fields an older backend does not have yet — the
+// documents, then the make, model and color. Its register model forbids extra
+// fields, so it answers 422 and the page sends the request once more without
+// them (apt.js registerVehicle), saying so on the receipt.
+export const NEWER_FIELDS = ['registration_doc_url', 'vehicle_photo_url', 'insurance_doc_url', ...Object.values(VEHICLE_REQUEST_FIELD)];
 
 /**
  * The fields among `fields` that a 422 names as unknown — pydantic's
@@ -1008,6 +1081,22 @@ export function docFields(v, ctx = {}) {
   if (ctx.requireRegistration && v.docs.registration) out.registration_doc_url = v.docs.registration.key;
   if (v.docs.vehicle) out.vehicle_photo_url = v.docs.vehicle.key;
   return out;
+}
+
+/**
+ * The request's own documents beyond the ID and the lease: proof of insurance,
+ * where the property asks for it and one was uploaded. One document for the
+ * person, sent with every vehicle's request (like the ID and the lease).
+ */
+export function personDocFields(flow, ctx = {}) {
+  const ref = flow && flow.docs ? flow.docs.insurance : null;
+  return ctx.requireInsurance && ref && ref.key ? { insurance_doc_url: ref.key } : {};
+}
+
+/** Whether proof of insurance went with a vehicle's request: true where the property does not ask for it. */
+export function insuranceSentFlag(flow, ctx = {}, dropped = []) {
+  if (!ctx.requireInsurance) return true;
+  return !!personDocFields(flow, ctx).insurance_doc_url && !dropped.includes('insurance_doc_url');
 }
 
 /**

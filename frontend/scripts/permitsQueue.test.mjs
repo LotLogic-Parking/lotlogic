@@ -30,6 +30,7 @@ import {
   waitingChip,
   ageChip,
   DENY_REASONS,
+  denyReasonsFor,
   denyReasonText,
   decisionEmailLine,
   initialDenyReason,
@@ -56,6 +57,7 @@ import {
   previewKind,
   downloadName,
   tagDateLabel,
+  insuranceAddressLine,
 } from '../src/lib/permitsQueue.js';
 
 // ── Fixtures ─────────────────────────────────────────────────
@@ -559,6 +561,22 @@ test('each reason sends one calm sentence, without the period the email adds', (
     over_cap: 'This unit has already reached its limit of 2 vehicles — ask the office if one of them should be removed',
     other: null,
   });
+});
+
+test('proof of insurance: an address reason after the name reason, only where insurance applies', () => {
+  const base = DENY_REASONS.map(r => r.id);
+  assert.ok(!base.includes('address_mismatch'), 'not in the seven');
+  const longTerm = { kind: 'resident', has_insurance: false };
+  assert.deepEqual(denyReasonsFor(longTerm).map(r => r.id), base, 'a property without the rule: the seven');
+  assert.deepEqual(denyReasonsFor(null).map(r => r.id), base);
+  const withIt = ['document_missing', 'document_unreadable', 'name_mismatch', 'address_mismatch', 'plate_mismatch',
+    'not_leaseholder', 'over_cap', 'other'];
+  assert.deepEqual(denyReasonsFor(longTerm, { requireInsurance: true }).map(r => r.id), withIt);
+  assert.deepEqual(denyReasonsFor({ ...longTerm, has_insurance: true }).map(r => r.id), withIt, 'one came anyway');
+  assert.equal(denyReasonsFor(longTerm, { requireInsurance: true })[3].label, "The proof of insurance doesn't show the address here");
+  assert.equal(denyReasonText('address_mismatch'),
+    "Your proof of insurance doesn't show your address at this property — please send your request again with an insurance declarations page or insurance card that lists your name and your address here");
+  assert.doesNotMatch(denyReasonText('address_mismatch'), /\.$/, 'the email adds the period');
 });
 
 test('the over-limit sentence drops the number when no cap is configured', () => {
@@ -1122,4 +1140,46 @@ test('submittedShort: just after midnight, two days ago is not "yesterday"', () 
   assert.equal(submittedShort('2026-11-16T06:00:00Z', now), 'yesterday 1:00 AM');
   // Across the fall-back Sunday (2026-11-01, 25 hours long).
   assert.equal(submittedShort('2026-11-01T04:30:00Z', Date.parse('2026-11-02T05:30:00Z')), 'yesterday 12:30 AM');
+});
+
+
+// ── Proof of insurance (properties.require_insurance, 2026-11-30) ─────────
+
+test('proof of insurance: a sixth card where the property asks for it, naming the person and the address here', () => {
+  const [row] = rowsOf([longTerm('i1', { holder_name: 'Jane Example', unit_number: '214', has_insurance: true })]);
+  const cards = evidenceCards(row, { requireInsurance: true, propertyAddress: '1901 West Blvd, Charlotte, NC 28208' });
+  assert.deepEqual(cards.map(c => c.which), ['plate', 'vehicle', 'registration', 'id', 'lease', 'insurance']);
+  assert.deepEqual(cards[5], {
+    which: 'insurance', title: 'Proof of insurance', short: 'Insurance', present: true,
+    should: ['Should name Jane Example', 'Should show 1901 West Blvd, Charlotte, NC 28208, unit 214'],
+  });
+  assert.equal(docPath(row, 'insurance'), '/apartment/docs/resident/i1/insurance');
+});
+
+test('proof of insurance: no card where the property does not ask for it, unless one came anyway', () => {
+  const [none] = rowsOf([longTerm('i2')]);
+  assert.ok(!evidenceCards(none).some(c => c.which === 'insurance'));
+  assert.ok(!evidenceCards(none, { requireInsurance: false }).some(c => c.which === 'insurance'));
+  const [came] = rowsOf([longTerm('i3', { has_insurance: true })]);
+  assert.equal(evidenceCards(came).find(c => c.which === 'insurance').present, true);
+  const [st] = rowsOf([], [shortTerm('g', { has_insurance: true })]);
+  assert.deepEqual(evidenceCards(st, { requireInsurance: true }).map(c => c.which), ['plate', 'id'], 'a short-term request never has it');
+});
+
+test('proof of insurance: missing (and a reason to deny) only where the property requires it', () => {
+  const [lt] = rowsOf([longTerm('i4', { has_insurance: false })]);
+  assert.deepEqual(missingDocs(lt, { requireRegistration: true }), []);
+  assert.deepEqual(missingDocs(lt, { requireRegistration: true, requireInsurance: true }), ['insurance']);
+  assert.equal(evidenceCards(lt, { requireInsurance: true }).find(c => c.which === 'insurance').present, false, 'shown as Not provided');
+  assert.equal(initialDenyReason(lt, { requireInsurance: true }), 'document_missing');
+  assert.equal(initialDenyReason(lt, {}), null);
+  const [legacy] = rowsOf([longTerm('i5')]); // a backend without has_insurance
+  assert.deepEqual(missingDocs(legacy, { requireInsurance: true }), ['insurance']);
+});
+
+test('proof of insurance: the address line falls back when the address or the unit is unknown', () => {
+  assert.equal(insuranceAddressLine('2658 Doctor Carver Rd', '12B'), 'Should show 2658 Doctor Carver Rd, unit 12B');
+  assert.equal(insuranceAddressLine('2658 Doctor Carver Rd', ''), 'Should show 2658 Doctor Carver Rd');
+  assert.equal(insuranceAddressLine('', '12B'), 'Should show the address here, unit 12B');
+  assert.equal(insuranceAddressLine(null, null), 'Should show the address here');
 });

@@ -114,6 +114,8 @@ export function ApartmentPermits({ property, onRequestTow, title = 'Visitor pass
   const cap = capOf(property);
   const requireRegistration = property?.require_vehicle_registration === true;
   const requireLease = property?.require_lease !== false;
+  const requireInsurance = property?.require_insurance === true;
+  const propertyAddress = property?.address || '';
   const { addToast } = useToast();
   const now = useNowTick();
   const wideScreen = useMediaQuery(WIDE_QUERY);
@@ -358,8 +360,8 @@ export function ApartmentPermits({ property, onRequestTow, title = 'Visitor pass
   const closeDocView = useCallback(() => setDocView(null), []);
   const closeFeedback = useCallback(() => setFeedbackOpen(false), []);
   const openDeny = useCallback((row, { viaOverLimit = false } = {}) => {
-    setSheet({ type: 'deny', key: row.key, initialReason: initialDenyReason(row, { viaOverLimit, requireRegistration, requireLease }) });
-  }, [requireRegistration, requireLease]);
+    setSheet({ type: 'deny', key: row.key, initialReason: initialDenyReason(row, { viaOverLimit, requireRegistration, requireLease, requireInsurance }) });
+  }, [requireRegistration, requireLease, requireInsurance]);
 
   const onStale = useCallback((text) => {
     pendingFocus.current = { to: 'segment', onlyIfLost: true };
@@ -422,6 +424,8 @@ export function ApartmentPermits({ property, onRequestTow, title = 'Visitor pass
     overLimit: overKeys.has(row.key),
     cap,
     requireLease,
+    requireInsurance,
+    propertyAddress,
     // The one chip slot: the review window while a request waits, the
     // "Expired Nov 6, 3:10 PM" / "Voided Nov 5" reason once it is History.
     ageChip: ageChip(row, now) || historyChip(row, now),
@@ -500,6 +504,8 @@ export function ApartmentPermits({ property, onRequestTow, title = 'Visitor pass
         propertyName={propertyName}
         cap={cap}
         requireLease={requireLease}
+        requireInsurance={requireInsurance}
+        propertyAddress={propertyAddress}
         overLimit={overKeys.has(selectedRow.key)}
         ageChip={ageChip(selectedRow, now) || historyChip(selectedRow, now)}
         unitChip={unitChip}
@@ -571,6 +577,7 @@ export function ApartmentPermits({ property, onRequestTow, title = 'Visitor pass
               propertyName={propertyName}
               cap={cap}
               towNote={property?.reject_tow_disclaimer === true}
+              requireInsurance={requireInsurance}
               initialReason={sheet.initialReason}
               onClose={closeSheet}
               onDone={onDenied}
@@ -618,6 +625,7 @@ export function ApartmentPermits({ property, onRequestTow, title = 'Visitor pass
             propertyName={propertyName}
             cap={cap}
             towNote={property?.reject_tow_disclaimer === true}
+            requireInsurance={requireInsurance}
             initialReason={sheet.initialReason}
             onClose={closeSheet}
             onDone={onDenied}
