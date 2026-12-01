@@ -3562,6 +3562,19 @@
     .enf-sig-canvas { width: 100%; max-width: 600px; height: 140px; background: #fff; border: 1px dashed var(--border); border-radius: 8px; touch-action: none; }
     .enf-cmds ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
     .enf-cmds li { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; flex-wrap: wrap; }
+    .enf-audio { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+    .enf-audio audio { width: 100%; max-width: 420px; height: 36px; }
+    .enf-cmds li.enf-clip, .enf-clip { display: flex; flex-direction: column; justify-content: flex-start; gap: 8px; padding: 10px 0; border-top: 1px solid var(--ll-line, #E2E8F0); }
+    .enf-clip-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: 14px; }
+    .enf-player { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; width: 100%; }
+    .enf-player-acts { display: flex; flex-wrap: wrap; gap: 8px; }
+    .enf-track { position: relative; width: 100%; max-width: 420px; height: 6px; border-radius: 3px; background: var(--bg-subtle, #F3F4F6); }
+    .enf-track-mark { position: absolute; top: -3px; width: 3px; height: 12px; margin-left: -1px; border-radius: 2px; background: #B91C1C; }
+    .enf-audio-panel { margin-top: 16px; display: flex; flex-direction: column; gap: 10px; }
+    .enf-filters { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px 12px; }
+    .enf-filters label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; font-weight: 600; }
+    .enf-filters select, .enf-filters input { min-height: 44px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--ll-surface, #fff); color: inherit; font: inherit; }
+    .enf-prov { white-space: pre-wrap; word-break: break-all; font-size: 12px; margin: 0; padding: 8px; background: var(--bg-subtle, #F3F4F6); border-radius: 6px; }
     .enf-err { margin: 0; color: #B91C1C; font-weight: 600; }
     .enf-ok { margin: 0; color: #15803D; font-weight: 600; }
     .enf-warn { margin: 0; color: #B45309; font-weight: 600; }

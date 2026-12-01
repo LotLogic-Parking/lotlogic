@@ -11,7 +11,20 @@ export const EVENT_ACTION: Record<number, string> = {
   0x20: "power_on", 0x21: "fault_interrupted", 0x30: "lte_ok", 0x31: "lte_fail",
   0x22: "move_stats", 0x40: "low_batt", 0x41: "lock_refused_batt",
   0x50: "wifi_setup_open", 0x51: "jog", 0x52: "config",
+  // boot_00 sensor puck (docs/boot-00-sensor-puck.md): the accelerometer tripped (result = peak, in 10 mg),
+  // and a clip finished recording (result = the clip's trigger code, see AUDIO_TRIGGER).
+  0x60: "tamper_motion", 0x61: "audio_recorded",
+  // Sensor puck firmware 0xA1 (smart-boot-rev6 firmware/sensor_puck/src/proto.h).
+  0x70: "motion", 0x71: "moved", 0x72: "loud", 0x73: "batt_cutoff", 0x74: "mode", 0x75: "audio_saved", 0x76: "audio_sent",
 };
+
+/** boots.model. motor: the motor + cam lock, moved by LTE command. boot_00: passive boot on a combination lock
+ *  with a sensor puck (GPS, LTE-M, accelerometer tamper, microphone); it never takes LOCK or UNLOCK. */
+export const MODEL = { MOTOR: "motor", BOOT_00: "boot_00" } as const;
+export const isPuck = (b: { model?: string | null } | null | undefined) => b?.model === MODEL.BOOT_00;
+
+/** Private bucket for the clips a sensor puck uploads (boot-report/audio.ts): <boot>/<clip>.wav. */
+export const AUDIO_BUCKET = "boot-audio";
 
 export function admin(): SupabaseClient {
   return createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, {

@@ -26,6 +26,20 @@
 //   POST /boot-portal/agent-add    {name, email, phone?, role: driver|dispatcher, property_ids}  -> set-password email
 //   POST /boot-portal/agent-resend {member_id}                  -> a new set-password email
 //   POST /boot-portal/agent-remove {member_id}                  -> removed_at, and their portal sessions ended
+// boot_00 (boots.model, puck.ts): a passive boot on a combination lock with a sensor puck. Placed and taken off by
+// hand, never by command: /lock records the placement as active at once, /unlock (waive) and /emergency release it
+// with no command, and open / store / setup-wifi are refused. Each has its own 3-digit combination, which the pay
+// page gives the motorist once released.
+//   POST /boot-portal/boot-add     {label, model?: boot_00|motor, combo}  -> LotLogic admins: add a boot to LotLogic's
+//                                   fleet (boot_provision); returns its QR code and the one-time PROV line to flash
+//   POST /boot-portal/set-combo    {boot_id, combo}             -> dispatch/admin: change a boot_00's combination, boot off a car
+//   POST /boot-portal/removed      {boot_id}                    -> the agent took the released boot off the car
+// GET /boot also gives a boot_00's combination and its recent audio clips (no links: play goes through /audio-url).
+// Sensor puck audio (audio.ts): admins and dispatchers see every boot's clips, a driver only their boots' clips.
+//   GET  /boot-portal/audio        ?boot_id=&since=&until=&trigger=&limit=  -> clips newest first, with boot, plate and
+//                                   place (nearest GPS fix), and the clips still uploading per boot
+//   POST /boot-portal/audio-url    {clip_id, action?: play|download}  -> 5-minute link; every call is logged in
+//                                   boot_audio_access
 // A LotLogic agent (a portal member of the "LotLogic" company) boots at the properties assigned to them if a driver,
 // at any live property if a dispatcher: LotLogic owns no property, it boots at its customers'.
 // LotLogic admins (BOOT_ADMIN_EMAILS, default gabriel@ and victor@lotlogicparking.com) can call every route with
@@ -35,13 +49,15 @@
 // Deploy with verify_jwt = false.
 import bcrypt from "npm:bcryptjs@2.4.3";
 import type { SupabaseClient } from "npm:@supabase/supabase-js@2.45.4";
-import { admin, bytesToHex, CMD, CORS, HttpError, json, loadSecret, wifiPassword, wifiSsid } from "../_shared/boot.ts";
+import { admin, AUDIO_BUCKET, bytesToHex, CMD, CORS, HttpError, isPuck, json, loadSecret, wifiPassword, wifiSsid } from "../_shared/boot.ts";
+import { cleanCombo, comboChangeCheck, newBoot, placeCheck, refuseMotorOnly, removeCheck } from "./puck.ts";
 import { adminEmails, adminFromAuthMe, DEFAULT_DASHBOARD_API, looksLikeJwt, memberFromAuthMe } from "./admin.ts";
 import { addAgent, isLotLogicAgent, listAgents, removeAgent, resendAgent, supabaseStore, type TeamCall } from "./agents.ts";
 import { joinSquare, logSince, matchProperty, placementPoint, squareDashboardUrl, squareFeeCents, type PropertyPoint, type SquarePayment } from "./payments.ts";
 import { annotatePauses } from "./pause_gate.ts";
 import { refuseIfPaused } from "./lock_pause.ts";
 import { readPauses } from "../_shared/pause.ts";
+import { AUDIO_LINK_S, audioQuery, audioUrlBody, bootVisible, clipFileName, clipsQueued, nearestFix } from "./audio.ts";
 
 const SESSION_H = 12;
 const LOCK_TTL_S = 600;
@@ -73,6 +89,7 @@ Deno.serve(async (req) => {
       if (route === "boot") return json(await bootDetail(db, me, url.searchParams.get("id")));
       if (route === "properties") return json(annotatePauses(await listProperties(db, me), await readPauses(db, new Date())));
       if (route === "payments") return json(await payments(db, me, url));
+      if (route === "audio") return json(await listAudio(db, me, url));
     }
     if (req.method === "POST") {
       const body = await req.json().catch(() => ({}));
@@ -88,6 +105,10 @@ Deno.serve(async (req) => {
       if (route === "emergency") return json(await emergency(db, me, body, req));
       if (route === "cancel") return json(await cancel(db, me, body));
       if (route === "setup-wifi") return json(await setupWifi(db, me, body));
+      if (route === "boot-add") return json(await addBoot(db, me, body));
+      if (route === "set-combo") return json(await setCombo(db, me, body));
+      if (route === "removed") return json(await removed(db, me, body));
+      if (route === "audio-url") return json(await audioUrl(db, me, body));
       if (route === "agent-add") return json(await addAgent(supabaseStore(db), teamCall(dashToken), me, body));
       if (route === "agent-resend") return json(await resendAgent(supabaseStore(db), teamCall(dashToken), me, body));
       if (route === "agent-remove") return json(await removeAgent(supabaseStore(db), teamCall(dashToken), me, body));
@@ -223,10 +244,18 @@ async function listBoots(db: SupabaseClient, me: Me) {
   const { data, error } = await bq;
   if (error) throw error;
   const rows = (data ?? []).filter((r) => me.role !== "driver" || !r.assigned_member_id || r.assigned_member_id === me.member_id);
+  // boot_00: whether a combination is on file (placing needs one). The code itself is only on GET /boot.
+  const puckIds = rows.filter(isPuck).map((r) => r.id);
+  const comboSet = new Set<string>();
+  if (puckIds.length) {
+    const { data: combos } = await db.from("boot_secrets").select("boot_id").in("boot_id", puckIds).not("combo_code", "is", null);
+    for (const c of combos ?? []) comboSet.add(c.boot_id);
+  }
   return {
     ok: true, me,
     boots: rows.map((r) => ({
-      id: r.id, label: r.label, qr_code: r.qr_code, partner_id: r.partner_id,
+      id: r.id, label: r.label, qr_code: r.qr_code, partner_id: r.partner_id, model: r.model ?? "motor",
+      combo_set: isPuck(r) ? comboSet.has(r.id) : null,
       state: r.state, battery_pct: r.battery_pct, low_battery: r.low_battery, lock_refused_battery: r.lock_refused_battery,
       online: r.online, last_report_at: r.last_report_at, fault: r.fault, tamper: r.tamper,
       lat: r.lat, lon: r.lon, fix_at: r.fix_at,
@@ -250,13 +279,16 @@ async function bootDetail(db: SupabaseClient, me: Me, id: string | null) {
   if (dep?.property_id) property = (await db.from("properties").select("name").eq("id", dep.property_id).maybeSingle()).data?.name ?? null;
   const point = dep ? placementPoint(dep) : null;
   const geo = point ? matchProperty(point.lat, point.lon, await propertyPoints(db)) : null;
+  const puck = isPuck(b) ? await puckDetail(db, b.id) : null;
   return {
     ok: true, me,
     boot: {
       id: b.id, label: b.label, qr_code: b.qr_code, state: b.state, flags: b.flags, battery_pct: b.battery_pct, vbat_mv: b.vbat_mv,
       online: isOnline(b), last_report_at: b.last_report_at, poll_s: b.poll_s, lat: b.lat, lon: b.lon, fix_at: b.fix_at, csq: b.csq,
-      stored_at: b.stored_at,
+      stored_at: b.stored_at, model: b.model ?? "motor", tamper: b.flags != null && (b.flags & 2) !== 0,
+      ...(puck ? { combo_code: puck.combo_code, combo_set_at: puck.combo_set_at } : {}),
     },
+    audio_clips: puck?.clips ?? [],
     deployment: dep ? {
       id: dep.id, status: dep.status, plate_text: dep.plate_text, plate_state: dep.plate_state, property,
       vehicle: [dep.vehicle_color, dep.vehicle_make, dep.vehicle_model].filter(Boolean).join(" ") || null,
@@ -267,13 +299,116 @@ async function bootDetail(db: SupabaseClient, me: Me, id: string | null) {
       signature_url,
       emergency_unlocked_at: dep.emergency_unlocked_at, emergency_reason: dep.emergency_reason,
       emergency_reason_label: dep.emergency_reason ? EMERGENCY_REASONS[dep.emergency_reason] ?? dep.emergency_reason : null,
-      emergency_explanation: dep.emergency_explanation,
+      emergency_explanation: dep.emergency_explanation, combo_shown_at: dep.combo_shown_at ?? null,
       gps: point ? { ...point, accuracy_m: dep.lock_accuracy_m ?? null } : null,
       geo,
     } : null,
     commands: cmds ?? [],
     emergency_reasons: EMERGENCY_REASONS,
   };
+}
+
+/** A boot_00's combination and its 20 latest audio clips (no links: the player asks /audio-url, which logs it). */
+async function puckDetail(db: SupabaseClient, bootId: string) {
+  const [{ data: s }, { data: clips }] = await Promise.all([
+    db.from("boot_secrets").select("combo_code, combo_set_at").eq("boot_id", bootId).maybeSingle(),
+    db.from("boot_audio_clips").select(CLIP_COLS).eq("boot_id", bootId).order("recorded_at", { ascending: false }).limit(20),
+  ]);
+  return { combo_code: s?.combo_code ?? null, combo_set_at: s?.combo_set_at ?? null, clips: clips ?? [] };
+}
+
+// ---------------------------------------------------------------- audio (audio.ts)
+const CLIP_COLS = "id, boot_id, clip_seq, trigger, recorded_at, clock_known, seconds, trigger_at_s, max_dbfs, deployment_id, created_at";
+type BootRow = { id: string; label: string; model: string | null; lat: number | null; lon: number | null; fix_at: string | null };
+type DepRow = {
+  id: string; plate_text: string; plate_state: string | null; lock_lat: number | null; lock_lon: number | null;
+  lock_confirmed_at: string | null; applied_at: string | null;
+};
+
+/** GET /audio: the clips of the boots I can see, newest first, each with its boot, plate and place. */
+async function listAudio(db: SupabaseClient, me: Me, url: URL) {
+  const f = audioQuery(url.searchParams);
+  let boots: BootRow[];
+  if (f.bootId) {
+    boots = [await myBoot(db, me, f.bootId)];
+  } else {
+    let bq = db.from("boots").select("id, label, model, lat, lon, fix_at, assigned_member_id").eq("active", true);
+    if (!me.lotlogic) bq = bq.eq("partner_id", me.partner_id);
+    const { data, error } = await bq;
+    if (error) throw error;
+    boots = (data ?? []).filter((b) => bootVisible(b, me));
+  }
+  if (!boots.length) return { ok: true, clips: [], uploading: [] };
+  const byId = new Map(boots.map((b) => [b.id, b]));
+
+  let cq = db.from("boot_audio_clips").select(CLIP_COLS).in("boot_id", [...byId.keys()])
+    .order("recorded_at", { ascending: false }).limit(f.limit);
+  if (f.since) cq = cq.gte("recorded_at", f.since);
+  if (f.until) cq = cq.lte("recorded_at", f.until);
+  if (f.trigger) cq = cq.eq("trigger", f.trigger);
+  const { data: rows, error } = await cq;
+  if (error) throw error;
+
+  const depIds = [...new Set((rows ?? []).map((c) => c.deployment_id).filter(Boolean))];
+  const deps = new Map<string, DepRow>();
+  if (depIds.length) {
+    const { data } = await db.from("boot_deployments")
+      .select("id, plate_text, plate_state, lock_lat, lock_lon, lock_confirmed_at, applied_at").in("id", depIds);
+    for (const d of data ?? []) deps.set(d.id, d);
+  }
+
+  // Place: the report fix nearest the trigger, else where the boot was placed, else the boot's last fix.
+  const clips = await Promise.all((rows ?? []).map(async (c) => {
+    const b = byId.get(c.boot_id)!;
+    const dep = c.deployment_id ? deps.get(c.deployment_id) : undefined;
+    const t = new Date(c.recorded_at).getTime();
+    const { data: reports } = await db.from("boot_reports").select("received_at, body")
+      .eq("boot_id", c.boot_id).gte("received_at", new Date(t - 2 * 60_000).toISOString())
+      .lte("received_at", new Date(t + 10 * 60_000).toISOString()).order("received_at").limit(20);
+    const fix = nearestFix(reports ?? [], c.recorded_at)
+      ?? (dep?.lock_lat != null && dep?.lock_lon != null
+        ? { lat: dep.lock_lat, lon: dep.lock_lon, fix_at: dep.lock_confirmed_at ?? dep.applied_at, source: "placement" } : null)
+      ?? (b.lat != null && b.lon != null ? { lat: b.lat, lon: b.lon, fix_at: b.fix_at, source: "boot" } : null);
+    return { ...c, boot_label: b.label, plate_text: dep?.plate_text ?? null, plate_state: dep?.plate_state ?? null, fix };
+  }));
+
+  // Clips recorded but not yet uploaded, from each puck's latest report (puck.aud_q).
+  const uploading = (await Promise.all(boots.filter(isPuck).map(async (b) => {
+    const { data: r } = await db.from("boot_reports").select("body, received_at").eq("boot_id", b.id)
+      .order("received_at", { ascending: false }).limit(1).maybeSingle();
+    const queued = clipsQueued(r?.body);
+    return queued ? { boot_id: b.id, boot_label: b.label, queued, as_of: r!.received_at } : null;
+  }))).filter(Boolean);
+
+  return { ok: true, clips, uploading };
+}
+
+/** POST /audio-url: a 5-minute link to one clip, after logging who asked. A download link names the file. */
+async function audioUrl(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
+  const { clipId, action } = audioUrlBody(body);
+  const { data: c } = await db.from("boot_audio_clips")
+    .select("id, boot_id, clip_seq, trigger, recorded_at, storage_path, deployment_id").eq("id", clipId).maybeSingle();
+  if (!c) throw new HttpError(404, "unknown_clip", "That clip isn't there any more.");
+  const b = await myBoot(db, me, c.boot_id);   // same company and assignment rules as the boot itself
+  if (!c.storage_path?.startsWith(`${AUDIO_BUCKET}/`)) throw new HttpError(404, "unknown_clip", "That clip isn't there any more.");
+
+  const { error: logErr } = await db.from("boot_audio_access").insert({
+    clip_id: c.id, boot_id: c.boot_id, clip_seq: c.clip_seq, partner_id: b.partner_id, member_id: me.member_id, action,
+    ...by(me),
+  });
+  if (logErr) throw logErr;   // no record, no link
+
+  let download: string | undefined;
+  if (action === "download") {
+    const plate = c.deployment_id
+      ? (await db.from("boot_deployments").select("plate_text").eq("id", c.deployment_id).maybeSingle()).data?.plate_text ?? null
+      : null;
+    download = clipFileName(b.label, plate, c.recorded_at, c.trigger, ATTEST_TZ);
+  }
+  const { data: u, error } = await db.storage.from(AUDIO_BUCKET)
+    .createSignedUrl(c.storage_path.slice(AUDIO_BUCKET.length + 1), AUDIO_LINK_S, download ? { download } : undefined);
+  if (error || !u) throw new HttpError(500, "audio_unavailable", "Couldn't open the clip. Try again.");
+  return { ok: true, url: u.signedUrl, expires_in: AUDIO_LINK_S, ...(download ? { file_name: download } : {}) };
 }
 
 async function signedRead(db: SupabaseClient, path: string | null | undefined) {
@@ -362,6 +497,7 @@ function attestation(name: string, bootLabel: string, plate: string, state: stri
 // ---------------------------------------------------------------- placing 1: open a free boot so it can be fitted
 async function openBoot(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
   const b = await myBoot(db, me, body.boot_id);
+  if (isPuck(b)) refuseMotorOnly("open");
   const open = await openDeployment(db, b.id);
   if (open) throw new HttpError(409, "boot_in_use", `This boot is on ${open.plate_text}. Use Release or Emergency unlock.`);
   const pending = await pendingCommand(db, b.id);
@@ -398,7 +534,13 @@ async function lock(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
   }
   const open = await openDeployment(db, b.id);
   if (open) throw new HttpError(409, "boot_in_use", `This boot is already on ${open.plate_text}.`);
-  if (!OPEN_STATES.includes(b.state)) {
+  const puck = isPuck(b);
+  // boot_00: the agent closes the combination lock by hand, so there is no open state to wait for, but there must
+  // be a combination the motorist can be given once they pay.
+  if (puck) {
+    const { data: combo } = await db.from("boot_secrets").select("combo_code").eq("boot_id", b.id).maybeSingle();
+    placeCheck(combo);
+  } else if (!OPEN_STATES.includes(b.state)) {
     throw new HttpError(409, "boot_not_open", "The boot doesn't report open yet. Open it first, fit it on the wheel, then lock it.");
   }
   const pending = await pendingCommand(db, b.id);
@@ -433,6 +575,7 @@ async function lock(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
   const signedAt = new Date();
   const attest = attestation(signedName, b.label, plate, plateState, signedAt);
   const { data: dep, error } = await db.from("boot_deployments").insert({
+    ...(puck ? { status: "active", lock_confirmed_at: signedAt.toISOString() } : {}),
     boot_id: b.id, partner_id: b.partner_id, property_id: propertyId, plate_text: plate, plate_state: plateState,
     vehicle_make: str(body.vehicle_make, 40), vehicle_model: str(body.vehicle_model, 40), vehicle_color: str(body.vehicle_color, 30),
     lock_photo_url: photo, lock_lat: num(body.lat), lock_lon: num(body.lon), lock_accuracy_m: num(body.accuracy_m),
@@ -448,6 +591,12 @@ async function lock(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
     lat: num(body.lat), lon: num(body.lon), gps_accuracy_m: num(body.accuracy_m), photo_url: photo,
     details: { signed_name: signedName, attestation: attest, signature_path: sig, ...by(me) },
   });
+  if (puck) {
+    return {
+      ok: true, deployment_id: dep.id, command_id: null, online: isOnline(b), attestation: attest,
+      message: "Signed. The boot is on the car. The motorist pays by scanning the QR code and is then given the combination.",
+    };
+  }
   const { data: cmdId, error: qErr } = await db.rpc("boot_queue_command", {
     p_boot_id: b.id, p_deployment_id: dep.id, p_cmd: CMD.LOCK, p_source: "portal", p_member: me.member_id,
     p_ttl_s: LOCK_TTL_S, p_note: `lock ${plate}`, p_purpose: "place",
@@ -485,6 +634,12 @@ async function unlock(db: SupabaseClient, me: Me, body: Record<string, unknown>)
     });
     source = "waiver";
   }
+  if (isPuck(b)) {
+    return {
+      ok: true, command_id: null, online: isOnline(b),
+      message: "Released. The motorist's pay page now shows the combination; or take the boot off yourself and mark it removed.",
+    };
+  }
   const { data: cmdId, error } = await db.rpc("boot_queue_command", {
     p_boot_id: b.id, p_deployment_id: dep.id, p_cmd: CMD.UNLOCK, p_source: source, p_member: me.member_id,
     p_ttl_s: null, p_note: source === "waiver" ? "fee waived" : "release", p_purpose: "release",
@@ -496,6 +651,7 @@ async function unlock(db: SupabaseClient, me: Me, body: Record<string, unknown>)
 // ---------------------------------------------------------------- removing 2: close an empty boot for storage
 async function store(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
   const b = await myBoot(db, me, body.boot_id);
+  if (isPuck(b)) refuseMotorOnly("store");
   const open = await openDeployment(db, b.id);
   if (open) throw new HttpError(409, "boot_in_use", `This boot is still on ${open.plate_text}. Release it first.`);
   if (b.state === 0) throw new HttpError(409, "already_closed", "The boot already reports closed.");
@@ -537,6 +693,8 @@ async function emergency(db: SupabaseClient, me: Me, body: Record<string, unknow
   const lat = num(body.lat), lon = num(body.lon), acc = num(body.accuracy_m);
   const now = new Date().toISOString();
   const dep = await openDeployment(db, b.id);
+  const puck = isPuck(b);
+  if (puck && !dep) throw new HttpError(409, "not_on_car", "This boot isn't on a car. Its combination is on this page.");
 
   if (dep) {
     const patch: Record<string, unknown> = {
@@ -549,13 +707,18 @@ async function emergency(db: SupabaseClient, me: Me, body: Record<string, unknow
     const { error } = await db.from("boot_deployments").update(patch).eq("id", dep.id);
     if (error) throw error;
   }
-  const { data: cmdId, error } = await db.rpc("boot_queue_command", {
-    p_boot_id: b.id, p_deployment_id: dep?.id ?? null, p_cmd: CMD.UNLOCK, p_source: "portal", p_member: me.member_id,
-    p_ttl_s: null, p_note: `emergency: ${reason}`, p_purpose: "emergency",
-  });
-  if (error) throw error;
+  // boot_00: nothing to send. The release above is the unlock: the agent opens the combination lock by hand.
+  let cmdId: number | null = null;
+  if (!puck) {
+    const { data, error } = await db.rpc("boot_queue_command", {
+      p_boot_id: b.id, p_deployment_id: dep?.id ?? null, p_cmd: CMD.UNLOCK, p_source: "portal", p_member: me.member_id,
+      p_ttl_s: null, p_note: `emergency: ${reason}`, p_purpose: "emergency",
+    });
+    if (error) throw error;
+    cmdId = data;
+  }
   await db.from("boot_events").insert({
-    boot_id: b.id, deployment_id: dep?.id ?? null, source: "server", transport: "web", action: "emergency_unlock",
+    boot_id: b.id, deployment_id: dep?.id ?? null, source: "server", transport: "web", action: puck ? "emergency_release" : "emergency_unlock",
     actor_member_id: me.member_id, lat, lon, gps_accuracy_m: acc, photo_url: photo,
     details: {
       command_id: cmdId, reason, reason_label: EMERGENCY_REASONS[reason], explanation, role: me.role, name: me.name,
@@ -567,8 +730,63 @@ async function emergency(db: SupabaseClient, me: Me, body: Record<string, unknow
   console.warn("boot emergency unlock", b.id, me.member_id, reason);
   return {
     ok: true, command_id: cmdId, online: isOnline(b),
-    message: "Emergency unlock sent and recorded. The boot opens on its next check-in.",
+    message: puck
+      ? "Emergency release recorded. Open the lock with the combination on this page, then mark the boot removed."
+      : "Emergency unlock sent and recorded. The boot opens on its next check-in.",
   };
+}
+
+// ---------------------------------------------------------------- boot_00: the combination, and taking it off by hand
+async function addBoot(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
+  if (!me.lotlogic) throw new HttpError(403, "not_allowed", "Adding boots is for LotLogic admins.");
+  const nb = newBoot(body);
+  const partnerId = await supabaseStore(db).lotlogicPartnerId();
+  if (!partnerId) throw new HttpError(409, "no_lotlogic_company", "There is no active LotLogic company to add the boot to.");
+  const { data, error } = await db.rpc("boot_provision", {
+    p_label: nb.label, p_partner_id: partnerId, p_ble_mac: null, p_model: nb.model, p_combo: nb.combo,
+  });
+  if (error) throw error;
+  const row = Array.isArray(data) ? data[0] : data;
+  // The PROV line holds the boot's secret: shown this once, to flash into the puck. It is never shown again.
+  return {
+    ok: true, boot_id: row.boot_id, qr_code: row.qr_code, prov_line: row.prov_line, model: nb.model,
+    message: `${nb.label} added. Flash the setup line into it now: it isn't shown again.`,
+  };
+}
+
+async function setCombo(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
+  if (!canManage(me)) throw new HttpError(403, "dispatch_only", "Only dispatch or an admin can change a boot's combination.");
+  const b = await myBoot(db, me, body.boot_id);
+  if (!isPuck(b)) throw new HttpError(409, "not_combination", "This boot has a motor lock, not a combination.");
+  const combo = cleanCombo(body.combo);
+  comboChangeCheck(await openDeployment(db, b.id));
+  const { error } = await db.from("boot_secrets")
+    .update({ combo_code: combo, combo_set_at: new Date().toISOString(), combo_set_by: me.member_id }).eq("boot_id", b.id);
+  if (error) throw error;
+  // The audit says who changed it and when, never the combination itself.
+  await db.from("boot_events").insert({
+    boot_id: b.id, source: "server", transport: "web", action: "combo_set", actor_member_id: me.member_id, details: { ...by(me) },
+  });
+  return { ok: true, message: "Combination saved." };
+}
+
+async function removed(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
+  const b = await myBoot(db, me, body.boot_id);
+  if (!isPuck(b)) throw new HttpError(409, "not_combination", "This boot opens by command. Use Release.");
+  const dep = await openDeployment(db, b.id);
+  removeCheck(dep);
+  const now = new Date().toISOString();
+  const { data: done, error } = await db.from("boot_deployments")
+    .update({ status: "unlocked", unlocked_at: now, unlock_transport: "manual" })
+    .eq("id", dep.id).eq("status", "release_authorized").select("id").maybeSingle();
+  if (error) throw error;
+  if (!done) throw new HttpError(409, "changed", "This placement changed while you were on it. Reload and try again.");
+  await db.from("boots").update({ stored_at: now }).eq("id", b.id);
+  await db.from("boot_events").insert({
+    boot_id: b.id, deployment_id: dep.id, source: "server", transport: "web", action: "removed", actor_member_id: me.member_id,
+    details: { ...by(me) },
+  });
+  return { ok: true, message: "Marked removed. Scramble the dial; the boot is ready for the next car." };
 }
 
 // ---------------------------------------------------------------- cancel a lock that hasn't reached the boot
@@ -598,6 +816,7 @@ async function cancel(db: SupabaseClient, me: Me, body: Record<string, unknown>)
 async function setupWifi(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
   if (!canManage(me)) throw new HttpError(403, "dispatch_only", "Only dispatch or an admin can open a boot's setup Wi-Fi.");
   const b = await myBoot(db, me, body.boot_id);
+  if (isPuck(b)) refuseMotorOnly("setup-wifi");
   const { data: open } = await db.from("boot_deployments").select("id, plate_text").eq("boot_id", b.id)
     .in("status", ["locking", "active", "release_authorized"]).maybeSingle();
   if (open) throw new HttpError(409, "boot_in_use", `This boot is on ${open.plate_text}. Setup Wi-Fi only opens on a free boot.`);

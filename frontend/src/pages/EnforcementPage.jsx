@@ -1,11 +1,11 @@
 import React from 'react';
 import {
   addressMapUrl, AGENT_ROLES, agentBody, agentCoverage, agentRoleLabel, agentStatus, ago, batteryTone, bootFlags,
-  commandLabel, dataUrlToBlob, deploymentLabel, fleetSummary, isOnCar, mapUrl, money, paymentFlags, paymentsSummary,
-  placeLine, portal, stateLabel, uploadBootFile,
+  audioQuery, clipLevel, clipLink, clipStartAt, commandLabel, dataUrlToBlob, deploymentLabel, fleetSummary, isOnCar, mapUrl,
+  money, paymentFlags, paymentsSummary, placeLine, portal, stateLabel, triggerLabel, triggerPct, triggerTone, uploadBootFile,
 } from '../lib/enforcement.js';
 import {
-  attestation, bootActions, bootCounts, bootNotices, bootPauseNotice, commandOutcome, editPlacement, freeBoots, hasFault, lockBody,
+  attestation, bootActions, bootCounts, bootNotices, bootPauseNotice, comboKnown, commandOutcome, editPlacement, freeBoots, hasFault, isPuck, lockBody,
   lowBattery, newPlacement, normPlate, outcomeMessage, pendingCommand, POLL_MS, signPlacement, STEP_NAMES, stepMissing,
 } from '../agent/logic.js';
 import { fmtETStamp } from '../lib/holdTime.js';
@@ -166,6 +166,7 @@ function PlaceFlow({ boots, properties, pausesUnknown = false, startBootId, me, 
     try {
       const [sigPath, pos] = await Promise.all([uploadBootFile(f.boot_id, dataUrlToBlob(f.signature), 'signature'), getPosition()]);
       const r = await portal('lock', { method: 'POST', body: lockBody(f, sigPath, pos) });
+      if (r.command_id == null) { setPhase('done'); onChanged(); return; } // boot_00: on the car once signed, nothing to send
       setPhase('locking'); setDelivered(false);
       setWaiting({ commandId: r.command_id, purpose: 'place' });
       onChanged();
@@ -220,7 +221,10 @@ function PlaceFlow({ boots, properties, pausesUnknown = false, startBootId, me, 
           </>
         )}
         {phase === 'done' && (
-          <Notice n={{ tone: 'done', title: 'Boot locked', text: `${label} is on ${normPlate(f.plate)}${prop ? ` at ${prop.name}` : ''}. The driver pays the fee by scanning the QR code on the boot.` }} />
+          <Notice n={{
+            tone: 'done', title: isPuck(picked) ? 'Boot placed' : 'Boot locked',
+            text: `${label} is on ${normPlate(f.plate)}${prop ? ` at ${prop.name}` : ''}. The motorist pays the fee by scanning the QR code on the boot${isPuck(picked) ? ' and is then given the combination' : ''}.`,
+          }} />
         )}
         {phase === 'failed' && <Notice n={{ tone: 'ready', title: 'Not locked', text: failText }} />}
         {error && <p className="enf-err" role="alert">{error}</p>}
@@ -278,13 +282,16 @@ function PlaceFlow({ boots, properties, pausesUnknown = false, startBootId, me, 
                 <label key={x.id} className={`enf-check${off ? ' is-off' : ''}`}>
                   <input type="radio" name="bootpick" value={x.id} checked={f.boot_id === x.id} disabled={off}
                     onChange={() => setF(p => editPlacement(p, 'boot_id', x.id))} />
-                  <span><b>{x.label}</b> <span className="enf-muted">{x.state === 1 || x.state === 2 ? 'Open' : hasFault(x) ? 'Fault' : 'Closed'}, battery {x.battery_pct ?? '—'}%{lowBattery(x) ? ' (too low to lock)' : ''}</span></span>
+                  <span><b>{x.label}</b> <span className="enf-muted">{isPuck(x) ? `Combination lock${comboKnown(x) ? '' : ' (no combination set)'}` : x.state === 1 || x.state === 2 ? 'Open' : hasFault(x) ? 'Fault' : 'Closed'}, battery {x.battery_pct ?? '—'}%{lowBattery(x) ? ' (too low to lock)' : ''}</span></span>
                 </label>
               );
             })}
             {freeBoots(boots).length === 0 && <p className="ls-note">No free boots.</p>}
           </fieldset>
-          {picked && (isOpen
+          {picked && isPuck(picked) && (comboKnown(picked)
+            ? <Notice n={{ tone: 'done', title: `${picked.label} has a combination lock`, text: 'Fit it on the wheel, close the lock and scramble the dial, then take the photo.' }} />
+            : <Notice n={{ tone: 'ready', title: `${picked.label} has no combination set`, text: 'Set the combination on its boot page first.' }} />)}
+          {picked && !isPuck(picked) && (isOpen
             ? <Notice n={{ tone: 'done', title: `${picked.label} is open`, text: 'Fit it on the wheel, then take the photo.' }} />
             : ctx.opening
               ? <div data-testid="opening"><Notice n={{ tone: 'wait', spin: true, title: `Opening ${picked.label}`, text: 'Usually within a minute.' }} /></div>
@@ -326,7 +333,7 @@ function PlaceFlow({ boots, properties, pausesUnknown = false, startBootId, me, 
         <div className="enf-actions">
           {f.step > 1 && <button type="button" className="pq-btn" onClick={() => { setF(p => ({ ...p, step: p.step - 1 })); setError(''); top(); }}>Back</button>}
           <button type="button" className={`pq-btn ${f.step === 4 ? 'pq-btn--danger' : 'pq-btn--primary'}`} onClick={next} disabled={missing.length > 0 || busy}>
-            {f.step === 4 ? (busy ? 'Locking…' : 'Lock boot') : 'Continue'}
+            {f.step === 4 ? (busy ? 'Saving…' : isPuck(picked) ? 'Sign and place' : 'Lock boot') : 'Continue'}
           </button>
         </div>
       </div>
@@ -354,7 +361,9 @@ function EmergencyForm({ boot, reasons, onDone, onCancel }) {
   };
   return (
     <form className="enf-form" onSubmit={submit}>
-      <p className="enf-warn">This unlocks the boot now, paid or not, and is logged permanently.</p>
+      <p className="enf-warn">{isPuck(boot)
+        ? 'This releases the boot now, paid or not, and is logged permanently. Open the lock with the combination on this page.'
+        : 'This unlocks the boot now, paid or not, and is logged permanently.'}</p>
       <label className="pq-field"><span className="pq-label">Reason</span>
         <select value={reason} onChange={e => setReason(e.target.value)}>
           <option value="">Pick a reason</option>
@@ -369,7 +378,7 @@ function EmergencyForm({ boot, reasons, onDone, onCancel }) {
       </label>
       {err && <p className="enf-err" role="alert">{err}</p>}
       <div className="enf-actions">
-        <button className="pq-btn pq-btn--danger" disabled={busy}>{busy ? 'Sending…' : 'Unlock now'}</button>
+        <button className="pq-btn pq-btn--danger" disabled={busy}>{busy ? 'Sending…' : isPuck(boot) ? 'Release now' : 'Unlock now'}</button>
         <button type="button" className="pq-btn pq-btn--quiet" onClick={onCancel} disabled={busy}>Cancel</button>
       </div>
     </form>
@@ -403,8 +412,219 @@ function WaiveForm({ boot, onDone, onCancel }) {
   );
 }
 
+function ComboForm({ boot, onDone, onCancel }) {
+  const [combo, setCombo] = React.useState('');
+  const [busy, setBusy] = React.useState(false);
+  const [err, setErr] = React.useState('');
+  const submit = async (e) => {
+    e.preventDefault();
+    setBusy(true); setErr('');
+    try {
+      const r = await portal('set-combo', { method: 'POST', body: { boot_id: boot.id, combo } });
+      onDone(r, null);
+    } catch (x) { setErr(x.message || 'Could not save the combination.'); } finally { setBusy(false); }
+  };
+  return (
+    <form className="enf-form" onSubmit={submit}>
+      <label className="pq-field"><span className="pq-label">Lock combination</span>
+        <input value={combo} onChange={e => setCombo(e.target.value.replace(/\D/g, '').slice(0, 3))} inputMode="numeric" maxLength={3}
+          autoComplete="off" className="enf-mono" placeholder="3 digits" />
+      </label>
+      <p className="ls-note">Set the lock to this first. The motorist is shown it once they pay.</p>
+      {err && <p className="enf-err" role="alert">{err}</p>}
+      <div className="enf-actions">
+        <button className="pq-btn pq-btn--primary" disabled={busy || combo.length !== 3}>{busy ? 'Saving…' : 'Save combination'}</button>
+        <button type="button" className="pq-btn pq-btn--quiet" onClick={onCancel} disabled={busy}>Cancel</button>
+      </div>
+    </form>
+  );
+}
+
+/** LotLogic admins: add a boot to LotLogic's fleet. A boot_00 is added with its 3-digit combination. */
+function AddBootForm({ onAdded }) {
+  const [openForm, setOpenForm] = React.useState(false);
+  const [label, setLabel] = React.useState('');
+  const [model, setModel] = React.useState('boot_00');
+  const [combo, setCombo] = React.useState('');
+  const [busy, setBusy] = React.useState(false);
+  const [err, setErr] = React.useState('');
+  const [added, setAdded] = React.useState(null);
+  const ready = label.trim().length >= 2 && (model !== 'boot_00' || combo.length === 3);
+  const submit = async (e) => {
+    e.preventDefault();
+    setBusy(true); setErr('');
+    try {
+      const r = await portal('boot-add', { method: 'POST', body: { label: label.trim(), model, combo: model === 'boot_00' ? combo : undefined } });
+      setAdded({ ...r, label: label.trim() }); setLabel(''); setCombo(''); onAdded();
+    } catch (x) { setErr(x.message || 'Could not add the boot.'); } finally { setBusy(false); }
+  };
+  if (added) {
+    return (
+      <div className="ls-card enf-form" data-testid="boot-added">
+        <p className="enf-ok"><b>{added.label}</b> added · QR <b className="enf-mono">{added.qr_code}</b></p>
+        <p className="enf-warn">Flash this setup line into the boot now. It holds the boot's secret and isn't shown again.</p>
+        <pre className="enf-mono enf-prov">{added.prov_line}</pre>
+        <button type="button" className="pq-btn pq-btn--primary" onClick={() => { setAdded(null); setOpenForm(false); }}>Done</button>
+      </div>
+    );
+  }
+  if (!openForm) return <button type="button" className="pq-btn pq-btn--small" onClick={() => setOpenForm(true)} data-testid="add-boot">Add boot</button>;
+  return (
+    <form className="ls-card enf-form" onSubmit={submit} data-testid="add-boot-form">
+      <label className="pq-field"><span className="pq-label">Name</span>
+        <input value={label} onChange={e => setLabel(e.target.value)} placeholder="Boot 07" autoComplete="off" />
+      </label>
+      <label className="pq-field"><span className="pq-label">Kind</span>
+        <select value={model} onChange={e => setModel(e.target.value)}>
+          <option value="boot_00">boot_00 (combination lock, sensor puck)</option>
+          <option value="motor">Motor lock</option>
+        </select>
+      </label>
+      {model === 'boot_00' && (
+        <label className="pq-field"><span className="pq-label">Lock combination</span>
+          <input value={combo} onChange={e => setCombo(e.target.value.replace(/\D/g, '').slice(0, 3))} inputMode="numeric" maxLength={3}
+            autoComplete="off" className="enf-mono" placeholder="3 digits" />
+          <span className="enf-muted">The motorist is given this once they pay.</span>
+        </label>
+      )}
+      {err && <p className="enf-err" role="alert">{err}</p>}
+      <div className="enf-actions">
+        <button className="pq-btn pq-btn--primary" disabled={busy || !ready}>{busy ? 'Adding…' : 'Add boot'}</button>
+        <button type="button" className="pq-btn pq-btn--quiet" onClick={() => setOpenForm(false)} disabled={busy}>Cancel</button>
+      </div>
+    </form>
+  );
+}
+
+// ── Sensor puck audio ──
+// The link is asked for only on Play or Download (each is logged server-side) and lasts 5 minutes; an
+// expired link fails to load and Play asks again.
+
+function ClipPlayer({ clip }) {
+  const [url, setUrl] = React.useState(null);
+  const [busy, setBusy] = React.useState(false);
+  const [err, setErr] = React.useState('');
+  const audio = React.useRef(null);
+  const pct = triggerPct(clip);
+
+  const play = async () => {
+    setBusy(true); setErr('');
+    try { setUrl(await clipLink(clip.id, 'play')); } catch (x) { setErr(x.message); } finally { setBusy(false); }
+  };
+  const download = async () => {
+    setBusy(true); setErr('');
+    try { window.location.assign(await clipLink(clip.id, 'download')); } catch (x) { setErr(x.message); } finally { setBusy(false); }
+  };
+  const toTrigger = () => { if (audio.current) { audio.current.currentTime = clipStartAt(clip); audio.current.play().catch(() => {}); } };
+
+  return (
+    <div className="enf-player">
+      {url ? (
+        <>
+          <audio ref={audio} controls autoPlay src={url}
+            onLoadedMetadata={(e) => { e.currentTarget.currentTime = clipStartAt(clip); }}
+            onError={() => { setUrl(null); setErr('The link ran out. Press Play again.'); }} />
+          {pct != null && (
+            <div className="enf-track" aria-hidden="true"><span className="enf-track-mark" style={{ left: `${pct}%` }} /></div>
+          )}
+        </>
+      ) : (
+        <button type="button" className="pq-btn pq-btn--primary" onClick={play} disabled={busy}>{busy ? 'Opening…' : 'Play'}</button>
+      )}
+      <div className="enf-player-acts">
+        {url && <button type="button" className="pq-btn pq-btn--quiet" onClick={toTrigger}>Jump to trigger</button>}
+        <button type="button" className="pq-btn pq-btn--quiet" onClick={download} disabled={busy}>Download</button>
+      </div>
+      {err && <p className="enf-err" role="status">{err}</p>}
+    </div>
+  );
+}
+
+/** Clips newest first. `showBoot` adds the boot's name, the plate and the place (the Audio panel). */
+function AudioClips({ clips, showBoot = false }) {
+  if (!clips?.length) return <p className="ls-note">No audio yet.</p>;
+  return (
+    <ul className="enf-audio">
+      {clips.map(c => {
+        const map = c.fix ? mapUrl(c.fix.lat, c.fix.lon) : null;
+        return (
+          <li key={c.id} className="enf-clip" data-testid="audio-clip">
+            <div className="enf-clip-head">
+              <Chip tone={triggerTone(c.trigger)}>{triggerLabel(c.trigger)}</Chip>
+              <span>{stamp(c.recorded_at)}{c.clock_known === false ? ' (upload time)' : ''}</span>
+              {showBoot && <span className="enf-muted">{c.boot_label}</span>}
+              {showBoot && c.plate_text && <span className="enf-mono">{c.plate_text}{c.plate_state ? ` (${c.plate_state})` : ''}</span>}
+              {showBoot && map && <a href={map} target="_blank" rel="noreferrer">Map</a>}
+              <span className="enf-muted">{Math.round(c.seconds || 0)} s{c.max_dbfs != null ? ` · ${clipLevel(c.max_dbfs)}` : ''}</span>
+            </div>
+            <ClipPlayer clip={c} />
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+const AUDIO_REFRESH_MS = 45000;
+const AUDIO_TRIGGERS = ['motion', 'talking', 'loud', 'test'];
+
+/** Every clip from the boots I can see, with filters; looks again every 45 s for new alerts. */
+function AudioPanel({ boots }) {
+  const pucks = (boots || []).filter(isPuck);
+  const hasPucks = pucks.length > 0;
+  const [f, setF] = React.useState({ bootId: '', from: '', to: '', trigger: '' });
+  const [d, setD] = React.useState(null);
+  const [err, setErr] = React.useState('');
+  const load = React.useCallback(async () => {
+    try { setD(await portal('audio', { query: audioQuery(f) })); setErr(''); } catch (x) { setErr(x.message || 'Could not load the audio.'); }
+  }, [f]);
+  // Only a fleet with a sensor puck has audio: no puck, no request.
+  React.useEffect(() => {
+    if (!hasPucks) return undefined;
+    load();
+    const id = setInterval(load, AUDIO_REFRESH_MS);
+    return () => clearInterval(id);
+  }, [load, hasPucks]);
+  if (!pucks.length) return null;
+  const set = (k) => (e) => setF(prev => ({ ...prev, [k]: e.target.value }));
+
+  return (
+    <section className="ls-card enf-audio-panel" aria-label="Audio" data-testid="audio-panel">
+      <h3 className="ls-card-title">Audio</h3>
+      <p className="ls-note">Clips the sensor pucks record when a boot is moved or someone talks nearby. Every play and download is logged.</p>
+      <div className="enf-filters">
+        <label>Boot
+          <select value={f.bootId} onChange={set('bootId')}>
+            <option value="">All boots</option>
+            {pucks.map(b => <option key={b.id} value={b.id}>{b.label}</option>)}
+          </select>
+        </label>
+        <label>From <input type="date" value={f.from} onChange={set('from')} /></label>
+        <label>To <input type="date" value={f.to} onChange={set('to')} /></label>
+        <label>Trigger
+          <select value={f.trigger} onChange={set('trigger')}>
+            <option value="">Any</option>
+            {AUDIO_TRIGGERS.map(t => <option key={t} value={t}>{triggerLabel(t)}</option>)}
+          </select>
+        </label>
+      </div>
+      {err && <div className="pq-banner" role="status">{err}</div>}
+      {d?.uploading?.map(u => (
+        <p key={u.boot_id} className="enf-warn" role="status">
+          {u.boot_label}: {u.queued === 1 ? 'a clip is' : `${u.queued} clips are`} uploading from the puck…
+        </p>
+      ))}
+      {d === null && !err ? <p className="ls-note">Loading the audio…</p> : d && <AudioClips clips={d.clips} showBoot />}
+    </section>
+  );
+}
+
 // The buttons that send a command straight away, and the route and purpose of each.
-const SIMPLE = { open: ['open', 'fit'], store: ['store', 'store'], release: ['unlock', 'release'], cancel: ['cancel', 'place'], wifi: ['setup-wifi', null] };
+// removed (boot_00) sends no command: it records that the agent took the boot off.
+const SIMPLE = {
+  open: ['open', 'fit'], store: ['store', 'store'], release: ['unlock', 'release'], cancel: ['cancel', 'place'], wifi: ['setup-wifi', null],
+  removed: ['removed', null],
+};
 const ACT_CLASS = { primary: ' pq-btn--primary', danger: ' pq-btn--danger', 'danger-ghost': ' pq-btn--deny-quiet', secondary: '' };
 
 function BootDetail({ bootId, admin, onChanged, onPlace }) {
@@ -451,8 +671,9 @@ function BootDetail({ bootId, admin, onChanged, onPlace }) {
   if (!d) return <div className="enf-detail">{err ? <p className="enf-err">{err}</p> : <p className="ls-note">Loading…</p>}</div>;
   const { boot, deployment: dep, commands } = d;
   const onCar = isOnCar(dep);
-  const actions = bootActions(d);
-  if (admin && !onCar && !pendingCommand(d)) actions.push({ act: 'wifi', label: 'Setup Wi-Fi', kind: 'secondary' });
+  // Changing a boot's combination is for LotLogic admins here (the server also lets dispatch).
+  const actions = bootActions(d).filter(a => admin || a.act !== 'combo');
+  if (admin && !isPuck(boot) && !onCar && !pendingCommand(d)) actions.push({ act: 'wifi', label: 'Setup Wi-Fi', kind: 'secondary' });
   const map = mapUrl(boot.lat, boot.lon);
   return (
     <div className="enf-detail" data-testid="boot-detail">
@@ -465,7 +686,7 @@ function BootDetail({ bootId, admin, onChanged, onPlace }) {
         <div className="enf-actions" data-testid="boot-actions">
           {actions.map(a => (
             <button key={a.act} type="button" className={`pq-btn pq-btn--small${ACT_CLASS[a.kind] || ''}`} disabled={busy || !!a.disabled}
-              onClick={() => (a.act === 'place' ? onPlace(boot.id) : a.act === 'waive' || a.act === 'emergency' ? setMode(a.act) : simple(a.act))}>
+              onClick={() => (a.act === 'place' ? onPlace(boot.id) : ['waive', 'emergency', 'combo'].includes(a.act) ? setMode(a.act) : simple(a.act))}>
               {a.label}
             </button>
           ))}
@@ -473,9 +694,11 @@ function BootDetail({ bootId, admin, onChanged, onPlace }) {
       )}
       {mode === 'waive' && <WaiveForm boot={boot} onDone={sent} onCancel={() => setMode(null)} />}
       {mode === 'emergency' && <EmergencyForm boot={boot} reasons={d.emergency_reasons} onDone={sent} onCancel={() => setMode(null)} />}
+      {mode === 'combo' && <ComboForm boot={boot} onDone={sent} onCancel={() => setMode(null)} />}
 
       <dl className="enf-facts">
-        <div><dt>State</dt><dd>{stateLabel(boot.state)}</dd></div>
+        <div><dt>State</dt><dd>{stateLabel(boot.state, boot.model)}</dd></div>
+        {isPuck(boot) && <div><dt>Combination</dt><dd className="enf-mono">{boot.combo_code || 'Not set'}</dd></div>}
         <div><dt>Battery</dt><dd><Chip tone={batteryTone(boot.battery_pct)}>{boot.battery_pct ?? '—'}%</Chip> {boot.vbat_mv ? `${(boot.vbat_mv / 1000).toFixed(2)} V` : ''}</dd></div>
         {admin && <div><dt>Signal</dt><dd>{boot.csq ?? '—'}</dd></div>}
         <div><dt>Last check-in</dt><dd>{ago(boot.last_report_at)}{typeof boot.online === 'boolean' ? ` · ${boot.online ? 'online' : 'offline'}` : ''}</dd></div>
@@ -501,6 +724,13 @@ function BootDetail({ bootId, admin, onChanged, onPlace }) {
             {dep.photo_url && <a href={dep.photo_url} target="_blank" rel="noreferrer"><img src={dep.photo_url} alt={`Boot on ${dep.plate_text}`} /></a>}
             {dep.signature_url && <img className="enf-sigimg" src={dep.signature_url} alt={`Signature of ${dep.driver_signed_name || 'the agent'}`} />}
           </div>
+        </section>
+      )}
+
+      {isPuck(boot) && (
+        <section className="enf-cmds" data-testid="audio-clips">
+          <h4>Audio</h4>
+          <AudioClips clips={d.audio_clips} />
         </section>
       )}
 
@@ -821,6 +1051,7 @@ export default function EnforcementPage({ agent = false }) {
 
       {err && <div className="pq-banner" role="status">{err}</div>}
       {boots === null && !err && <p className="ls-note">Loading the boots…</p>}
+      {!agent && boots && <AddBootForm onAdded={load} />}
 
       {boots && (
         <>
@@ -849,7 +1080,7 @@ export default function EnforcementPage({ agent = false }) {
                   <button type="button" className="enf-boot-head" onClick={() => setOpen(isOpen ? null : b.id)} aria-expanded={isOpen}>
                     <span className="enf-boot-name">{b.label}</span>
                     <span className="enf-boot-meta">
-                      <Chip tone={b.state === 0 ? 'info' : b.state === 3 ? 'bad' : 'muted'}>{stateLabel(b.state)}</Chip>
+                      <Chip tone={b.state === 0 ? 'info' : b.state === 3 ? 'bad' : 'muted'}>{stateLabel(b.state, b.model)}</Chip>
                       <Chip tone={batteryTone(b.battery_pct)}>{b.battery_pct ?? '—'}%</Chip>
                       {b.plate_text && <Chip tone="info">{b.plate_text} · {deploymentLabel(b.deployment_status)}</Chip>}
                       {b.pending_cmd != null && <Chip tone="warn">{commandLabel(b.pending_cmd)} {b.pending_status}</Chip>}
@@ -866,6 +1097,7 @@ export default function EnforcementPage({ agent = false }) {
       )}
 
       {properties !== null && <BootRequestsSection properties={properties} />}
+      {boots && <AudioPanel boots={boots} />}
       {agent && <PropertiesCard properties={properties} role={me?.role} error={propsErr} />}
       {!agent && <AgentsPanel />}
       {!agent && <PaymentsLog />}

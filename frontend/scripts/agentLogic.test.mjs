@@ -202,3 +202,34 @@ test('small helpers', () => {
   assert.equal(emergencyReady({ reason: 'medical', explanation: 'x'.repeat(19) }), false);
   assert.equal(emergencyReady({ reason: 'medical', explanation: 'x'.repeat(20) }), true);
 });
+
+// ── boot_00: combination lock + sensor puck ────────────────────────────────
+const PUCK = { model: 'boot_00', state: null, battery_pct: 80 };
+
+test('boot_00 status: ready once a combination is on file', () => {
+  assert.deepEqual(bootStatus({ ...PUCK, combo_set: true }), { tone: 'grey', text: 'Ready' });
+  assert.deepEqual(bootStatus({ ...PUCK, combo_set: false }), { tone: 'ready', text: 'No combination' });
+  assert.match(bootSubline({ ...PUCK, combo_set: false }, NOW), /^Set the combination/);
+});
+
+test('boot_00 actions: placed and taken off by hand, never by command', () => {
+  const acts = (boot, deployment = null) => bootActions({ boot, deployment, commands: [] }).map(a => a.act);
+  assert.deepEqual(acts({ ...PUCK, combo_code: '482' }), ['place', 'combo']);
+  assert.equal(bootActions({ boot: { ...PUCK }, commands: [] })[0].disabled, true); // no combination: can't place
+  assert.deepEqual(acts({ ...PUCK, combo_code: '482' }, { status: 'active' }), ['waive', 'emergency']);
+  assert.deepEqual(acts({ ...PUCK, combo_code: '482' }, { status: 'release_authorized' }), ['removed']);
+});
+
+test('boot_00 notices: released, tamper, no combination', () => {
+  const released = bootNotices({ boot: { ...PUCK, combo_code: '1' }, deployment: { status: 'release_authorized', release_reason: 'paid', paid_at: '2026-11-16T14:00:00Z', fee_cents: 25000 }, commands: [] });
+  assert.match(released[0].text, /combination/);
+  assert.ok(bootNotices({ boot: { ...PUCK, combo_code: '1', tamper: true }, deployment: { status: 'active', fee_cents: 1 }, commands: [] }).some(n => n.title === 'Tamper'));
+  assert.ok(bootNotices({ boot: { ...PUCK }, deployment: null, commands: [] }).some(n => n.title === 'No combination on file'));
+  assert.equal(needsPickup({ boot: { ...PUCK }, deployment: { status: 'unlocked' } }), false);
+});
+
+test('boot_00 step 3: no opening, but a combination is needed', () => {
+  const f = { ...newPlacement('b1'), photo_path: 'x' };
+  assert.deepEqual(stepMissing(f, 3, { boot: { ...PUCK, combo_set: true } }), []);
+  assert.deepEqual(stepMissing(f, 3, { boot: { ...PUCK, combo_set: false } }), ['a combination set for this boot']);
+});
