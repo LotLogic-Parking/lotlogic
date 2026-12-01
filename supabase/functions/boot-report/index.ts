@@ -9,7 +9,8 @@
 // Long-poll: a report with "wait_s" (1..25) is held open until a command is queued or the time runs out.
 // A boot_00 (sensor puck, combination lock) reports here the same way, minus the lock state, and uploads microphone
 // clips in chunks to this same path: a signed body with "audio" in place of "report_seq" (audio.ts). It never takes
-// LOCK or UNLOCK.
+// LOCK or UNLOCK. Its reply carries "mode": "listen" while the boot is on a car (an open placement), else "sleep":
+// the puck then deep-sleeps with no mic or alerts, checks in hourly, and checks in early when moved.
 // Deploy with verify_jwt = false (the boot has no Supabase key; the HMAC is the auth).
 import {
   admin, batteryPct, bytesToBytea, bytesToHex, CMD, CMD_ACTION, commandMac, ctEqual, hexToBytes, hmac, HttpError, isPuck,
@@ -161,6 +162,8 @@ Deno.serve(async (req) => {
       next_report_s: cmd ? 5 : boot.poll_s,   // after a command: report the result right away
       server_time: Math.floor(Date.now() / 1000),
       cmd,
+      // boot_00: listen only while on a car; otherwise the puck deep-sleeps and checks in hourly (fw 0xA2+ "stored").
+      ...(isPuck(boot) ? { mode: dep ? "listen" : "sleep" } : {}),
     };
     if (reportRow) await db.from("boot_reports").update({ reply }).eq("id", reportRow.id);
     return signed(reply);
