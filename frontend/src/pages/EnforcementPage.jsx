@@ -571,17 +571,20 @@ const AUDIO_TRIGGERS = ['motion', 'talking', 'loud', 'test'];
 /** Every clip from the boots I can see, with filters; looks again every 45 s for new alerts. */
 function AudioPanel({ boots }) {
   const pucks = (boots || []).filter(isPuck);
+  const hasPucks = pucks.length > 0;
   const [f, setF] = React.useState({ bootId: '', from: '', to: '', trigger: '' });
   const [d, setD] = React.useState(null);
   const [err, setErr] = React.useState('');
   const load = React.useCallback(async () => {
     try { setD(await portal('audio', { query: audioQuery(f) })); setErr(''); } catch (x) { setErr(x.message || 'Could not load the audio.'); }
   }, [f]);
+  // Only a fleet with a sensor puck has audio: no puck, no request.
   React.useEffect(() => {
+    if (!hasPucks) return undefined;
     load();
     const id = setInterval(load, AUDIO_REFRESH_MS);
     return () => clearInterval(id);
-  }, [load]);
+  }, [load, hasPucks]);
   if (!pucks.length) return null;
   const set = (k) => (e) => setF(prev => ({ ...prev, [k]: e.target.value }));
 
