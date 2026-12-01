@@ -22,7 +22,7 @@ import {
   unpack6,
   unpackState,
 } from "./scene_skip.ts";
-import { casUpdateScene, disableScene, loadSceneRow, sceneAfterPr, sceneBeforePr } from "./scene_store.ts";
+import { casUpdateScene, disableScene, loadSceneRow, sceneAfterPr, sceneBeforePr, sceneNotePlate } from "./scene_store.ts";
 
 const ON: CameraSceneConfig = { mode: "on", maskTopRows: 1, audit: 0 };
 const T0 = 1_800_000_000_000;
@@ -158,10 +158,38 @@ Deno.test("cooldown: no reference within 60 s of a plate read; plate stamps last
   st = observe(st, g, T0 + SCENE.cooldownMs, "empty");
   assertEquals(st.refs.length, 1);
   assertEquals(st.refs[0].t, T0 + SCENE.cooldownMs);
-  // A plate does not touch references.
+  // A later plate does not touch earlier references.
   const after = observe(st, withCar(g, 10, 30, 40, 20), T0 + 70_000, "plate");
   assertEquals(after.refs, st.refs);
   assertEquals(after.lastPlateT, T0 + 70_000);
+});
+
+Deno.test("cooldown holds when a plate frame finishes after a later empty frame", () => {
+  // Frame A (t=0) has a car and a slow PR call; frame B (t=4 s, car still
+  // partly in view) comes back empty first and installs a reference. When A
+  // lands, the reference inside A's cooldown must go, as if in arrival order.
+  const g = scene();
+  const base = observe(emptySceneState(), g, T0, "empty"); // old, legitimate reference
+  const withB = observe(base, withCar(g, 60, 60, 40, 20), T0 + 120_000 + 4000, "empty");
+  assertEquals(withB.refs.length, 2);
+  const afterA = observe(withB, withCar(g, 60, 60, 40, 20), T0 + 120_000, "plate");
+  assertEquals(afterA.refs.map((r) => r.t), [T0]);
+  assertEquals(afterA.lastPlateT, T0 + 120_000);
+  // Sequential order gives the same state.
+  const seq = observe(observe(base, g, T0 + 120_000, "plate"), withCar(g, 60, 60, 40, 20), T0 + 124_000, "empty");
+  assertEquals(seq.refs.map((r) => r.t), afterA.refs.map((r) => r.t));
+  assertEquals(seq.lastPlateT, afterA.lastPlateT);
+  // An older plate landing after a newer one still drops references in its
+  // own window, and never moves lastPlateT backwards.
+  const newerFirst = { lastPlateT: T0 + 200_000, refs: [{ t: T0 + 130_000, dark: false, q: prep(g).q }] };
+  const late = observe(newerFirst, g, T0 + 125_000, "plate");
+  assertEquals(late.refs.length, 0);
+  assertEquals(late.lastPlateT, T0 + 200_000);
+  // Nothing to change: same object back (no write).
+  assertEquals(observe(late, g, T0 + 125_000, "plate"), late);
+  // A reference exactly cooldownMs after the plate survives.
+  const edge = { lastPlateT: -Infinity, refs: [{ t: T0 + SCENE.cooldownMs, dark: false, q: prep(g).q }] };
+  assertEquals(observe(edge, g, T0, "plate").refs.length, 1);
 });
 
 Deno.test("unknown PR outcome (error/timeout) never writes", () => {
@@ -207,13 +235,27 @@ Deno.test("parseConfig: valid entries, defaults, malformed = off", () => {
   for (const bad of [
     undefined, "", "not json", "[]", "null", "42", '"x"',
     '{"a":{"mode":"ON"}}', '{"a":{"mode":"on","maskTopRows":-1}}', '{"a":{"mode":"on","maskTopRows":1.5}}',
-    '{"a":{"mode":"on","maskTopRows":13}}', '{"a":{"mode":"on","audit":2}}', '{"a":{"mode":"on","audit":"0.1"}}',
+    '{"a":{"mode":"on","maskTopRows":13}}', '{"a":{"mode":"on","maskTopRows":3}}', '{"a":{"mode":"on","maskTopRows":12}}',
+    '{"a":{"mode":"on","audit":2}}', '{"a":{"mode":"on","audit":"0.1"}}',
+    '{"a":{"mode":"on","audit":0}}', '{"a":{"mode":"on","audit":0.005}}',
     '{"a":{"mode":"on","extra":1}}', '{"a":"on"}', '{"a":null}',
   ]) {
     assertEquals(parseConfig(bad).size, 0, `config ${bad}`);
   }
   // One bad entry does not disable a good one.
   assertEquals(parseConfig('{"a":{"mode":"bogus"},"b":{"mode":"on"}}').size, 1);
+  // Mask 0..2 accepted; audit 0 is fine for shadow (no audit there).
+  assertEquals(sceneConfigFor(parseConfig('{"a":{"mode":"on","maskTopRows":2}}'), "a")?.maskTopRows, 2);
+  assertEquals(sceneConfigFor(parseConfig('{"a":{"mode":"shadow","audit":0}}'), "a")?.mode, "shadow");
+  // The same camera twice after case-folding is ambiguous: off, in either order.
+  for (const dup of [
+    '{"1cc3166003d8":{"mode":"on"},"1CC3166003D8":{"mode":"off"}}',
+    '{"1CC3166003D8":{"mode":"off"},"1cc3166003d8":{"mode":"on"}}',
+    '{"ab":{"mode":"on"},"AB":{"mode":"bogus"}}',
+    '{"ab":{"mode":"on"}," ab ":{"mode":"on"}}',
+  ]) {
+    assertEquals(parseConfig(dup).size, 0, `config ${dup}`);
+  }
 });
 
 Deno.test("lumaGrid: Rec.601 box mean over 160x120 cells, rint ties to even", () => {
@@ -349,7 +391,7 @@ Deno.test("sceneBeforePr/sceneAfterPr: empty read becomes a reference, then the 
   const g = scene();
   const r1 = await sceneBeforePr(db, "c", ON, g, T0);
   assertEquals(r1!.decision!.reason, "no_fresh_reference");
-  assertEquals(await sceneAfterPr(db, "c", r1!, T0, "empty"), { disabled: null, write: "written" });
+  assertEquals(await sceneAfterPr(db, "c", r1!, T0, "empty"), { disabled: null, hit: false, write: "written" });
   const r2 = await sceneBeforePr(db, "c", ON, g, T0 + 4000);
   assert(r2!.decision!.skip);
 });
@@ -371,27 +413,106 @@ Deno.test("sceneAfterPr: an audited would-skip frame with a plate disables the c
   }
   assert(errs.some((e) => e.startsWith("SCENE_SKIP_DISABLED")), errs.join("|"));
   assert(db.row!.disabled_reason?.startsWith("audit:"));
+  // The same write cleared every reference and stamped the plate time.
+  const st = unpackState(byteaToBytes(db.row!.state));
+  assertEquals(st.refs.length, 0);
+  assertEquals(st.lastPlateT, T0 + 4000);
   // Disabled: the camera runs the normal path untouched from now on.
   assertEquals(await sceneBeforePr(db, "c", ON, g, T0 + 8000), null);
 });
 
-Deno.test("sceneAfterPr: shadow would-skip with a plate also disables; a changed frame with a plate does not", async () => {
+Deno.test("sceneAfterPr: shadow would-skip with a plate logs SCENE_SHADOW_HIT and never disables", async () => {
   const SHADOW: CameraSceneConfig = { mode: "shadow", maskTopRows: 1, audit: 0.05 };
   const db = fakeDb(null);
   const g = scene();
   await sceneAfterPr(db, "c", (await sceneBeforePr(db, "c", SHADOW, g, T0))!, T0, "empty");
   const changed = (await sceneBeforePr(db, "c", SHADOW, withCar(g, 60, 60, 40, 20), T0 + 4000))!;
-  assertEquals((await sceneAfterPr(db, "c", changed, T0 + 4000, "plate")).disabled, null);
+  const rc = await sceneAfterPr(db, "c", changed, T0 + 4000, "plate");
+  assertEquals([rc.disabled, rc.hit], [null, false]);
   assertEquals(db.row!.disabled_reason, null);
+  const errs: string[] = [];
   const orig = console.error;
-  console.error = () => {};
+  console.error = (...a: unknown[]) => { errs.push(a.join(" ")); };
   try {
     const run = (await sceneBeforePr(db, "c", SHADOW, g, T0 + 8000))!;
     assert(run.decision!.wouldSkip && !run.decision!.skip);
-    assert((await sceneAfterPr(db, "c", run, T0 + 8000, "plate")).disabled?.startsWith("shadow:"));
+    const r = await sceneAfterPr(db, "c", run, T0 + 8000, "plate", { source: "openalpr" });
+    assertEquals([r.disabled, r.hit], [null, true]);
   } finally {
     console.error = orig;
   }
+  assert(errs.some((e) => e.startsWith("SCENE_SHADOW_HIT") && e.includes("via openalpr")), errs.join("|"));
+  assert(!errs.some((e) => e.startsWith("SCENE_SKIP_DISABLED")));
+  assertEquals(db.row!.disabled_reason, null);
+  // The shadow run keeps going.
+  assert((await sceneBeforePr(db, "c", SHADOW, g, T0 + 12_000)) !== null);
+});
+
+Deno.test("sceneAfterPr: auditHit is separate from the state outcome", async () => {
+  // A sidecar-only plate (PR empty) stamps lastPlateT but is not an audit hit.
+  const db = fakeDb(null);
+  const g = scene();
+  await sceneAfterPr(db, "c", (await sceneBeforePr(db, "c", ON, g, T0))!, T0, "empty");
+  const run = (await sceneBeforePr(db, "c", { ...ON, audit: 1 }, g, T0 + 4000, () => 0))!;
+  assert(run.decision!.audit);
+  const r = await sceneAfterPr(db, "c", run, T0 + 4000, "plate", { auditHit: false });
+  assertEquals([r.disabled, r.hit, r.write], [null, false, "written"]);
+  assertEquals(db.row!.disabled_reason, null);
+  assertEquals(unpackState(byteaToBytes(db.row!.state)).lastPlateT, T0 + 4000);
+});
+
+Deno.test("sceneAfterPr: a failed disable is retried once, and the references are cleared anyway", async () => {
+  const db = fakeDb(null);
+  const g = scene();
+  await sceneAfterPr(db, "c", (await sceneBeforePr(db, "c", ON, g, T0))!, T0, "empty");
+  const run = (await sceneBeforePr(db, "c", { ...ON, audit: 1 }, g, T0 + 4000, () => 0))!;
+  // Fail the disable's first read and the retry's first read: never persists.
+  const realFrom = db.from.bind(db);
+  let failReads = 2;
+  // deno-lint-ignore no-explicit-any
+  (db as any).from = (t: string) => {
+    const q = realFrom(t);
+    const ms = q.maybeSingle;
+    q.maybeSingle = () => {
+      // sceneAfterPr's first two maybeSingle reads are disableScene's
+      // existence checks (attempt 1 and the retry); fail both.
+      if (q.op === "select" && failReads > 0) {
+        failReads--;
+        return Promise.resolve({ data: null, error: { message: "transient" } });
+      }
+      return ms();
+    };
+    return q;
+  };
+  const errs: string[] = [];
+  const orig = console.error;
+  console.error = (...a: unknown[]) => { errs.push(a.join(" ")); };
+  try {
+    const r = await sceneAfterPr(db, "c", run, T0 + 4000, "plate");
+    assert(r.disabled?.startsWith("audit:"));
+    assertEquals(r.write, "written");
+  } finally {
+    console.error = orig;
+  }
+  assertEquals(errs.filter((e) => e.includes("persist failed")).length, 2);
+  assertEquals(db.row!.disabled_reason, null);
+  // Not persisted, but no reference survives: the next frame cannot skip.
+  assertEquals(unpackState(byteaToBytes(db.row!.state)).refs.length, 0);
+  const next = (await sceneBeforePr(db, "c", ON, g, T0 + 8000))!;
+  assertEquals(next.decision!.reason, "no_fresh_reference");
+});
+
+Deno.test("sceneNotePlate: stamps lastPlateT, drops a reference inside its cooldown, no-op when disabled", async () => {
+  const db = fakeDb(null);
+  const g = scene();
+  await sceneAfterPr(db, "c", (await sceneBeforePr(db, "c", ON, g, T0))!, T0, "empty");
+  await sceneAfterPr(db, "c", (await sceneBeforePr(db, "c", ON, scene(7), T0 + 100_000))!, T0 + 100_000, "empty");
+  assertEquals(await sceneNotePlate(db, "c", T0 + 90_000), "written");
+  const st = unpackState(byteaToBytes(db.row!.state));
+  assertEquals(st.lastPlateT, T0 + 90_000);
+  assertEquals(st.refs.map((r) => r.t), [T0]);
+  await disableScene(db, "c", "manual");
+  assertEquals(await sceneNotePlate(db, "c", T0 + 95_000), "disabled");
 });
 
 Deno.test("sceneAfterPr: an unknown PR outcome writes nothing", async () => {

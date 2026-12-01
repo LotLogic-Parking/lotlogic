@@ -21,7 +21,7 @@ import { mayOpenVisit, openFloorFromEnv } from "./open_floor.ts";
 import { extractUsdot, usdotFallbackApplies } from "./usdot-ocr.ts";
 import { computeImageHashes } from "./image-hash.ts";
 import { parseConfig as parseSceneConfig, sceneConfigFor, sceneTags, type PrOutcome } from "./scene_skip.ts";
-import { sceneAfterPr, sceneBeforePr, type SceneRun } from "./scene_store.ts";
+import { sceneAfterPr, sceneBeforePr, sceneNotePlate, type SceneRun } from "./scene_store.ts";
 import { rotateJpegBytes, type RotationDir } from "./image-rotate.ts";
 import { extractMmc, mmcColumns, isMmcBlocked, handleMmcFailureStatus, type PrMmcData } from "./mmc.ts";
 
@@ -258,7 +258,7 @@ const SYSTEM_PAUSED = (Deno.env.get("SYSTEM_PAUSED") ?? "false").toLowerCase() =
 
 // Log critical config at module load so we can verify env wiring from the
 // edge-function logs without needing direct access to secrets.
-console.log(`camera-snapshot boot: sidecar_url_set=${OPENALPR_SIDECAR_URL ? "yes" : "NO"} pr_token_set=${PR_TOKEN ? "yes" : "NO"} url_secret_set=${URL_SECRET ? "yes" : "NO"} paused=${SYSTEM_PAUSED} mmc_enabled=${PR_MMC_ENABLED} mmc_entitlement_confirmed=${PR_MMC_ENTITLEMENT_CONFIRMED} mmc_enforcement_sites_only=${PR_MMC_ENFORCEMENT_SITES_ONLY} scene_skip=${[...SCENE_SKIP].map(([k, c]) => `${k}:${c.mode}`).join(",") || "none"}`);
+console.log(`camera-snapshot boot: sidecar_url_set=${OPENALPR_SIDECAR_URL ? "yes" : "NO"} pr_token_set=${PR_TOKEN ? "yes" : "NO"} url_secret_set=${URL_SECRET ? "yes" : "NO"} paused=${SYSTEM_PAUSED} mmc_enabled=${PR_MMC_ENABLED} mmc_entitlement_confirmed=${PR_MMC_ENTITLEMENT_CONFIRMED} mmc_enforcement_sites_only=${PR_MMC_ENFORCEMENT_SITES_ONLY} scene_skip=${[...SCENE_SKIP].map(([k, c]) => `${k}:${c.mode}:mask=${c.maskTopRows}:audit=${c.audit}`).join(",") || "none"}`);
 if (PR_MMC_ENABLED && !PR_MMC_ENTITLEMENT_CONFIRMED) {
   console.warn("[mmc] WARNING: PR_MMC_ENABLED=true but PR_MMC_ENTITLEMENT_CONFIRMED is not set. Every invocation will attempt mmc=true and retry on failure. Set PR_MMC_ENTITLEMENT_CONFIRMED=true after confirming PR plan includes MMC.");
 }
@@ -516,7 +516,18 @@ Deno.serve(async (req: Request) => {
     // failed), an unreadable state, a disabled camera, or any exception
     // means this frame takes the normal path and calls PR.
     let scene: SceneRun | null = null;
-    if (sceneCfg) {
+    // A request that already names a plate (a PR webhook capture with PR's
+    // own read, or an onboard-LPR plate) is never scored or skipped; it
+    // stamps the camera's last plate time so no reference is taken near it.
+    const requestPlate = (prHook?.top?.plate ?? "").trim() || (extracted.onboardLpr?.plate ?? "").trim();
+    if (sceneCfg && requestPlate) {
+      try {
+        await sceneNotePlate(db, camera.id, receivedAtMs);
+      } catch (err) {
+        console.warn(`scene-skip plate-in-request stamp failed camera=${camera.api_key}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      extracted.rawMeta = { ...(extracted.rawMeta ?? {}), ...sceneTags(sceneCfg.mode, null, "plate_in_request") };
+    } else if (sceneCfg) {
       try {
         if (!imageHashes.lumaGrid) {
           console.warn(`scene-skip: no luma grid camera=${camera.api_key}; calling PR`);
@@ -525,10 +536,14 @@ Deno.serve(async (req: Request) => {
         }
         const d = scene?.decision ?? null;
         if (scene && d?.skip) {
-          // Skipped: no R2 upload, no plate_events row, and no paired-motion
-          // exit hint. A static frame is not evidence that a car passed this
-          // camera, so it must not nudge any open visit toward an exit.
+          // Skipped: no R2 upload and no plate_events row. The paired-motion
+          // exit hint still runs, exactly as for every other no-plate frame
+          // from this camera (the PR no-plate path and the sidecar
+          // empty_scene skip both run it): on an exit, the paired camera
+          // reads the plate and this camera's empty frames inside the window
+          // turn that read into exit_hinted_at. Skipping PR must not remove it.
           console.log(`scene-skip camera=${camera.api_key} skipped=static_scene score=${d.score?.toFixed(4)} refs=${d.freshRefs}`);
+          await maybePairedMotionExitHint(db, camera, new Date());
           return json(200, { ok: true, skipped: "static_scene", score: d.score });
         }
         if (scene) {
@@ -545,6 +560,25 @@ Deno.serve(async (req: Request) => {
         scene = null;
       }
     }
+    // An audit-sampled frame (mode "on") goes straight to PR: no sidecar, no
+    // pre-PR delay, no inherit shortcut. Each of those can return before PR,
+    // and the audit exists to compare the skip against PR on exactly these
+    // frames. About 5% of would-skip frames, so the cost is negligible.
+    const sceneAudit = scene?.decision?.audit === true;
+    // Another reader saw a plate on this frame and the request is about to
+    // return before PR (sidecar match, PR lock, camera cooldown, pre-PR
+    // recheck). Stamp the camera's last plate time so the 60 s cooldown
+    // still blocks references around this car, and, on a would-skip frame,
+    // count it as a hit (only shadow frames can get here: audit frames
+    // bypass these paths and skipped frames returned above).
+    const sceneSawPlate = async (source: string, readerHit: boolean): Promise<void> => {
+      if (!scene) return;
+      try {
+        await sceneAfterPr(db, camera.id, scene, receivedAtMs, "plate", { auditHit: readerHit, source });
+      } catch (err) {
+        console.warn(`scene-skip plate stamp failed camera=${camera.api_key}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    };
 
     // Hoisted sidecar read — available outside the sidecar block so the
     // pre-PR delay+recheck below can use it. Set when sidecar finds any
@@ -557,7 +591,7 @@ Deno.serve(async (req: Request) => {
     // called. If it returns a plate with no matching open session, fall
     // through to PR (new vehicle, opens a session). If it returns no
     // plate, skip PR entirely (sidecar is trusted).
-    if (OPENALPR_SIDECAR_URL) {
+    if (OPENALPR_SIDECAR_URL && !sceneAudit) {
       const sidecar = await callOpenAlprSidecar(extracted.bytes, camera.id);
       // Cross-camera burst killer: try to match the sidecar's read against
       // an OPEN session on this property even if the read is below the
@@ -616,6 +650,7 @@ Deno.serve(async (req: Request) => {
             .eq("id", sidecarSession.id);
 
           console.log(`openalpr-sidecar inherit session=${sidecarSession.id} plate=${candidatePlate} conf=${candidateConf} lowconf=${lowConfMatchAttempt}`);
+          await sceneSawPlate(lowConfMatchAttempt ? "openalpr_lowconf" : "openalpr", true);
           return json(200, {
             ok: true,
             events: 1,
@@ -668,6 +703,7 @@ Deno.serve(async (req: Request) => {
                 .eq("id", recentPr.session_id);
             }
             console.log(`pr-lock inherit camera=${camera.id} plate=${candidatePlate}~${recentPr.plate_text} age=${lockAgeS}s (saved a PR call)`);
+            await sceneSawPlate("pr_lock", true);
             return json(200, {
               ok: true,
               events: 1,
@@ -824,11 +860,11 @@ Deno.serve(async (req: Request) => {
     // vehicle) and doesn't need the sidecar to have produced a plate.
     // Then (B) only if sidecar gave us something to look up.
     const delayMs = Math.max(0, PRE_PR_DELAY_MS);
-    if (delayMs > 0) await new Promise(r => setTimeout(r, delayMs));
+    if (delayMs > 0 && !sceneAudit) await new Promise(r => setTimeout(r, delayMs));
 
     // (A) Camera-anchored: any open session whose entry was on this camera
     // AND whose last_detected_at is within the cooldown window.
-    if (CAMERA_COOLDOWN_SECONDS > 0) {
+    if (CAMERA_COOLDOWN_SECONDS > 0 && !sceneAudit) {
       const cameraSession = await findRecentSessionByCamera(db, camera.id, CAMERA_COOLDOWN_SECONDS);
       // Entry burst: inside the best-frame window, and under the cap, this
       // frame pays for its own PR read so it can compete for the entry
@@ -870,6 +906,10 @@ Deno.serve(async (req: Request) => {
           .update({ last_detected_at: nowDate.toISOString() })
           .eq("id", cameraSession.id);
         console.log(`camera-cooldown inherit session=${cameraSession.id} plate=${cameraSession.plate_text} (saved a PR call)`);
+        // A session active on this camera within the cooldown means a car is
+        // (or just was) here: stamp, but it is only a reader hit if the
+        // sidecar read a plate on this frame.
+        await sceneSawPlate("camera_cooldown", sidecarReadForRecheck !== null);
         return json(200, {
           ok: true,
           events: 1,
@@ -920,6 +960,7 @@ Deno.serve(async (req: Request) => {
           .update({ last_detected_at: nowDate.toISOString() })
           .eq("id", recheckSession.id);
         console.log(`pre-PR recheck inherit session=${recheckSession.id} plate=${recheckSession.plate_text} (saved a PR call)`);
+        await sceneSawPlate("pre_pr_recheck", true);
         return json(200, {
           ok: true,
           events: 1,
@@ -962,6 +1003,8 @@ Deno.serve(async (req: Request) => {
     const prResp = await callPlateRecognizer(bytesForRecognizers, tagOwnCall(cameraApiKey), wantMmc, PR_MMC_BACKOFF_MINUTES);
     if (!prResp.ok) {
       console.warn("camera-snapshot PR call failed:", prResp.status, prResp.bodyText.slice(0, 200));
+      // No reference from a failed call; but a sidecar plate still stamps.
+      if (sidecarReadForRecheck !== null) await sceneSawPlate("sidecar_pr_failed", true);
       return json(200, { ok: false, reason: "pr_call_failed", status: prResp.status });
     }
 
@@ -1011,15 +1054,18 @@ Deno.serve(async (req: Request) => {
     }
 
     // Static-scene skip bookkeeping. Only a parsed PR response with zero raw
-    // results (before the plausibility filters) and no USDOT/MC find may
-    // become an empty-scene reference; any result stamps the camera's last
-    // plate time. PR errors returned above and never reach here.
+    // results (before the plausibility filters), no USDOT/MC find and no
+    // sidecar plate on this frame may become an empty-scene reference; any of
+    // those stamps the camera's last plate time instead. The audit kill
+    // switch counts any raw PR result or USDOT/MC find (spec: "ANY plate
+    // result"). PR errors returned above and never reach here.
     if (scene) {
       try {
+        const prPlate = results.length > 0 || usdotResult.kind !== "none";
         const sceneOutcome: PrOutcome = !Array.isArray(prResp.data?.results)
-          ? "unknown"
-          : (results.length > 0 || usdotResult.kind !== "none") ? "plate" : "empty";
-        await sceneAfterPr(db, camera.id, scene, receivedAtMs, sceneOutcome);
+          ? (sidecarReadForRecheck !== null ? "plate" : "unknown")
+          : (prPlate || sidecarReadForRecheck !== null) ? "plate" : "empty";
+        await sceneAfterPr(db, camera.id, scene, receivedAtMs, sceneOutcome, { auditHit: prPlate, source: "pr" });
       } catch (err) {
         console.warn(`scene-skip observe failed camera=${camera.api_key}: ${err instanceof Error ? err.message : String(err)}`);
       }

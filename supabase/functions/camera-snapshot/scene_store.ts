@@ -160,12 +160,21 @@ export async function sceneBeforePr(
 }
 
 /**
- * After a completed PR call on a frame that went through sceneBeforePr.
- * A would-skip frame (audit-sampled in mode "on", every one in "shadow")
- * that came back with any plate disables skipping for the camera until a
- * human clears camera_scene_state.disabled_reason. Then the state is
- * updated (reference / lastPlateT) under compare-and-set. Each step logs and
- * swallows its own failure: nothing here may break ingest.
+ * After a frame that went through sceneBeforePr has an outcome: a completed
+ * PR call, or an earlier return where another reader saw a plate (sidecar,
+ * an inherit tier). `outcome` drives the state (reference / lastPlateT).
+ * `auditHit` says whether this frame carried a plate result that the skip
+ * would have thrown away; it defaults to outcome === "plate".
+ *
+ * On a would-skip frame with an audit hit:
+ *   - mode "on" (an audit-sampled frame): skipping is disabled for the
+ *     camera until a human clears camera_scene_state.disabled_reason, the
+ *     alert line SCENE_SKIP_DISABLED is logged, and the same CAS write
+ *     clears every reference, so skipping stops even if the disable did not
+ *     persist (a new reference then has to pass the 60 s cooldown again).
+ *   - mode "shadow": logged as SCENE_SHADOW_HIT and nothing is persisted,
+ *     so a shadow run keeps measuring instead of ending on its first hit.
+ * Each step logs and swallows its own failure: nothing here may break ingest.
  */
 export async function sceneAfterPr(
   db: Db,
@@ -173,25 +182,52 @@ export async function sceneAfterPr(
   run: SceneRun,
   nowMs: number,
   outcome: PrOutcome,
-): Promise<{ disabled: string | null; write: WriteOutcome | "failed" }> {
+  opts: { auditHit?: boolean; source?: string } = {},
+): Promise<{ disabled: string | null; hit: boolean; write: WriteOutcome | "failed" }> {
+  const auditHit = opts.auditHit ?? outcome === "plate";
+  const hit = auditHit && run.decision?.wouldSkip === true;
+  const where = opts.source ? ` via ${opts.source}` : "";
   let disabled: string | null = null;
-  if (outcome === "plate" && run.decision?.wouldSkip) {
-    disabled = `${run.cfg.mode === "on" ? "audit" : "shadow"}: plate read on a frame scored static ` +
-      `(score=${run.decision.score?.toFixed(4)}, refs=${run.decision.freshRefs}) at ${new Date(nowMs).toISOString()}`;
+  if (hit && run.cfg.mode === "on") {
+    disabled = `audit: plate read${where} on a frame scored static ` +
+      `(score=${run.decision!.score?.toFixed(4)}, refs=${run.decision!.freshRefs}) at ${new Date(nowMs).toISOString()}`;
     console.error(`SCENE_SKIP_DISABLED camera=${cameraId} reason="${disabled}"`);
-    try {
-      await disableScene(db, cameraId, disabled);
-    } catch (e) {
-      console.error(`SCENE_SKIP_DISABLED persist failed camera=${cameraId}: ${e instanceof Error ? e.message : String(e)}`);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        await disableScene(db, cameraId, disabled);
+        break;
+      } catch (e) {
+        console.error(`SCENE_SKIP_DISABLED persist failed (attempt ${attempt + 1}) camera=${cameraId}: ${e instanceof Error ? e.message : String(e)}`);
+      }
     }
+  } else if (hit) {
+    console.error(`SCENE_SHADOW_HIT camera=${cameraId} plate read${where} on a frame scored static ` +
+      `(score=${run.decision!.score?.toFixed(4)}, refs=${run.decision!.freshRefs}) at ${new Date(nowMs).toISOString()}`);
   }
+  const clearRefs = disabled !== null;
   let write: WriteOutcome | "failed";
   try {
-    write = await casUpdateScene(db, cameraId, run.loaded, (s) => observe(s, run.grid, nowMs, outcome));
+    write = await casUpdateScene(db, cameraId, run.loaded, (s) => {
+      const o = observe(s, run.grid, nowMs, outcome);
+      return clearRefs && o.refs.length > 0 ? { lastPlateT: o.lastPlateT, refs: [] } : o;
+    });
     if (write === "conflict_dropped") console.warn(`scene state update dropped after CAS conflict camera=${cameraId}`);
   } catch (e) {
     write = "failed";
     console.warn(`scene state update failed camera=${cameraId}: ${e instanceof Error ? e.message : String(e)}`);
   }
-  return { disabled, write };
+  return { disabled, hit, write };
+}
+
+/**
+ * The request itself carries a plate (a PR webhook capture with PR's own
+ * read, or an onboard-LPR plate): the frame is never scored or skipped, and
+ * its time stamps lastPlateT so no reference is taken around it. Throws on a
+ * DB error (caller logs and goes on to PR).
+ */
+export async function sceneNotePlate(db: Db, cameraId: string, nowMs: number): Promise<WriteOutcome | "disabled"> {
+  const loaded = await loadSceneRow(db, cameraId);
+  if (loaded.disabledReason !== null) return "disabled";
+  // observe ignores the grid for a plate outcome.
+  return await casUpdateScene(db, cameraId, loaded, (s) => observe(s, new Uint8Array(0), nowMs, "plate"));
 }

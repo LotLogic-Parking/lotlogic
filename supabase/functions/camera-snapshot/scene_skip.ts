@@ -279,14 +279,21 @@ export type SceneMode = "off" | "shadow" | "on";
 export type CameraSceneConfig = { mode: SceneMode; maskTopRows: number; audit: number };
 
 const CONFIG_KEYS = new Set(["mode", "maskTopRows", "audit"]);
+// Validated on this camera at 1 masked row; a large mask hides the road and
+// makes every daytime frame score 0 (static), so anything above 2 is refused.
+export const MAX_MASK_ROWS = 2;
+// Mode "on" needs a live audit: 0 would switch the kill switch off.
+export const MIN_AUDIT_ON = 0.01;
 
 /**
  * SCENE_SKIP_CAMERAS, e.g. '{"1cc3166003d8":{"mode":"on","maskTopRows":1,"audit":0.05}}'.
  * Keys are camera api_keys (devMac), matched case-insensitively. Returns only
  * cameras whose entry is fully valid and not "off"; anything malformed (bad
  * JSON, unknown mode, unknown key, out-of-range number) leaves that camera
- * (or, for bad JSON, every camera) off. maskTopRows defaults to 0 (no mask),
- * audit to 0.05.
+ * (or, for bad JSON, every camera) off. A key that appears more than once
+ * after case-folding is ambiguous and also off, whatever its entries say.
+ * maskTopRows defaults to 0 (no mask; at most MAX_MASK_ROWS), audit to 0.05
+ * (mode "on" requires at least MIN_AUDIT_ON).
  */
 export function parseConfig(env: string | undefined | null): Map<string, CameraSceneConfig> {
   const out = new Map<string, CameraSceneConfig>();
@@ -294,17 +301,26 @@ export function parseConfig(env: string | undefined | null): Map<string, CameraS
   let raw: unknown;
   try { raw = JSON.parse(env); } catch { return out; }
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return out;
-  for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
-    if (!key.trim() || val === null || typeof val !== "object" || Array.isArray(val)) continue;
+  const entries = Object.entries(raw as Record<string, unknown>);
+  const seen = new Map<string, number>();
+  for (const [key] of entries) {
+    const k = key.trim().toLowerCase();
+    seen.set(k, (seen.get(k) ?? 0) + 1);
+  }
+  for (const [key, val] of entries) {
+    const k = key.trim().toLowerCase();
+    if (!k || seen.get(k) !== 1) continue;
+    if (val === null || typeof val !== "object" || Array.isArray(val)) continue;
     const e = val as Record<string, unknown>;
-    if (Object.keys(e).some((k) => !CONFIG_KEYS.has(k))) continue;
+    if (Object.keys(e).some((x) => !CONFIG_KEYS.has(x))) continue;
     if (e.mode !== "off" && e.mode !== "shadow" && e.mode !== "on") continue;
     const mask = e.maskTopRows ?? 0;
-    if (typeof mask !== "number" || !Number.isInteger(mask) || mask < 0 || mask > TILE_ROWS) continue;
+    if (typeof mask !== "number" || !Number.isInteger(mask) || mask < 0 || mask > MAX_MASK_ROWS) continue;
     const audit = e.audit ?? 0.05;
     if (typeof audit !== "number" || !Number.isFinite(audit) || audit < 0 || audit > 1) continue;
+    if (e.mode === "on" && audit < MIN_AUDIT_ON) continue;
     if (e.mode === "off") continue;
-    out.set(key.trim().toLowerCase(), { mode: e.mode, maskTopRows: mask, audit });
+    out.set(k, { mode: e.mode, maskTopRows: mask, audit });
   }
   return out;
 }
@@ -362,7 +378,8 @@ export function decide(
 /**
  * What a completed PR call says about the frame:
  *   "plate"   - PR returned at least one result (raw, before any plausibility
- *               filter), or USDOT/MC OCR found a number;
+ *               filter), or USDOT/MC OCR found a number, or another reader
+ *               (sidecar, an inherit tier, the request itself) saw a plate;
  *   "empty"   - PR returned a parsed response with results.length === 0 and
  *               no USDOT/MC synthesis;
  *   "unknown" - anything else (error, timeout, unparsed): never a reference.
@@ -371,15 +388,21 @@ export type PrOutcome = "plate" | "empty" | "unknown";
 
 /**
  * New state after a PR call on this frame (never called for skipped frames).
- * A plate read stamps lastPlateT. An empty read becomes the newest reference
+ * A plate read stamps lastPlateT (forward only) and drops any reference taken
+ * within cooldownMs after it (out-of-order completion). An empty read becomes the newest reference
  * only if the last plate read is at least cooldownMs old and the frame is not
  * older than the newest stored reference (out-of-order concurrent writes).
  * Returns the same object when nothing changes.
  */
 export function observe(state: SceneState, grid: Uint8Array, nowMs: number, outcome: PrOutcome): SceneState {
   if (outcome === "plate") {
-    if (nowMs <= state.lastPlateT) return state;
-    return { lastPlateT: nowMs, refs: state.refs };
+    // Requests overlap, so a later empty frame can finish first and install a
+    // reference inside this plate's cooldown. Drop any such reference: the
+    // result is the same as if the frames had finished in arrival order.
+    const refs = state.refs.filter((r) => !(r.t >= nowMs && r.t - nowMs < SCENE.cooldownMs));
+    const lastPlateT = Math.max(state.lastPlateT, nowMs);
+    if (lastPlateT === state.lastPlateT && refs.length === state.refs.length) return state;
+    return { lastPlateT, refs };
   }
   if (outcome !== "empty") return state;
   if (!(nowMs - state.lastPlateT >= SCENE.cooldownMs)) return state;
