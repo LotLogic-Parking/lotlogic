@@ -22,7 +22,7 @@ import {
   unpack6,
   unpackState,
 } from "./scene_skip.ts";
-import { casUpdateScene, disableScene, loadSceneRow } from "./scene_store.ts";
+import { casUpdateScene, disableScene, loadSceneRow, sceneAfterPr, sceneBeforePr } from "./scene_store.ts";
 
 const ON: CameraSceneConfig = { mode: "on", maskTopRows: 1, audit: 0 };
 const T0 = 1_800_000_000_000;
@@ -339,4 +339,61 @@ Deno.test("scene_store: disableScene sets a reason once and never overwrites it"
   await disableScene(fresh, "c", "audit");
   assertEquals(fresh.row!.disabled_reason, "audit");
   assertEquals((await loadSceneRow(fresh, "c")).disabledReason, "audit");
+});
+
+Deno.test("sceneBeforePr/sceneAfterPr: empty read becomes a reference, then the same frame skips", async () => {
+  const db = fakeDb(null);
+  const g = scene();
+  const r1 = await sceneBeforePr(db, "c", ON, g, T0);
+  assertEquals(r1!.decision!.reason, "no_fresh_reference");
+  assertEquals(await sceneAfterPr(db, "c", r1!, T0, "empty"), { disabled: null, write: "written" });
+  const r2 = await sceneBeforePr(db, "c", ON, g, T0 + 4000);
+  assert(r2!.decision!.skip);
+});
+
+Deno.test("sceneAfterPr: an audited would-skip frame with a plate disables the camera and alerts", async () => {
+  const db = fakeDb(null);
+  const g = scene();
+  await sceneAfterPr(db, "c", (await sceneBeforePr(db, "c", ON, g, T0))!, T0, "empty");
+  const run = (await sceneBeforePr(db, "c", { ...ON, audit: 1 }, g, T0 + 4000, () => 0))!;
+  assert(run.decision!.audit && !run.decision!.skip);
+  const errs: string[] = [];
+  const orig = console.error;
+  console.error = (...a: unknown[]) => { errs.push(a.join(" ")); };
+  try {
+    const res = await sceneAfterPr(db, "c", run, T0 + 4000, "plate");
+    assert(res.disabled?.startsWith("audit:"));
+  } finally {
+    console.error = orig;
+  }
+  assert(errs.some((e) => e.startsWith("SCENE_SKIP_DISABLED")), errs.join("|"));
+  assert(db.row!.disabled_reason?.startsWith("audit:"));
+  // Disabled: the camera runs the normal path untouched from now on.
+  assertEquals(await sceneBeforePr(db, "c", ON, g, T0 + 8000), null);
+});
+
+Deno.test("sceneAfterPr: shadow would-skip with a plate also disables; a changed frame with a plate does not", async () => {
+  const SHADOW: CameraSceneConfig = { mode: "shadow", maskTopRows: 1, audit: 0.05 };
+  const db = fakeDb(null);
+  const g = scene();
+  await sceneAfterPr(db, "c", (await sceneBeforePr(db, "c", SHADOW, g, T0))!, T0, "empty");
+  const changed = (await sceneBeforePr(db, "c", SHADOW, withCar(g, 60, 60, 40, 20), T0 + 4000))!;
+  assertEquals((await sceneAfterPr(db, "c", changed, T0 + 4000, "plate")).disabled, null);
+  assertEquals(db.row!.disabled_reason, null);
+  const orig = console.error;
+  console.error = () => {};
+  try {
+    const run = (await sceneBeforePr(db, "c", SHADOW, g, T0 + 8000))!;
+    assert(run.decision!.wouldSkip && !run.decision!.skip);
+    assert((await sceneAfterPr(db, "c", run, T0 + 8000, "plate")).disabled?.startsWith("shadow:"));
+  } finally {
+    console.error = orig;
+  }
+});
+
+Deno.test("sceneAfterPr: an unknown PR outcome writes nothing", async () => {
+  const db = fakeDb(null);
+  const run = (await sceneBeforePr(db, "c", ON, scene(), T0))!;
+  assertEquals((await sceneAfterPr(db, "c", run, T0, "unknown")).write, "unchanged");
+  assertEquals(db.writes, 0);
 });

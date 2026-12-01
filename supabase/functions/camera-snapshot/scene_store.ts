@@ -14,8 +14,13 @@
 import {
   byteaToBytes,
   bytesToBytea,
+  type CameraSceneConfig,
+  decide,
   emptySceneState,
+  observe,
   packState,
+  type PrOutcome,
+  type SceneDecision,
   type SceneState,
   unpackState,
 } from "./scene_skip.ts";
@@ -120,4 +125,73 @@ export async function disableScene(db: Db, cameraId: string, reason: string): Pr
   if (!ins.error) return;
   if (ins.error.code !== "23505") throw new Error(`scene disable insert failed: ${ins.error.message}`);
   await setReason(); // the row appeared concurrently
+}
+
+// ── Request-level glue used by index.ts ───────────────────────────────────
+
+export type SceneRun = {
+  cfg: CameraSceneConfig;
+  loaded: LoadedScene;
+  grid: Uint8Array;
+  // null when no decision could be made (state unreadable): the frame is
+  // called, and the next write resets the state.
+  decision: SceneDecision | null;
+  note: string | null;
+};
+
+/**
+ * Before any sidecar/PR work: load the camera's state (one select) and
+ * decide. Returns null when skipping is disabled for the camera (the frame
+ * then runs the normal path untouched). Throws on a DB error; the caller
+ * catches and calls PR.
+ */
+export async function sceneBeforePr(
+  db: Db,
+  cameraId: string,
+  cfg: CameraSceneConfig,
+  grid: Uint8Array,
+  nowMs: number,
+  rng: () => number = Math.random,
+): Promise<SceneRun | null> {
+  const loaded = await loadSceneRow(db, cameraId);
+  if (loaded.disabledReason !== null) return null;
+  if (loaded.state === null) return { cfg, loaded, grid, decision: null, note: "state_unreadable" };
+  return { cfg, loaded, grid, decision: decide(loaded.state, grid, nowMs, cfg, rng), note: null };
+}
+
+/**
+ * After a completed PR call on a frame that went through sceneBeforePr.
+ * A would-skip frame (audit-sampled in mode "on", every one in "shadow")
+ * that came back with any plate disables skipping for the camera until a
+ * human clears camera_scene_state.disabled_reason. Then the state is
+ * updated (reference / lastPlateT) under compare-and-set. Each step logs and
+ * swallows its own failure: nothing here may break ingest.
+ */
+export async function sceneAfterPr(
+  db: Db,
+  cameraId: string,
+  run: SceneRun,
+  nowMs: number,
+  outcome: PrOutcome,
+): Promise<{ disabled: string | null; write: WriteOutcome | "failed" }> {
+  let disabled: string | null = null;
+  if (outcome === "plate" && run.decision?.wouldSkip) {
+    disabled = `${run.cfg.mode === "on" ? "audit" : "shadow"}: plate read on a frame scored static ` +
+      `(score=${run.decision.score?.toFixed(4)}, refs=${run.decision.freshRefs}) at ${new Date(nowMs).toISOString()}`;
+    console.error(`SCENE_SKIP_DISABLED camera=${cameraId} reason="${disabled}"`);
+    try {
+      await disableScene(db, cameraId, disabled);
+    } catch (e) {
+      console.error(`SCENE_SKIP_DISABLED persist failed camera=${cameraId}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+  let write: WriteOutcome | "failed";
+  try {
+    write = await casUpdateScene(db, cameraId, run.loaded, (s) => observe(s, run.grid, nowMs, outcome));
+    if (write === "conflict_dropped") console.warn(`scene state update dropped after CAS conflict camera=${cameraId}`);
+  } catch (e) {
+    write = "failed";
+    console.warn(`scene state update failed camera=${cameraId}: ${e instanceof Error ? e.message : String(e)}`);
+  }
+  return { disabled, write };
 }
