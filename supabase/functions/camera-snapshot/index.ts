@@ -1057,15 +1057,21 @@ Deno.serve(async (req: Request) => {
     // results (before the plausibility filters), no USDOT/MC find and no
     // sidecar plate on this frame may become an empty-scene reference; any of
     // those stamps the camera's last plate time instead. The audit kill
-    // switch counts any raw PR result or USDOT/MC find (spec: "ANY plate
-    // result"). PR errors returned above and never reach here.
+    // switch fires on a read the pipeline would have USED (a plate that
+    // survived the plausibility/quality filters) or a USDOT/MC find: a skip
+    // that threw that away lost a real read. Junk raw results the filters
+    // drop (~3/day on this camera's empty road) still block the reference
+    // but do not disable the camera (Gabe's call, 2026-11-30: a false
+    // weekly shut-off would quietly bring every photo back to PR).
+    // PR errors returned above and never reach here.
     if (scene) {
       try {
         const prPlate = results.length > 0 || usdotResult.kind !== "none";
+        const usableRead = surviving.length > 0 || usdotResult.kind !== "none";
         const sceneOutcome: PrOutcome = !Array.isArray(prResp.data?.results)
           ? (sidecarReadForRecheck !== null ? "plate" : "unknown")
           : (prPlate || sidecarReadForRecheck !== null) ? "plate" : "empty";
-        await sceneAfterPr(db, camera.id, scene, receivedAtMs, sceneOutcome, { auditHit: prPlate, source: "pr" });
+        await sceneAfterPr(db, camera.id, scene, receivedAtMs, sceneOutcome, { auditHit: usableRead, source: "pr" });
       } catch (err) {
         console.warn(`scene-skip observe failed camera=${camera.api_key}: ${err instanceof Error ? err.message : String(err)}`);
       }
