@@ -36,7 +36,9 @@ const VOLAIRE = PROPERTIES.volaire;
 
 const screen = (page: Page) => page.getByTestId('property-office-admin');
 const today = (page: Page) => page.getByTestId('office-today');
-const vehicles = (page: Page) => page.getByTestId('office-vehicles');
+// The second tab is On Property (spec 2026-12-02); its id stays `pp-tab-vehicles`.
+const vehicles = (page: Page) => page.getByTestId('office-on-property');
+const dayCards = (page: Page) => page.getByTestId('today-day').getByTestId('day-card');
 const needs = (page: Page) => page.getByTestId('today-needs');
 const more = (page: Page) => screen(page).locator('.ot-head').getByRole('button', { name: 'More', exact: true });
 const menu = (page: Page) => page.getByTestId('pp-more-menu');
@@ -53,7 +55,9 @@ const PLACES = [
   ['Send a boot request', 'boots'],
 ] as const;
 
-const BANNED = /\b(residents?|visitors?|guests?|permanent|temporary|drivers?)\b/i;
+// Every car says Resident or Visitor since the day timeline (spec 2026-12-02, the owner's rule):
+// those two words are allowed; the old pass words and "guest" / "driver" still are not.
+const BANNED = /\b(guests?|permanent|temporary|drivers?|(?:visitor|resident)s?\s+pass(?:es)?)\b/i;
 const NO_MONEY = /\$\s?\d|\bfees?\b|\brevenue\b|\bearnings\b|\bbilling\b|\binvoices?\b/i;
 
 function expectClean(world: World, allow: Array<RegExp | string> = []) {
@@ -97,33 +101,32 @@ test.describe('LotLogic\'s screen at an apartment @desktop-only', () => {
     test.use({ viewport: DESKTOP });
 
     for (const p of [MAYFIELD, VOLAIRE]) {
-      test(`${p.name}: lands on Today, Vehicles works, every More place opens, and no camera, banned word or fee anywhere`, async ({ page }) => {
+      test(`${p.name}: lands on Today, On Property works, every More place opens, and no camera, banned word or fee anywhere`, async ({ page }) => {
         const world = await openAsAdmin(page, p);
-        // Today, as the office has it: the header, the tiles, Needs an answer, the actions.
+        // Today, as the office has it: the header, the day (or the setup line), Needs an answer, the actions.
         await expect(today(page)).toBeVisible();
         await expect(page.getByRole('heading', { level: 1, name: p.name })).toBeVisible();
         await expect(switchTo(page, 'today')).toHaveAttribute('aria-pressed', 'true');
-        await expect(page.getByTestId('tile-waiting')).toContainText('Waiting for an answer');
         await expect(needs(page).getByRole('heading', { name: 'Needs an answer' })).toBeVisible();
         await expect(page.getByTestId('enforcement-status')).toBeVisible({ timeout: 30_000 });
         await expect(page.locator('[data-testid="property-simple"]')).toHaveCount(0);
         await expect(page.getByTestId('pp-bottom-nav')).toHaveCount(0);
-        if (p === MAYFIELD) await expect(today(page).getByTestId('car-card').first()).toBeVisible({ timeout: 30_000 });
-        else await expect(page.getByTestId('tile-onsite')).toContainText('Registered vehicles');
+        if (p === MAYFIELD) await expect(dayCards(page).first()).toBeVisible({ timeout: 30_000 });
+        else await expect(today(page).getByRole('button', { name: 'Registered vehicles' })).toBeVisible();
         await expectWords(page, world, 'Today');
 
-        // Vehicles: the cars by what they need and a car's panel; no camera: the registered vehicles.
+        // On Property: the cars on one clock and a car's panel; no camera: the registered vehicles.
         await switchTo(page, 'vehicles').click();
         await expect(vehicles(page)).toBeVisible();
         await expect(switchTo(page, 'vehicles')).toHaveAttribute('aria-pressed', 'true');
         if (p === MAYFIELD) {
-          await vehicles(page).getByTestId('car-card').first().locator('.oc-body--btn').click();
-          await expect(page.getByTestId('vehicle-panel')).toBeVisible();
+          await vehicles(page).getByTestId('stay-row').first().click();
+          await expect(page.getByTestId('car-panel')).toBeVisible();
         } else {
           await expect(vehicles(page)).toContainText('Cars on the property show here once LotLogic finishes setup.');
           await expect(vehicles(page).locator('.ot-nocam')).toContainText('Registered vehicles', { timeout: 30_000 });
         }
-        await expectWords(page, world, 'Vehicles');
+        await expectWords(page, world, 'On Property');
 
         // More: the seven places, in order, and never cameras.
         await more(page).click();
@@ -160,7 +163,7 @@ test.describe('LotLogic\'s screen at an apartment @desktop-only', () => {
             await expect(place.getByTestId('br-no-cars')).toBeVisible({ timeout: 30_000 });
           }
           await expectWords(page, world, `More › ${label}`);
-          // Back returns to the switch's last screen (Vehicles).
+          // Back returns to the switch's last screen (On Property).
           await place.getByRole('button', { name: 'Back', exact: true }).click();
           await expect(vehicles(page)).toBeVisible();
         }
@@ -169,20 +172,20 @@ test.describe('LotLogic\'s screen at an apartment @desktop-only', () => {
       });
     }
 
-    test('a waiting boot request waits on the office: no Approve boot or Deny for LotLogic, and no decide call', async ({ page }) => {
+    test('a waiting boot request waits on the office: no Enforce or Do not enforce for LotLogic, and no decide call', async ({ page }) => {
       const world = await openAsAdmin(page, MAYFIELD);
-      const card = needs(page).getByTestId('boot-request');
-      await expect(card).toHaveCount(1, { timeout: 30_000 });
-      await expect(card).toContainText('KMD4821');
-      await expect(card).toContainText('Waiting on the office to answer.');
-      await expect(card).toContainText('if the office does not answer · the car will not be booted');
-      await expect(card.getByRole('button', { name: 'Approve boot' })).toHaveCount(0);
-      await expect(card.getByRole('button', { name: 'Deny' })).toHaveCount(0);
-      await expect(page.getByTestId('tile-waiting')).toContainText('1 boot request');
+      // KMD4821 is on the property: the request sits in its panel, and the banner points there.
+      await expect(page.getByTestId('today-day')).toContainText("KMD4821 is waiting for the office's answer", { timeout: 30_000 });
+      await expect(needs(page).getByTestId('boot-request')).toHaveCount(0);
       // The car's card says the same.
-      await expect(today(page).getByTestId('car-card').filter({ hasText: 'KMD4821' })).toContainText(/boot request waiting on the office/i);
+      await expect(dayCards(page).filter({ hasText: 'KMD4821' })).toContainText(/Boot request · the office answers by/);
+      await page.getByTestId('today-day').getByRole('button', { name: 'See it' }).click();
+      const panel = page.getByTestId('car-panel');
+      const boot = panel.getByRole('region', { name: 'Boot request' });
+      await expect(boot).toContainText('Waiting on the office to answer.');
+      await expect(boot.getByRole('button', { name: /enforce/i })).toHaveCount(0);
       // Its photos open in the viewer, which says when, never which camera.
-      await card.getByRole('button', { name: /full screen/ }).first().click();
+      await panel.getByRole('button', { name: 'Open the photos of KMD4821 full screen' }).click();
       const viewer = page.getByTestId('photo-viewer');
       await expect(viewer).toBeVisible();
       await expect(viewer).not.toContainText(/camera|Entrance/i);
@@ -191,6 +194,30 @@ test.describe('LotLogic\'s screen at an apartment @desktop-only', () => {
       await settle(page, world);
       expect(world.calls.filter((c) => c.method === 'POST' && /\/boot-approvals\/[^/]+\/decide$/.test(c.path))).toEqual([]);
       await shoot(page, 'admin-office-today', { world, themes: ['light'] });
+      expectClean(world);
+    });
+
+    test('a boot request for a car not on the list waits on the office on its own card', async ({ page }) => {
+      const world = createWorld('admin');
+      const m = world.presence[MAYFIELD.id];
+      m.on_property = m.on_property.filter((r: any) => r.plate !== 'KMD4821');
+      m.counts = { ...m.counts, on_property: m.on_property.length };
+      await openAsAdmin(page, MAYFIELD, '', world);
+      const card = needs(page).getByTestId('boot-request');
+      await expect(card).toHaveCount(1, { timeout: 30_000 });
+      await expect(card).toContainText('KMD4821');
+      await expect(card).toContainText('Waiting on the office to answer.');
+      await expect(card).toContainText('if the office does not answer · the car will not be booted');
+      await expect(card.getByRole('button', { name: 'Approve boot' })).toHaveCount(0);
+      await expect(card.getByRole('button', { name: 'Deny' })).toHaveCount(0);
+      await card.getByRole('button', { name: /full screen/ }).first().click();
+      const viewer = page.getByTestId('photo-viewer');
+      await expect(viewer).toBeVisible();
+      await expect(viewer).not.toContainText(/camera|Entrance/i);
+      await page.keyboard.press('Escape');
+      await expect(viewer).toHaveCount(0);
+      await settle(page, world);
+      expect(world.calls.filter((c) => c.method === 'POST' && /\/boot-approvals\/[^/]+\/decide$/.test(c.path))).toEqual([]);
       expectClean(world);
     });
 
@@ -268,7 +295,7 @@ test.describe('LotLogic\'s screen at an apartment @desktop-only', () => {
       await regs.locator('.ot-reg', { hasText: 'Jane Smith' }).getByRole('button', { name: `Approve ${PENDING[0].plate}` }).click();
       await approve;
       await expect(regs.locator('.ot-reg')).toHaveCount(PENDING.length - 1);
-      await expect(page.getByTestId('tile-waiting').locator('.ot-tile-n')).toHaveText(String(PENDING.length - 1));
+      await expect(needs(page).getByTestId('needs-count')).toHaveText(String(PENDING.length - 1));
       await settle(page, world);
       expectClean(world);
     });
@@ -327,23 +354,20 @@ test.describe('LotLogic\'s screen at an apartment @desktop-only', () => {
       expectClean(world);
     });
 
-    test('Vehicles: Open pass and Parking passes at the foot open the Parking passes place and move the focus to its title', async ({ page }) => {
+    test('On Property: Open in Registrations opens the Parking passes place and moves the focus to its title', async ({ page }) => {
       const world = await openAsAdmin(page, MAYFIELD);
       await switchTo(page, 'vehicles').click();
-      const car = vehicles(page).getByTestId('car-card').filter({ hasText: 'BVE2268' });
+      await vehicles(page).getByRole('searchbox', { name: 'Find a plate or unit' }).fill('BVE2268');
+      const car = vehicles(page).getByTestId('stay-row').filter({ hasText: 'BVE2268' });
       await expect(car).toHaveCount(1, { timeout: 30_000 });
-      await car.locator('.oc-body--btn').click();
-      await page.getByTestId('vehicle-panel').getByRole('button', { name: 'Open pass' }).click();
+      await car.click();
+      const panel = page.getByTestId('car-panel');
+      await panel.getByRole('button', { name: /^See registration/ }).click();
+      await panel.getByRole('button', { name: 'Open in Registrations' }).click();
       await expect(page.getByTestId('pp-panel-passes')).toBeVisible();
       await expect(page.locator('#pp-place-title')).toBeFocused();
       await page.getByRole('button', { name: 'Back', exact: true }).click();
       await expect(vehicles(page)).toBeVisible();
-
-      // The foot of Vehicles names the place it opens (the office's reads "Registrations").
-      await expect(vehicles(page).locator('.ls-foot').getByRole('button', { name: 'Registrations' })).toHaveCount(0);
-      await vehicles(page).locator('.ls-foot').getByRole('button', { name: 'Parking passes' }).click();
-      await expect(page.getByTestId('pp-panel-passes')).toBeVisible();
-      await expect(page.locator('#pp-place-title')).toBeFocused();
       await settle(page, world);
       expectClean(world);
     });
@@ -380,11 +404,11 @@ test.describe('LotLogic\'s screen at an apartment @desktop-only', () => {
       expectClean(world);
     });
 
-    test('Today reads the cars, the pauses and the boot requests once a minute, not twice', async ({ page }) => {
+    test('Today reads the cars every 30 s, the pauses and the boot requests once a minute, never twice', async ({ page }) => {
       const world = createWorld('admin');
       await page.clock.install({ time: world.now });
       await enter(page, server.origin, world, { clock: false, path: `/app?property=${MAYFIELD.id}` });
-      await expect(today(page).getByTestId('car-card').first()).toBeVisible({ timeout: 30_000 });
+      await expect(dayCards(page).first()).toBeVisible({ timeout: 30_000 });
       await settle(page, world);
       const reads = (path: string) => world.calls.filter((c) => c.method === 'GET' && c.path === path).length;
       const before = {
@@ -394,7 +418,8 @@ test.describe('LotLogic\'s screen at an apartment @desktop-only', () => {
       };
       await page.clock.runFor(61_000);
       await settle(page, world);
-      expect(reads('/apartment/passes/presence')).toBe(before.presence + 1);
+      // One loader for Today and On Property (spec 2026-12-02 §5.3): who is here every 30 s.
+      expect(reads('/apartment/passes/presence')).toBe(before.presence + 2);
       expect(reads(`/apartment/properties/${MAYFIELD.id}/pauses`)).toBe(before.pauses + 1);
       expect(reads('/boot-approvals')).toBe(before.boots + 1);
       expectClean(world);
@@ -402,7 +427,7 @@ test.describe('LotLogic\'s screen at an apartment @desktop-only', () => {
 
     test('accessibility: no serious problems on Today and on More, both themes', async ({ page }) => {
       const world = await openAsAdmin(page);
-      await expect(today(page).getByTestId('car-card').first()).toBeVisible({ timeout: 30_000 });
+      await expect(dayCards(page).first()).toBeVisible({ timeout: 30_000 });
       // The theme switch is a click outside More, which closes it: open it again after each switch.
       const openMore = async () => {
         if ((await more(page).getAttribute('aria-expanded')) !== 'true') await more(page).click();
@@ -459,7 +484,7 @@ test.describe('LotLogic\'s screen at an apartment @desktop-only', () => {
 
     test('the phone: Today, More from the header, a place and Back, the app\'s own bar, no side scroll', async ({ page }) => {
       const world = await openAsAdmin(page);
-      await expect(today(page).getByTestId('car-card').first()).toBeVisible({ timeout: 30_000 });
+      await expect(dayCards(page).first()).toBeVisible({ timeout: 30_000 });
       await expectNoSideScroll(page);
       await shoot(page, 'admin-office-today', { world, themes: ['light'] });
       await more(page).click();

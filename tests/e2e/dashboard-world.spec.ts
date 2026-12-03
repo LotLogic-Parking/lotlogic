@@ -39,8 +39,9 @@ test.use(WORLD_USE);
 
 const nav = (page: Page) => page.getByRole('tablist', { name: 'Main navigation' }).getByRole('tab');
 /** The office opens on Today (tests/e2e/office-today.spec.ts); its Passes screen is behind the header's Vehicles switch. */
-async function toVehicles(page: Page) {
-  await page.getByRole('group', { name: 'Show' }).getByRole('button', { name: 'Vehicles', exact: true }).click({ timeout: 30_000 });
+/** The office's second tab (spec 2026-12-02): "On Property", with the count of cars when there is a camera. */
+async function toOnProperty(page: Page) {
+  await page.getByRole('group', { name: 'Show' }).getByRole('button', { name: /^On Property/ }).click({ timeout: 30_000 });
 }
 
 /** The page asked for nothing the world does not answer, and logged no error (bar the refusals a test provokes on purpose). */
@@ -63,19 +64,18 @@ test.describe('Dashboard mock world: today\'s screens @desktop-only', () => {
     test.describe(`${viewport.width} px`, () => {
       test.use({ viewport });
 
-      test('office: one property opens on Today; Vehicles is the office\'s Vehicles screen', async ({ page }) => {
+      test('office: one property opens on Today; On Property is the office\'s cars screen', async ({ page }) => {
         const world = await enter(page, server.origin, 'office');
         await expect(page.getByTestId('office-today')).toBeVisible({ timeout: 30_000 });
         await expect(nav(page)).toHaveText(['Home', 'Account']);
-        await toVehicles(page);
-        const vehicles = page.getByTestId('office-vehicles');
-        await expect(vehicles).toBeVisible();
-        await expect(vehicles.getByRole('heading', { name: 'Vehicles', exact: true })).toBeVisible();
+        await toOnProperty(page);
+        const here = page.getByTestId('office-on-property');
+        await expect(here).toBeVisible();
+        await expect(here.getByRole('heading', { level: 1, name: 'On Property' })).toBeVisible();
         await expect(page.getByText('Towing by NMLD Towing')).toBeVisible();
-        await expect(page.getByTestId('passes-asof')).toContainText('2:30 PM');        // the world's clock, in Charlotte
-        // No camera at The Volaire: the screen says so instead of listing cars.
-        await expect(vehicles).toContainText('Once LotLogic installs a camera here');
-        await expect(vehicles.getByRole('button', { name: /^Registrations/ })).toBeVisible();
+        // No camera at The Volaire: the screen says so instead of listing cars, then the registered vehicles.
+        await expect(here).toContainText('Cars on the property show here once LotLogic finishes setup.');
+        await expect(here.getByRole('heading', { name: 'Registered vehicles' })).toBeVisible();
         // One property: no list to go back to, and the office never sees the admin's tabs.
         await expect(page.getByText('← Back to Lots')).toHaveCount(0);
         await expect(page.getByRole('button', { name: 'More', exact: true })).toBeVisible();
@@ -83,20 +83,24 @@ test.describe('Dashboard mock world: today\'s screens @desktop-only', () => {
         expectClean(world);
       });
 
-      test('officeCameras: Vehicles lists the cars on the property by what they need', async ({ page }) => {
+      test('officeCameras: On Property lists the cars on one clock, visitors first', async ({ page }) => {
         const world = await enter(page, server.origin, 'officeCameras');
-        await toVehicles(page);
-        const vehicles = page.getByTestId('office-vehicles');
-        await expect(vehicles.getByTestId('car-card')).toHaveCount(9, { timeout: 30_000 });
+        await toOnProperty(page);
+        const here = page.getByTestId('office-on-property');
+        await expect(here.locator('.od-h1')).toHaveText('9 cars on the property', { timeout: 30_000 });
         await expect(nav(page)).toHaveText(['Home', 'Account']);
-        await expect(page.getByTestId('vehicles-group-none')).toContainText('HBT2290');   // no pass yet: counting down to register
-        await expect(page.getByTestId('vehicles-group-none')).toContainText('KMD4821');   // the car with Boot 02 on it
-        await expect(page.getByTestId('vehicles-group-none')).toContainText(/our boot team was sent/i);
-        await expect(page.getByTestId('vehicles-group-pass')).toContainText('MMA1021');
-        await expect(vehicles).not.toContainText(/\b(residents?|visitors?)\b/i);
-        await expect(page.getByTestId('passes-metrics')).toBeVisible();
-        // The entry photos are the world's own drawings, served by the mock.
-        await expect.poll(() => world.calls.filter((c) => c.handledBy === 'photo').length).toBeGreaterThanOrEqual(9);
+        await expect(page.getByTestId('passes-asof')).toContainText('2:30 PM');        // the world's clock, in Charlotte
+        const visitors = here.getByRole('region', { name: 'Visitors' });
+        await expect(visitors.getByTestId('stay-row')).toHaveCount(5);
+        await expect(visitors).toContainText('HBT2290');                                // no pass yet
+        await expect(visitors).toContainText('KMD4821');                                // the car with the boot request
+        await expect(here.getByRole('region', { name: 'Residents' })).toContainText('MMA1021');
+        // Every row says Resident or Visitor.
+        await expect(visitors.getByTestId('stay-row').first()).toContainText('Visitor');
+        // The day's cards on Today carry the world's own entry photos, served by the mock.
+        await page.getByRole('group', { name: 'Show' }).getByRole('button', { name: 'Today', exact: true }).click();
+        await expect.poll(() => world.calls.filter((c) => c.handledBy === 'photo').length).toBeGreaterThanOrEqual(5);
+        await toOnProperty(page);
         await before(page, world, 'before-office-cameras');
         expectClean(world);
       });
