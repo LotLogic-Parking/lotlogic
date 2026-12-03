@@ -20,7 +20,7 @@ The same Today | On Property also serves one other login since 2026-11-30:
 
 | Login | Where | Gets |
 |---|---|---|
-| LotLogic platform admin (Gabe, Victor), not in "View as Partner", at an apartment that is not classic | `pageModeFor` → `'lotlogic'` (`src/lib/propertyPage.js`), rendered by `ALPRPropertyDetailPage.jsx` | **LotLogic's screen**: this Today and On Property (`audience="lotlogic"`, `cameraFree`), with LotLogic's places behind a More menu beside the switch. `managerOnly` and `officeMode` stay false, so the admin header, nav and bottom bar stay. Details in [`property-page.md`](./property-page.md) |
+| LotLogic platform admin (Gabe, Victor), not in "View as Partner", at an apartment that is not classic | `pageModeFor` → `'lotlogic'` (`src/lib/propertyPage.js`), rendered by `ALPRPropertyDetailPage.jsx` | **LotLogic's screen**: this Today and On Property (`audience="lotlogic"`), with LotLogic's places behind a More menu beside the switch. `managerOnly` and `officeMode` stay false, so the admin header, nav and bottom bar stay. Details in [`property-page.md`](./property-page.md) |
 
 "Classic" means the property is in `CLASSIC_OFFICE_PROPERTY_IDS`
 (`src/lib/features.js`). Today that is Stevenson's only, which keeps the page
