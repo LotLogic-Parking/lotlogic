@@ -349,6 +349,9 @@ export function copyLiterals(src) {
         i++;
       }
       if (text.trim()) out.push({ kind: 'jsx-text', text, line: startLine });
+      // A `<` that opens no tag (`{a < 0 ? …}` inside an element) stops the
+      // run before any character: step past it, or the scan never ends.
+      if (!text) i++;
       continue;
     }
 
@@ -437,6 +440,11 @@ test('no office-dashboard file calls the pass a visitor / guest / resident pass'
     }
   }
   assert.deepEqual(failures, []);
+});
+
+test('a comparison inside a JSX expression does not stall the scan', () => {
+  const lits = copyLiterals('const x = (<span>{a < 0 ? `Yesterday ${t}` : "Visitor pass"}</span>);');
+  assert.ok(lits.some(l => l.text.includes('Visitor pass')), JSON.stringify(lits)); // it ends, and the copy after the comparison is still read
 });
 
 test('the directory walk descends into subdirectories', () => {
