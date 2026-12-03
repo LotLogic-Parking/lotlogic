@@ -93,13 +93,21 @@ function LimitAsk({ limit, action, busy, onYes, onNo }) {
 }
 
 function Footer({ busy, label, busyLabel, onCancel, ask, action, onYes, onNo, error }) {
-  if (ask) return <LimitAsk limit={ask} action={action} busy={busy} onYes={onYes} onNo={onNo} />;
+  // "Go back" removes the question, which held focus: put it on the main button instead of the page.
+  const primary = useRef(null);
+  const [refocus, setRefocus] = useState(false);
+  useEffect(() => {
+    if (ask || !refocus) return;
+    setRefocus(false);
+    try { primary.current?.focus({ preventScroll: true }); } catch { /* old engines */ }
+  }, [ask, refocus]);
+  if (ask) return <LimitAsk limit={ask} action={action} busy={busy} onYes={onYes} onNo={() => { setRefocus(true); onNo(); }} />;
   return (
     <div className="opx-footwrap">
       {error && <p className="pass-error opx-error" role="alert">{error}</p>}
       <div className="opx-foot">
         <button type="button" className="pq-btn pq-btn--quiet" onClick={onCancel} disabled={busy}>Cancel</button>
-        <button type="submit" className="pq-btn pq-btn--primary" disabled={busy} aria-busy={busy || undefined}>
+        <button ref={primary} type="submit" className="pq-btn pq-btn--primary" disabled={busy} aria-busy={busy || undefined}>
           {busy ? <><Spinner />{busyLabel}</> : label}
         </button>
       </div>
@@ -312,8 +320,12 @@ export function EditPassSheet({ row, onClose, onDone, onStale }) {
   const uid = useUid('opx-edit');
   const kind = passKind(row);
   // The end starts as the pass's own, on the date box, so leaving it alone changes nothing.
-  const { f, set, errors, setErrors } = useFormState(() => ({ ...formFrom(row, { kind }), end: 'pick', until: toLocalInput(row?.valid_until) }));
+  const { f, set: setField, errors, setErrors } = useFormState(() => ({ ...formFrom(row, { kind }), end: 'pick', until: toLocalInput(row?.valid_until) }));
   const [nothing, setNothing] = useState(false);
+  // "Nothing changed yet." goes away as soon as the office changes a field.
+  const set = useCallback((key, value) => { setNothing(false); setField(key, value); }, [setField]);
+  // A Visitor's pass still waiting for approval gets its window when it is approved, so its end is not edited here.
+  const pending = kind === 'guest' && row?.status === 'pending';
   const send = useCallback((override) => apiFetch(paths.edit(row), {
     method: 'PATCH', headers: JSON_HEADERS, body: JSON.stringify(editBody(row, f, { override })),
   }), [f, row]);
@@ -327,9 +339,9 @@ export function EditPassSheet({ row, onClose, onDone, onStale }) {
 
   const submit = (e) => {
     e.preventDefault();
-    const errs = formErrors('edit', f);
+    const errs = formErrors('edit', f, Date.now(), { row });
     // An end left as it was is not the office's to fix, even if it has passed.
-    if (kind === 'guest' && errs.end && Object.keys(editBody(row, f)).every(k => k !== 'valid_until')) delete errs.end;
+    if (kind === 'guest' && errs.end && (pending || Object.keys(editBody(row, f)).every(k => k !== 'valid_until'))) delete errs.end;
     if (Object.keys(errs).length) { setErrors(errs); focusFirst(uid, errs); return; }
     if (!Object.keys(editBody(row, f)).length) { setNothing(true); return; }
     setNothing(false);
@@ -343,7 +355,7 @@ export function EditPassSheet({ row, onClose, onDone, onStale }) {
       <div className="pass-step">
         <VehicleFields uid={uid} f={f} set={set} errors={errors} />
         <PersonFields uid={uid} f={{ ...f, kind }} set={set} errors={errors} />
-        {kind === 'guest' && <EndField uid={uid} f={f} set={set} errors={errors} label="Ends (longer or shorter)" />}
+        {kind === 'guest' && !pending && <EndField uid={uid} f={f} set={set} errors={errors} label="Ends (longer or shorter)" />}
       </div>
     </Sheet>
   );

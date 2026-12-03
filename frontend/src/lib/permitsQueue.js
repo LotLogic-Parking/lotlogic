@@ -775,6 +775,8 @@ const STATUS_TAGS = {
 /** A status tag is never colour alone. A live short-term pass past its end reads "Ended", not "Approved". */
 export function statusTag(row, nowMs = Date.now()) {
   if (endedOnClock(row, nowMs)) return STATUS_TAGS.expired;
+  // A long-term pass cancelled through the soft-cancel route keeps its status but is no longer active.
+  if (row?.active === false && (row?.status === 'approved' || row?.status === 'pending')) return STATUS_TAGS.cancelled;
   return STATUS_TAGS[row?.status] || { tone: 'neutral', text: 'Unknown status' };
 }
 

@@ -135,16 +135,26 @@ const ERR = {
 
 /**
  * `{field: sentence}` for what is missing or wrong. `mode` is `give`, `edit`
- * or `vehicle` (add another vehicle: only the car's own fields).
+ * or `vehicle` (add another vehicle: only the car's own fields). On `edit`,
+ * pass the pass being edited as `row`: a pass registered before the car's
+ * color, make and model were kept apart has none of them, so they are asked
+ * for only when the office changes one of them (as the server does).
  */
-export function formErrors(mode, f, nowMs = Date.now()) {
+export function formErrors(mode, f, nowMs = Date.now(), { row = null } = {}) {
   const e = {};
   const plate = cleanPlate(f?.plate);
   if (plate.length < 2) e.plate = ERR.plate;
   if (f?.backPlate && cleanPlate(f.backPlate) === plate && plate) e.backPlate = ERR.backPlate;
-  if (!VEHICLE_COLORS.includes(f?.color)) e.color = ERR.color;
-  if (!str(f?.make)) e.make = ERR.make;
-  if (!str(f?.model)) e.model = ERR.model;
+  let carChanged = true;
+  if (mode === 'edit' && row) {
+    const before = formFrom(row, { kind: passKind(row), nowMs });
+    carChanged = f?.color !== before.color || str(f?.make) !== before.make || str(f?.model) !== before.model;
+  }
+  if (carChanged) {
+    if (!VEHICLE_COLORS.includes(f?.color)) e.color = ERR.color;
+    if (!str(f?.make)) e.make = ERR.make;
+    if (!str(f?.model)) e.model = ERR.model;
+  }
   if (mode === 'vehicle') return e;
   if (!str(f?.name)) e.name = ERR.name;
   if (!str(f?.unit)) e.unit = ERR.unit;
@@ -240,7 +250,11 @@ export function isLive(row, nowMs = Date.now()) {
   return false;
 }
 
-/** Removed, denied or (a Visitor's) ended: the office can bring it back. Towed and revoked stay. */
+/**
+ * Removed, denied or (a Visitor's) ended: the office can bring it back. Towed and revoked stay.
+ * A Visitor's pass past its end that the expiry sweep has not marked yet (still `active`)
+ * counts as ended: the server's restore takes it, with a new end.
+ */
 export function canRestore(row, nowMs = Date.now()) {
   const kind = passKind(row);
   if (kind === 'resident') return RESIDENT_RESTORABLE.has(row?.status) || row?.active === false;
@@ -375,6 +389,10 @@ export function passError(err) {
     case 'pass_is_void': return { refresh: true, text: 'This parking pass was removed. Restore it first, then change it.' };
     case 'pass_not_removed': return { refresh: true, text: 'This parking pass is already in use, so there is nothing to restore.' };
     case 'pass_not_restorable': return { refresh: true, text: 'A parking pass that ended in a tow or was revoked can’t be restored.' };
+    case 'pass_not_editable': return { refresh: true, text: 'A parking pass that ended in a tow or was revoked can’t be changed.' };
+    case 'pass_pending': return { field: 'end', text: 'This parking pass is still waiting for approval. Approve it first, then change when it ends.' };
+    case 'source_pass_not_active': return { refresh: true, text: 'This parking pass isn’t active. Restore or approve it first, then add another vehicle.' };
+    case 'valid_until_timezone_required': return { field: 'end', text: ERR.endMissing };
     case 'field_not_editable': return { text: 'That can’t be changed on this parking pass.' };
     default: break;
   }

@@ -7,6 +7,7 @@ import {
   restoreBody, restoreNeedsEnd, toLocalInput, unitNowLine, vehicleBody,
 } from '../src/lib/officePasses.js';
 import { errorFromResponse } from '../src/lib/api.js';
+import { statusTag } from '../src/lib/permitsQueue.js';
 
 const NOW = Date.parse('2026-11-16T19:30:00Z');
 const HOUR = 3600000;
@@ -207,10 +208,45 @@ test('what the office is told after it worked', () => {
 test('no office sentence names a pass class or says permanent / temporary', () => {
   const words = [
     limitQuestion({ unit: '1', registered: 1, limit: 1 }),
-    ...['plate_invalid', 'pass_is_void', 'pass_not_removed', 'pass_not_restorable', 'visitor_pass_active', 'plate_already_active']
+    ...['plate_invalid', 'pass_is_void', 'pass_not_removed', 'pass_not_restorable', 'visitor_pass_active', 'plate_already_active',
+      'pass_not_editable', 'pass_pending', 'source_pass_not_active', 'valid_until_timezone_required']
       .map(code => passError(apiErr(409, { detail: code })).text),
     doneText('give', { kind: 'guest', pass: visitor() }),
   ].join(' ');
   assert.doesNotMatch(words, /\b(visitor|guest|resident)s?\s+pass(es)?\b/i);
   assert.doesNotMatch(words, /\b(permanent|temporary|driver)\b/i);
+});
+
+test('edit: a pass with no color, make or model on file changes its phone without re-entering the car', () => {
+  const legacy = resident({ vehicle_make: null, vehicle_model: null, vehicle_color: null, vehicle_description: 'silver sedan' });
+  const f = { ...formFrom(legacy, { kind: 'resident', nowMs: NOW }), phone: '(704) 555-0199' };
+  assert.deepEqual(formErrors('edit', f, NOW, { row: legacy }), {});
+  assert.deepEqual(editBody(legacy, f, { nowMs: NOW }), { phone: '(704) 555-0199' });
+  // Changing one part of the car asks for all three, as the server does.
+  const e = formErrors('edit', { ...f, color: 'blue' }, NOW, { row: legacy });
+  assert.deepEqual(Object.keys(e).sort(), ['make', 'model']);
+  // Without the row (give) the car is always required.
+  assert.deepEqual(Object.keys(formErrors('give', f, NOW)).sort(), ['color', 'make', 'model']);
+});
+
+test('a Visitor pass past its end that the sweep has not marked yet is restorable with a new end', () => {
+  const ended = visitor({ status: 'active', valid_until: iso(NOW - HOUR) });
+  assert.equal(canRestore(ended, NOW), true);
+  assert.equal(restoreNeedsEnd(ended, NOW), true);
+  assert.deepEqual(restoreBody(ended, { end: '1d' }, { nowMs: NOW }), { hours: 24 });
+});
+
+test('the new refusals read as sentences beside the right field or read the list again', () => {
+  assert.equal(passError(apiErr(409, { detail: 'pass_not_editable', status: 'towed' })).refresh, true);
+  assert.equal(passError(apiErr(409, { detail: 'pass_pending' })).field, 'end');
+  assert.equal(passError(apiErr(409, { detail: 'source_pass_not_active', status: 'void', active: false })).refresh, true);
+  assert.equal(passError(apiErr(400, { detail: 'valid_until_timezone_required' })).field, 'end');
+});
+
+test('a long-term pass cancelled with active false reads Cancelled and can be restored, not edited', () => {
+  const soft = resident({ status: 'approved', active: false });
+  assert.equal(statusTag(soft, NOW).text, 'Cancelled');
+  assert.equal(isLive(soft, NOW), false);
+  assert.equal(canRestore(soft, NOW), true);
+  assert.equal(statusTag(resident(), NOW).text, 'Approved');
 });
