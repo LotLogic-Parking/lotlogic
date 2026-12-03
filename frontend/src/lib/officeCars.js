@@ -34,15 +34,6 @@ export const CAR_STATUS = Object.freeze({
   pass: { key: 'pass', text: 'Parking pass', tone: 'green' },
 });
 
-/** The filter chips' short words, and the Vehicles group titles. */
-export const FILTER_LABELS = Object.freeze({ all: 'All', none: 'No pass', soon: 'Pass ends soon', wait: 'Waiting for you', pass: 'Parking pass' });
-export const GROUP_TITLES = Object.freeze({
-  none: 'No parking pass',
-  soon: `Pass ends within ${ENDS_SOON_MINUTES / 60} hours`,
-  wait: 'Waiting for you',
-  pass: 'Parking pass',
-});
-
 /**
  * Who reads the words. 'office' (the default) is the leasing office: a car
  * waiting on a registration is "Waiting for you". 'lotlogic' is LotLogic's own
@@ -82,11 +73,6 @@ export function carKind(row, now = Date.now()) {
 export function carStatus(row, now = Date.now(), { audience = 'office' } = {}) {
   const status = CAR_STATUS[carKind(row, now)];
   return forLotLogic(audience) && status.key === 'wait' ? { ...status, text: LOTLOGIC_WORDS.wait } : status;
-}
-
-/** A Vehicles group's title ("Waiting for you" for the office, "Waiting for approval" for LotLogic). */
-export function groupTitle(kind, { audience = 'office' } = {}) {
-  return forLotLogic(audience) && kind === 'wait' ? LOTLOGIC_WORDS.wait : GROUP_TITLES[kind];
 }
 
 /** "2:58 PM" today, "Yesterday", else "Mon Nov 23": the day the camera saw the car come in. */
@@ -196,17 +182,6 @@ export function orderedCars(rows, now = Date.now()) {
 export function carCounts(rows, now = Date.now()) {
   const g = groupCars(rows, now);
   return { all: CAR_KINDS.reduce((n, k) => n + g[k].length, 0), none: g.none.length, soon: g.soon.length, wait: g.wait.length, pass: g.pass.length };
-}
-
-/**
- * The filter chips: All, No pass, Pass ends soon, Waiting for you (only when
- * there is one), Parking pass.
- */
-export function filterChips(counts, { audience = 'office' } = {}) {
-  const c = counts || { all: 0, none: 0, soon: 0, wait: 0, pass: 0 };
-  return ['all', 'none', 'soon', 'wait', 'pass']
-    .filter(k => k !== 'wait' || c.wait > 0)
-    .map(k => ({ key: k, label: k === 'wait' && forLotLogic(audience) ? LOTLOGIC_WORDS.wait : FILTER_LABELS[k], count: c[k] ?? 0 }));
 }
 
 /** The search: plate, unit or name (presence.js `matchesSearch`), or the car ("white Honda"). */
