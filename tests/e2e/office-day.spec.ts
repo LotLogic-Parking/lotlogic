@@ -13,8 +13,9 @@
  */
 import path from 'node:path';
 import { test, expect, type Page } from '@playwright/test';
+import AxeBuilder from '@axe-core/playwright';
 import { buildAndServeFrontend } from '../fixtures/buildAndServeFrontend';
-import { DESKTOP, PHONE, WORLD_USE, enter, problems, shoot, type World } from '../fixtures/dashboardWorld';
+import { DESKTOP, PHONE, WORLD_USE, enter, problems, setTheme, settle, shoot, type World } from '../fixtures/dashboardWorld';
 
 const FRONTEND_DIR = path.resolve(__dirname, '../../frontend');
 
@@ -92,6 +93,33 @@ test.describe('Office › day timeline @desktop-only', () => {
       await here.getByRole('button', { name: /^Everyone/ }).click();
       await expectOfficeRules(page);
       await shoot(page, 'office-day-on-property', { world });
+      expectClean(world);
+    });
+  });
+
+  test.describe('1280 px, accessibility', () => {
+    test.use({ viewport: DESKTOP });
+
+    test('no serious accessibility problems on Today, On Property and the car panel, in both themes', async ({ page }) => {
+      const world = await enter(page, server.origin, 'officeCameras');
+      await expect(page.getByTestId('today-day')).toBeVisible({ timeout: 30_000 });
+      const scan = async (label: string) => {
+        for (const theme of ['light', 'dark'] as const) {
+          await setTheme(page, theme);
+          await settle(page, world);
+          const { violations } = await new AxeBuilder({ page }).include('#main-content')
+            .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
+          const blocking = violations.filter((v) => v.impact === 'serious' || v.impact === 'critical')
+            .map((v) => ({ id: v.id, nodes: v.nodes.map((n) => n.target.join(' ')) }));
+          expect(blocking, `${label} · ${theme}`).toEqual([]);
+        }
+      };
+      await page.getByTestId('day-card').filter({ hasText: 'KMD4821' }).click();
+      await expect(page.getByTestId('car-panel')).toBeVisible();
+      await scan('Today with the panel');
+      await switchButton(page, /^On Property/).click();
+      await expect(page.getByTestId('office-on-property')).toBeVisible();
+      await scan('On Property with the panel');
       expectClean(world);
     });
   });
