@@ -149,7 +149,7 @@ export function vehicleLine(row) {
 }
 
 /**
- * Plate, unit or car. Plate and unit match the search as one run of letters
+ * Plate, unit, name or car. Plate and unit match the search as one run of letters
  * and digits. The car matches word by word, each word normalised the same way,
  * so "white civic" finds "white Honda Civic" in either order. A search that
  * normalises to nothing keeps every row.
@@ -158,6 +158,10 @@ export function matchesSearch(row, q) {
   const needle = normalizePlate(q);
   if (!needle) return true;
   if (normalizePlate(row?.plate_text).includes(needle) || normalizeUnit(unitText(row)).includes(needle)) return true;
+  // The name on the pass, as typed, ignoring case and extra spaces ("pat ex" finds "Pat Example").
+  const name = holderName(row).toLowerCase().replace(/\s+/g, ' ');
+  const typed = String(q).trim().toLowerCase().replace(/\s+/g, ' ');
+  if (name && typed && name.includes(typed)) return true;
   const car = normalizePlate(vehicleLine(row));
   if (!car) return false;
   return String(q).split(/\s+/).map(normalizePlate).filter(Boolean).every(word => car.includes(word));

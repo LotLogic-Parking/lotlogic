@@ -19,6 +19,8 @@ import { DocViewerModal } from '../../permits/DocViewerModal.jsx';
 import { EvidenceCard } from '../../permits/Evidence.jsx';
 import { UnitHistory } from '../../permits/UnitHistory.jsx';
 import { ExtendPassSheet, VoidSheet } from '../../permits/sheets.jsx';
+import { AddVehicleSheet, EditPassSheet, GivePassSheet, RestorePassSheet } from '../passes/PassSheets.jsx';
+import { canRestore } from '../../../lib/officePasses.js';
 import { CarGlyph, CheckIcon, Chevron, PeriodIcon } from './Glyphs.jsx';
 
 // ── The picked car (spec 2026-12-02 §4): the same panel on both tabs ──
@@ -34,6 +36,11 @@ import { CarGlyph, CheckIcon, Chevron, PeriodIcon } from './Glyphs.jsx';
 // tow keeps its legal statement there). Extend / End / Remove open the
 // registrations' own sheets. See registration opens the documents and the
 // unit's history here. No money anywhere.
+//
+// The office's full control over a pass (owner, 2026-12-03): Give a parking
+// pass on a car without one (pre-filled with its plate, or with the ended pass
+// of a car that is back), Edit, Add another vehicle (a Resident's unit) and
+// Restore a removed or ended pass, through ../passes/PassSheets.jsx.
 
 // The photo viewer's chip colour for each kind (ui/PhotoViewer `oc-chip is-*`).
 const CHIP_TONE = { res: 'muted', pass: 'wait', nopass: 'none' };
@@ -194,7 +201,7 @@ export function CarPanel({
   const [events, setEvents] = useState(null);
   const [earlierOpen, setEarlierOpen] = useState(false);
   const [regOpen, setRegOpen] = useState(false);
-  const [sheet, setSheet] = useState(null); // 'extend' | 'void'
+  const [sheet, setSheet] = useState(null); // 'extend' | 'void' | 'give' | 'edit' | 'vehicle' | 'restore'
   const [done, setDone] = useState('');
   const [docView, setDocView] = useState(null);
   const docCache = useMemo(() => createDocCache(fetchDocBlob), [propertyId]);
@@ -221,7 +228,7 @@ export function CarPanel({
   const story = useMemo(() => storyRows(car, { events: events || [], boots, now, audience }), [car, events, boots, now, audience]);
   const earlier = useMemo(() => earlierVisits(car, events || [], now), [car, events, now]);
   const waiting = pendingBootFor(car, boots, now);
-  const ids = actionsFor(car, { canRequest, canManage, hasPermitsRow: !!permitsRow, canOpenPass: !!onOpenPass });
+  const ids = actionsFor(car, { canRequest, canManage, hasPermitsRow: !!permitsRow, canOpenPass: !!onOpenPass, canRestore: !!permitsRow && canRestore(permitsRow, now) });
   // The name the header shows ("N Style Towing", not "… LLC").
   const towName = displayPartnerName(property?.partner_name || property?.tow_company_name) || '';
   const desc = describeCar(car.row, permitsRow);
@@ -249,7 +256,11 @@ export function CarPanel({
     else if (id === 'reg') setRegOpen(v => !v);
     else if (id === 'extend') setSheet('extend');
     else if (id === 'end' || id === 'remove') setSheet('void');
+    else if (['give', 'edit', 'vehicle', 'restore'].includes(id)) setSheet(id);
   };
+  // A pass sheet finished: say so here and read the day again.
+  const passDone = (text) => { setSheet(null); setDone(text); refreshAll(); };
+  const passStale = (text) => { setSheet(null); setDone(text); refreshAll(); };
   const unit = String(car.row?.pass?.unit ?? '').trim();
 
   const overlay = (node) => (layer ? createPortal(node, layer) : null);
@@ -351,9 +362,24 @@ export function CarPanel({
             onStale={(text) => { setSheet(null); setDone(text); refreshAll(); }} />,
         )}
         {sheet === 'void' && permitsRow && overlay(
-          <VoidSheet row={permitsRow} propertyName={property?.name || ''} onClose={() => setSheet(null)}
+          <VoidSheet row={permitsRow} propertyName={property?.name || ''} restorable={canManage} onClose={() => setSheet(null)}
             onDone={() => { setSheet(null); setDone(car.resident ? `Removed from ${unit ? `Unit ${unit}` : 'its unit'}.` : 'Parking pass ended. The car must leave or register again.'); refreshAll(); }}
             onStale={(text) => { setSheet(null); setDone(text); refreshAll(); }} />,
+        )}
+        {sheet === 'give' && overlay(
+          <GivePassSheet propertyId={propertyId} propertyName={property?.name || ''}
+            seed={permitsRow ? { ...permitsRow, plate_text: car.plate } : { plate: car.plate }}
+            kind={permitsRow?.kind || 'guest'}
+            onClose={() => setSheet(null)} onDone={passDone} />,
+        )}
+        {sheet === 'edit' && permitsRow && overlay(
+          <EditPassSheet row={permitsRow} onClose={() => setSheet(null)} onDone={passDone} onStale={passStale} />,
+        )}
+        {sheet === 'vehicle' && permitsRow && overlay(
+          <AddVehicleSheet row={permitsRow} propertyId={propertyId} onClose={() => setSheet(null)} onDone={passDone} onStale={passStale} />,
+        )}
+        {sheet === 'restore' && permitsRow && overlay(
+          <RestorePassSheet row={permitsRow} onClose={() => setSheet(null)} onDone={passDone} onStale={passStale} />,
         )}
         {docView && overlay(<DocViewerModal blob={docView.blob} label={docView.label} filename={docView.filename} onClose={() => setDocView(null)} />)}
       </section>

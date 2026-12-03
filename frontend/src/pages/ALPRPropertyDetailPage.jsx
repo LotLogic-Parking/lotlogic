@@ -618,6 +618,10 @@ export function ALPRPropertyDetailPage({
   // (admin / manager) places requests; a viewer or the tow company gets no
   // such button. Same role rule RequestsSection applies to its composer.
   const canRequestTow = ['admin', 'manager'].includes(property?.role);
+  // Full control over every parking pass (owner, 2026-12-03): the office's
+  // admin or manager, and LotLogic's own screen. Never a viewer, never the
+  // tow company's screen (its own "Register a parking pass" stays).
+  const officePassControl = !isTruckPlaza && ((managerOnly && canRequestTow) || lotlogic);
 
   // Every move between sections goes through here: Settings closes, and for
   // the office anything but Passes opens the More menu so the chips are there
@@ -1476,6 +1480,9 @@ export function ALPRPropertyDetailPage({
             title={managerOnly ? 'Registrations' : lotlogic ? 'Approval queue' : simple ? 'Parking passes' : undefined}
             onRows={ppPage ? feeds.takePermitRows : undefined}
             pollMs={ppPage ? 60000 : 0}
+            /* The office (admin / manager) and LotLogic: give, edit, add a
+               vehicle, remove and restore any pass (owner, 2026-12-03). */
+            officeControls={officePassControl}
           />
         </ErrorBoundary>
 
@@ -1648,6 +1655,7 @@ export function ALPRPropertyDetailPage({
                   title="Registered vehicles"
                   initialSegment="approved"
                   onRequestTow={canRequestTow ? requestTow : undefined}
+                  officeControls={officePassControl}
                 />
               )}
             />
@@ -2019,6 +2027,7 @@ export function ALPRPropertyDetailPage({
                 title="Registered vehicles"
                 initialSegment="approved"
                 onRequestTow={canRequestTow ? requestTow : undefined}
+                officeControls={officePassControl}
               />
             )}
           />

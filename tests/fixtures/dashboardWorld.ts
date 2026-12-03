@@ -959,6 +959,145 @@ const API_ROUTES: ApiRoute[] = [
       open_requests: world.requests.filter((r) => r.property_id === p.id && r.status === 'active').map((r) => ({ id: r.id, ref: r.ref, kind: r.kind, plate: r.plate, created_at: r.created_at, expires_at: r.expires_at })),
     });
   }],
+  // ── the office's full control over a pass (lotlogic-backend routers/office_passes.py, feat/office-pass-control) ──
+  ['GET', /^\/apartment\/passes\/unit-vehicles$/, 'passes.unit-vehicles', ({ world, q }) => {
+    const p = inScope(world, q.get('property_id'));
+    if (!p) return detail(404, 'Property not found');
+    const unit = (q.get('unit') ?? '').trim();
+    const live = unitResidents(world, p.id, unit);
+    const limit = unitCap(world, p.id);
+    return ok({ unit, registered: live.length, limit, at_limit: limit != null && live.length >= limit, vehicles: live.map((r) => ({ id: r.id, plate_text: r.plate_text, status: r.status, vehicle: r.vehicle })) });
+  }],
+  ['POST', /^\/apartment\/passes\/resident$/, 'passes.give-resident', ({ world, body }) => {
+    const p = inScope(world, body?.property_id);
+    if (!p || !officeWriter(world, p.id)) return detail(404, 'Property not found');
+    const bad = passFieldsRefusal(body);
+    if (bad) return bad;
+    if (!String(body.holder_name ?? '').trim()) return detail(400, 'holder_name_required');
+    const unit = String(body.unit_number ?? '').trim();
+    if (!unit) return detail(400, 'unit_required');
+    const plate = normPlate(body.plate_text);
+    const taken = liveResidentWithPlate(world, p.id, plate);
+    if (taken) return detail(409, 'plate_already_active', { pass_id: taken.id, status: taken.status, unit_number: taken.unit_number, holder_name: taken.holder_name });
+    const over = limitRefusal(world, p.id, unit, body);
+    if (over) return over;
+    const row = addResident(world, p, { plate_text: plate, back_plate: body.back_plate ? normPlate(body.back_plate) : null, holder_name: String(body.holder_name).trim(), unit_number: unit,
+      phone: body.phone ?? null, email: body.email ?? null, vehicle_make: body.vehicle_make, vehicle_model: body.vehicle_model, vehicle_color: String(body.vehicle_color).toLowerCase() });
+    return ok({ kind: 'resident', pass: passOut(world, 'resident', row), unit_vehicles: unitVehicles(world, p.id, unit) });
+  }],
+  ['POST', /^\/apartment\/passes\/resident\/([^/]+)\/vehicles$/, 'passes.add-vehicle', ({ world, body, m }) => {
+    const src = world.residents.find((r) => r.id === m[1]);
+    if (!src || !inScope(world, src.property_id) || !officeWriter(world, src.property_id)) return detail(404, 'Pass not found');
+    const bad = passFieldsRefusal(body);
+    if (bad) return bad;
+    const plate = normPlate(body.plate_text);
+    const taken = liveResidentWithPlate(world, src.property_id, plate);
+    if (taken) return detail(409, 'plate_already_active', { pass_id: taken.id, status: taken.status, unit_number: taken.unit_number, holder_name: taken.holder_name });
+    const over = limitRefusal(world, src.property_id, src.unit_number, body);
+    if (over) return over;
+    const p = inScope(world, src.property_id)!;
+    const row = addResident(world, p, { plate_text: plate, back_plate: body.back_plate ? normPlate(body.back_plate) : null, holder_name: src.holder_name, unit_number: src.unit_number,
+      phone: src.phone, email: src.email, vehicle_make: body.vehicle_make, vehicle_model: body.vehicle_model, vehicle_color: String(body.vehicle_color).toLowerCase() });
+    return ok({ kind: 'resident', pass: passOut(world, 'resident', row), unit_vehicles: unitVehicles(world, p.id, src.unit_number), source_pass_id: src.id });
+  }],
+  ['POST', /^\/apartment\/passes\/guest$/, 'passes.give-guest', ({ world, body }) => {
+    const p = inScope(world, body?.property_id);
+    if (!p || !officeWriter(world, p.id)) return detail(404, 'Property not found');
+    const bad = passFieldsRefusal(body);
+    if (bad) return bad;
+    if (!String(body.visitor_name ?? '').trim()) return detail(400, 'visitor_name_required');
+    if (!String(body.host_unit ?? '').trim()) return detail(400, 'unit_required');
+    const until = endFrom(world, body);
+    if ('detail' in (until as Row)) return { status: 400, json: until };
+    const plate = normPlate(body.plate_text);
+    const live = world.guests.find((g) => g.property_id === p.id && g.plate_text === plate && g.status === 'active' && String(g.valid_until) > world.now.toISOString());
+    if (live) return detail(409, 'visitor_pass_active', { pass_id: live.id, valid_until: live.valid_until });
+    const at = world.now.toISOString();
+    const row = guest(p, 100 + world.guests.length, {
+      plate_text: plate, back_plate: body.back_plate ? normPlate(body.back_plate) : null, host_unit: String(body.host_unit).trim(), visitor_name: String(body.visitor_name).trim(),
+      created_at: at, valid_from: at, valid_until: (until as { iso: string }).iso, phone: body.phone ?? null, email: body.email ?? null,
+      vehicle_make: body.vehicle_make, vehicle_model: body.vehicle_model, vehicle_color: String(body.vehicle_color).toLowerCase(), reviewed_at: at, reviewed_by: world.authMe.email,
+    });
+    row.id = uid(71, world.guests.length + 1);
+    world.guests.push(row);
+    coverPresence(world, row);
+    return ok({ kind: 'guest', pass: passOut(world, 'guest', row) });
+  }],
+  ['PATCH', /^\/apartment\/passes\/(resident|guest)\/([^/]+)$/, 'passes.edit', ({ world, body, m }) => {
+    const [, kind, id] = m;
+    const row: Row | undefined = (kind === 'resident' ? world.residents : world.guests).find((r) => r.id === id);
+    if (!row || !inScope(world, row.property_id) || !officeWriter(world, row.property_id)) return detail(404, 'Pass not found');
+    if (row.status === 'void') return detail(409, 'pass_is_void');
+    const fields = Object.keys(body ?? {}).filter((k) => k !== 'override_unit_limit');
+    if (!fields.length) return detail(422, 'no_changes');
+    const other = kind === 'resident' ? ['host_unit', 'visitor_name', 'valid_until'] : ['unit_number', 'holder_name'];
+    const wrong = fields.filter((f) => other.includes(f));
+    if (wrong.length) return detail(400, 'field_not_editable', { fields: wrong });
+    if ('plate_text' in body) {
+      const plate = normPlate(body.plate_text);
+      if (plate.length < 2) return detail(400, 'plate_invalid');
+      const taken = kind === 'resident' ? liveResidentWithPlate(world, row.property_id, plate, row.id) : undefined;
+      if (taken) return detail(409, 'plate_already_active', { pass_id: taken.id, status: taken.status, unit_number: taken.unit_number, holder_name: taken.holder_name });
+      row.plate_text = plate;
+    }
+    let unitChanged = false;
+    if (kind === 'resident' && 'unit_number' in body && String(body.unit_number).trim() !== row.unit_number) {
+      const unit = String(body.unit_number ?? '').trim();
+      if (!unit) return detail(400, 'unit_required');
+      const over = limitRefusal(world, row.property_id, unit, body);
+      if (over) return over;
+      row.unit_number = unit; unitChanged = true;
+    }
+    if ('valid_until' in body) {
+      const until = endFrom(world, { valid_until: body.valid_until });
+      if ('detail' in (until as Row)) return { status: 400, json: until };
+      row.valid_until = (until as { iso: string }).iso;
+      if (row.status === 'expired') row.status = 'active';
+    }
+    for (const f of ['holder_name', 'visitor_name', 'host_unit', 'vehicle_make', 'vehicle_model', 'phone', 'email']) if (f in body) row[f] = body[f] === '' ? null : body[f];
+    if ('vehicle_color' in body) row.vehicle_color = String(body.vehicle_color).toLowerCase();
+    if ('back_plate' in body) row.back_plate = body.back_plate ? normPlate(body.back_plate) : null;
+    row.vehicle = vehicleText(row.vehicle_color, row.vehicle_make, row.vehicle_model);
+    row.reviewed_by = world.authMe.email; row.reviewed_at = world.now.toISOString();
+    syncTables(world, kind, row);
+    return ok({ kind, pass: passOut(world, kind, row), unit_vehicles: unitChanged ? unitVehicles(world, row.property_id, row.unit_number) : null });
+  }],
+  ['POST', /^\/apartment\/passes\/(resident|guest)\/([^/]+)\/void$/, 'passes.void', ({ world, m }) => {
+    const [, kind, id] = m;
+    const row: Row | undefined = (kind === 'resident' ? world.residents : world.guests).find((r) => r.id === id);
+    if (!row || !inScope(world, row.property_id) || !officeWriter(world, row.property_id)) return detail(404, 'Pass not found');
+    row.status = 'void'; if (kind === 'resident') row.active = false;
+    row.reviewed_by = world.authMe.email; row.reviewed_at = world.now.toISOString();
+    syncTables(world, kind, row);
+    return ok({ id: row.id, status: row.status, reviewed_by: row.reviewed_by, reviewed_at: row.reviewed_at });
+  }],
+  ['POST', /^\/apartment\/passes\/(resident|guest)\/([^/]+)\/restore$/, 'passes.restore', ({ world, body, m }) => {
+    const [, kind, id] = m;
+    const row: Row | undefined = (kind === 'resident' ? world.residents : world.guests).find((r) => r.id === id);
+    if (!row || !inScope(world, row.property_id) || !officeWriter(world, row.property_id)) return detail(404, 'Pass not found');
+    if (kind === 'resident') {
+      if (!['void', 'rejected'].includes(row.status) && row.active !== false) return detail(409, 'pass_not_removed', { status: row.status });
+      const taken = liveResidentWithPlate(world, row.property_id, row.plate_text, row.id);
+      if (taken) return detail(409, 'plate_already_active', { pass_id: taken.id, status: taken.status, unit_number: taken.unit_number, holder_name: taken.holder_name });
+      const over = limitRefusal(world, row.property_id, row.unit_number, body ?? {});
+      if (over) return over;
+      row.status = 'approved'; row.active = true; row.reject_reason = null;
+    } else {
+      if (['towed', 'revoked'].includes(row.status)) return detail(409, 'pass_not_restorable', { status: row.status });
+      if (['active', 'pending'].includes(row.status) && String(row.valid_until) > world.now.toISOString()) return detail(409, 'pass_not_removed', { status: row.status });
+      if (!(String(row.valid_until) > world.now.toISOString())) {
+        const until = endFrom(world, body ?? {});
+        if ('detail' in (until as Row)) return { status: 400, json: until };
+        row.valid_until = (until as { iso: string }).iso;
+      }
+      row.status = 'active'; row.reject_reason = null;
+    }
+    row.reviewed_by = world.authMe.email; row.reviewed_at = world.now.toISOString();
+    syncTables(world, kind, row);
+    coverPresence(world, row);
+    return ok({ kind, pass: passOut(world, kind, row), unit_vehicles: kind === 'resident' ? unitVehicles(world, row.property_id, row.unit_number) : null });
+  }],
+
   ['POST', /^\/apartment\/passes\/(resident|guest)\/([^/]+)\/(approve|reject)$/, 'passes.review', ({ world, body, m }) => {
     const [, kind, id, action] = m;
     const row = (kind === 'resident' ? world.residents : world.guests).find((r) => r.id === id);
@@ -1237,11 +1376,87 @@ function timelineFor(world: World, p: PropertySeed, plate: string): Row[] {
   return events.sort((a, b) => b.at.localeCompare(a.at));
 }
 
+// ── The office's pass writes (routers/office_passes.py), shared by the routes above ──
+/** Writers: the owner and admin / manager members (a viewer gets the stranger's 404). */
+function officeWriter(world: World, id: string): boolean {
+  return world.authMe?.is_platform_admin || ['admin', 'manager'].includes(officeRole(world, id));
+}
+/** `properties.max_vehicles_per_unit` (the PostgREST row the page reads), else 2 as seeded. */
+function unitCap(world: World, id: string): number | null {
+  const row = (world.tables.properties ?? []).find((r) => r.id === id);
+  return row && 'max_vehicles_per_unit' in row ? row.max_vehicles_per_unit : 2;
+}
+function unitResidents(world: World, id: string, unit: string): Row[] {
+  const u = String(unit ?? '').trim().toUpperCase();
+  return world.residents.filter((r) => r.property_id === id && (r as Row).active !== false && ['pending', 'approved'].includes(r.status) && r.unit_number.trim().toUpperCase() === u);
+}
+function unitVehicles(world: World, id: string, unit: string): Row {
+  const registered = unitResidents(world, id, unit).length;
+  const limit = unitCap(world, id);
+  return { unit, registered, limit, over_limit: limit != null && registered > limit };
+}
+/** 409 unit_vehicle_limit unless the body overrides it (`registered` is the count before this write). */
+function limitRefusal(world: World, id: string, unit: string, body: Row): Reply | null {
+  const limit = unitCap(world, id);
+  const registered = unitResidents(world, id, unit).length;
+  if (limit != null && registered >= limit && body?.override_unit_limit !== true) return detail(409, 'unit_vehicle_limit', { limit, registered, unit });
+  return null;
+}
+function liveResidentWithPlate(world: World, id: string, plate: string, exclude?: string): Row | undefined {
+  return world.residents.find((r) => r.property_id === id && r.id !== exclude && (r as Row).active !== false && ['pending', 'approved'].includes(r.status) && r.plate_text === plate);
+}
+const COLORS = ['white', 'black', 'gray', 'silver', 'blue', 'red', 'green', 'brown', 'beige', 'gold', 'orange', 'yellow', 'purple', 'other'];
+function passFieldsRefusal(body: Row): Reply | null {
+  const plate = normPlate(body?.plate_text);
+  if (plate.length < 2) return detail(400, 'plate_invalid');
+  if (body?.back_plate && normPlate(body.back_plate) === plate) return detail(400, 'back_plate_same_as_front');
+  const missing = ['vehicle_make', 'vehicle_model', 'vehicle_color'].filter((f) => !String(body?.[f] ?? '').trim());
+  if (missing.length) return detail(400, 'vehicle_required', { missing });
+  if (!COLORS.includes(String(body.vehicle_color).toLowerCase())) return detail(400, 'vehicle_color_invalid');
+  return null;
+}
+/** `valid_until` or `hours` (exactly one), in the future, at most 365 days out. */
+function endFrom(world: World, body: Row): { iso: string } | Row {
+  const hasUntil = body?.valid_until != null; const hasHours = body?.hours != null;
+  if (!hasUntil && !hasHours) return { detail: 'end_time_required' };
+  if (hasUntil && hasHours) return { detail: 'end_time_ambiguous' };
+  const now = world.now.getTime();
+  if (hasHours) {
+    const h = Number(body.hours);
+    if (!Number.isInteger(h) || h < 1 || h > 8760) return { detail: 'hours_out_of_range', min: 1, max: 8760 };
+    return { iso: new Date(now + h * HOUR).toISOString() };
+  }
+  const t = Date.parse(body.valid_until);
+  if (!(t > now)) return { detail: 'valid_until_in_past' };
+  if (t - now > 365 * DAY) return { detail: 'valid_until_too_far', max_days: 365 };
+  return { iso: new Date(t).toISOString() };
+}
+function addResident(world: World, p: PropertySeed, o: Row): ResidentRow {
+  const at = world.now.toISOString();
+  const row = resident(p, 100 + world.residents.length, { ...o, created_at: at, status: 'approved' } as any) as ResidentRow & Row;
+  row.id = uid(70, world.residents.length + 1);
+  row.reviewed_at = at; row.reviewed_by = world.authMe.email; row.has_id = false; row.has_lease = false; row.has_plate = false; row.has_registration = false;
+  (row as Row).active = true;
+  world.residents.push(row);
+  coverPresence(world, row);
+  return row;
+}
+/** The pass object the routes answer: the permits row's shape, with `active` on a resident. */
+function passOut(world: World, kind: string, row: Row): Row {
+  const { property_id: _p, ...out } = row;
+  return kind === 'resident' ? { ...out, active: row.active !== false } : out;
+}
+/** A car on the property whose plate just got (or got back) a pass now shows it, as the next presence read would. */
+function coverPresence(world: World, row: Row) {
+  const here = world.presence[row.property_id]?.on_property ?? [];
+  for (const s of here) if (s.plate === row.plate_text) { s.pass = passCover(row as ResidentRow, world.now); s.state = 'registered'; }
+}
+
 /** Keep the PostgREST copies of a reviewed pass in step with the permits list. */
 function syncTables(world: World, kind: string, row: Row) {
   const table = world.tables[kind === 'resident' ? 'resident_plates' : 'visitor_passes'];
   const t = table?.find((r) => r.id === row.id);
-  if (t) Object.assign(t, { status: row.status, reviewed_at: row.reviewed_at, reviewed_by: row.reviewed_by, valid_from: row.valid_from ?? t.valid_from, valid_until: row.valid_until ?? t.valid_until, ...(kind === 'resident' ? { active: row.status !== 'rejected' } : {}) });
+  if (t) Object.assign(t, { status: row.status, reviewed_at: row.reviewed_at, reviewed_by: row.reviewed_by, valid_from: row.valid_from ?? t.valid_from, valid_until: row.valid_until ?? t.valid_until, ...(kind === 'resident' ? { active: !['rejected', 'void'].includes(row.status) } : {}) });
   world.ops.registrations = [...world.residents, ...world.guests].filter((r) => r.status === 'pending').map((r) => ({ property_id: r.property_id, created_at: r.created_at }));
 }
 

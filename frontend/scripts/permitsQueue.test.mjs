@@ -1183,3 +1183,11 @@ test('proof of insurance: the address line falls back when the address or the un
   assert.equal(insuranceAddressLine('', '12B'), 'Should show the address here, unit 12B');
   assert.equal(insuranceAddressLine(null, null), 'Should show the address here');
 });
+
+test('search finds a pass by the name on it, as typed, ignoring case and extra spaces', () => {
+  const [long] = rowsOf([longTerm('n1', { plate_text: 'ABC1234', unit_number: '214', holder_name: 'Pat  Example' })]);
+  for (const q of ['pat', 'EXAMPLE', 'pat example', ' Pat Example ']) assert.equal(matchesSearch(long, q), true, q);
+  assert.equal(matchesSearch(long, 'zoe'), false);
+  const [short] = rowsOf([], [shortTerm('n2', { visitor_name: 'Jordan Monroe' })]);
+  assert.equal(matchesSearch(short, 'monroe'), true);
+});

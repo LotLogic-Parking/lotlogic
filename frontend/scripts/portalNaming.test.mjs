@@ -89,6 +89,9 @@ const TARGET_FILES = [
   'src/lib/dayTimeline.js',
   'src/lib/onProperty.js',
   'src/lib/carStory.js',
+  // The office's full control over a pass (owner, 2026-12-03): the pure half.
+  // Its sheets are src/pages/office/passes/ (under src/pages/office below).
+  'src/lib/officePasses.js',
 ];
 
 // The office-dashboard exception (owner, 2026-12-02; CLAUDE.md "User-facing
@@ -102,8 +105,9 @@ export const OFFICE_DASHBOARD_FILES = [
   'src/lib/dayTimeline.js',
   'src/lib/onProperty.js',
   'src/lib/carStory.js',
+  'src/lib/officePasses.js',
 ];
-export const OFFICE_DASHBOARD_DIRS = ['src/pages/office/day'];
+export const OFFICE_DASHBOARD_DIRS = ['src/pages/office/day', 'src/pages/office/passes'];
 const OFFICE_WORDS = /\b(permanent|temporary|driver)s?\b/i;
 const OFFICE_PASS_WORDS = /\b(visitor|guest|resident)s?\s+pass(es)?\b/i;
 

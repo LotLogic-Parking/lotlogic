@@ -124,13 +124,18 @@ test('earlierVisits: other sessions before this one; "first time" only when the 
   assert.equal(earlierLabel(1, true), 'Hide earlier visits');
 });
 
-test('actionsFor: only actions that exist, in order; never "Give a parking pass"', () => {
+test('actionsFor: only actions that exist, in order; the office has full control over a pass', () => {
   const all = { canRequest: true, canManage: true, hasPermitsRow: true, canOpenPass: true };
-  assert.deepEqual(actionsFor(noPass, all), ['photo', 'hold', 'tow']);
-  assert.deepEqual(actionsFor(visitor, all), ['extend', 'end', 'hold', 'tow']);
+  assert.deepEqual(actionsFor(noPass, all), ['give', 'photo', 'hold', 'tow']);
+  assert.deepEqual(actionsFor(noPass, { ...all, canRestore: true }), ['give', 'restore', 'photo', 'hold', 'tow']);
+  assert.deepEqual(actionsFor(noPass, { ...all, hasPermitsRow: false, canRestore: true }), ['give', 'photo', 'hold', 'tow'], 'Restore needs the old registration');
+  assert.deepEqual(actionsFor(noPass, { canRequest: true }), ['photo', 'hold', 'tow'], 'no Give without the right to manage');
+  assert.deepEqual(actionsFor(visitor, all), ['extend', 'edit', 'end', 'hold', 'tow']);
   assert.deepEqual(actionsFor(visitor, { ...all, hasPermitsRow: false }), ['hold', 'tow']);
-  assert.deepEqual(actionsFor(resident, all), ['reg', 'hold', 'tow', 'remove']);
-  assert.deepEqual(actionsFor(mk('P1', 30, pass('1', 600, { status: 'pending' })), all), ['hold', 'tow', 'open']);
+  assert.deepEqual(actionsFor(resident, all), ['reg', 'edit', 'vehicle', 'hold', 'tow', 'remove']);
+  assert.deepEqual(actionsFor(mk('P1', 30, pass('1', 600, { status: 'pending' })), all), ['edit', 'hold', 'tow', 'open']);
+  assert.equal(actionCopy('give').label, 'Give a parking pass');
+  assert.equal(actionCopy('vehicle').label, 'Add another vehicle');
   assert.deepEqual(actionsFor(left, all), []);
   assert.deepEqual(actionsFor(noPass, {}), []);
   assert.deepEqual(actionsFor(resident, { hasPermitsRow: true }), ['reg']);

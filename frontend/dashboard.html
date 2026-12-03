@@ -5382,6 +5382,27 @@
       position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
       overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
     }
+    /* ── The office's pass sheets (src/pages/office/passes/PassSheets.jsx) ── */
+    .opx-chips-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .opx-optional { font-weight: 500; color: var(--text-muted); }
+    .opx-mono { font-family: 'DM Mono', ui-monospace, 'Courier New', monospace; letter-spacing: .08em; text-transform: uppercase; }
+    .opx-sub { margin-top: 4px; }
+    .opx-note { margin: 0; font-size: 15px; line-height: 1.45; color: var(--text-secondary); }
+    .opx-unit-now {
+      margin: 0; padding: 10px 12px; border-radius: 10px; font-size: 15px; font-weight: 600; line-height: 1.4;
+      background: var(--bg-inset); border: 1px solid var(--border); color: var(--text-primary);
+    }
+    .opx-unit-now.is-over { border-color: var(--red); background: rgba(239,68,68,.08); }
+    .opx-footwrap { display: flex; flex-direction: column; gap: 8px; }
+    .opx-error { margin: 0; }
+    .opx-foot { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+    .opx-foot .pq-btn { flex: 1 1 140px; min-height: 48px; }
+    .opx-limit { display: flex; flex-direction: column; gap: 8px; }
+    .opx-limit-q { margin: 0; font-size: 16px; font-weight: 800; line-height: 1.4; color: var(--text-primary); }
+    .opx-limit-q:focus { outline: none; }
+    .opx-limit-why { margin: 0; font-size: 13px; color: var(--text-muted); }
+    .pq-titlebar { display: flex; align-items: flex-end; gap: 8px 12px; flex-wrap: wrap; }
+    .pq-give { margin-left: auto; }
     /* ══ end Sheet / PlateInput / Register a parking pass ══ */
 
   </style>

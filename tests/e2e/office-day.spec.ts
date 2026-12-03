@@ -64,7 +64,7 @@ test.describe('Office › day timeline @desktop-only', () => {
       await expect(panel.locator('.od-panel-plate')).toHaveText('KMD4821');
       await expect(panel.getByRole('region', { name: 'What happened' })).toContainText('Came in');
       await expect(panel.getByRole('region', { name: 'What you can do' })).toContainText('Request a tow');
-      await expect(panel).not.toContainText('Give a parking pass');
+      await expect(panel.getByRole('region', { name: 'What you can do' })).toContainText('Give a parking pass');   // the office gives one from here
       await expectOfficeRules(page);
       await shoot(page, 'office-day-today', { world });
       expectClean(world);

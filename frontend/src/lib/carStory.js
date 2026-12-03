@@ -359,6 +359,10 @@ export function actionCopy(id, { towName = '' } = {}) {
     reg: { label: 'See registration', line: 'The car’s unit, documents and contact.' },
     remove: { label: 'Remove from the unit', line: 'Use this when the car no longer belongs to the unit.' },
     open: { label: 'Open in Registrations', line: 'Approve or deny it where the registrations are.' },
+    give: { label: 'Give a parking pass', line: 'As a Resident or a Visitor, starting now.' },
+    edit: { label: 'Edit the parking pass', line: 'Change the plate, the car, the name, the unit or the contact.' },
+    vehicle: { label: 'Add another vehicle', line: 'A parking pass for one more car at the same unit.' },
+    restore: { label: 'Restore the parking pass', line: 'Bring back the parking pass that was removed or ended.' },
   };
   return copy[id] || null;
 }
@@ -366,31 +370,39 @@ export function actionCopy(id, { towName = '' } = {}) {
 /**
  * The actions for a car, in order (spec §4.5), only those that exist and the
  * viewer may use. `caps`: `{canRequest}` (hold / tow / photo: admin or
- * manager), `{canManage}` (extend / end / remove), `{hasPermitsRow}` (the
- * extend and void sheets need the registration's row), `{canOpenPass}`.
- * "Give a parking pass" is never offered: there is no office route for it.
+ * manager), `{canManage}` (give / edit / add a vehicle / extend / end /
+ * remove / restore: the office's full control over a pass, owner 2026-12-03),
+ * `{hasPermitsRow}` (every sheet but Give needs the registration's row),
+ * `{canOpenPass}`, `{canRestore}` (the car's last pass was removed or ended
+ * and can come back).
  */
-export function actionsFor(car, { canRequest = false, canManage = false, hasPermitsRow = false, canOpenPass = false } = {}) {
+export function actionsFor(car, { canRequest = false, canManage = false, hasPermitsRow = false, canOpenPass = false, canRestore = false } = {}) {
   if (!car || !car.here) return [];
   const ids = [];
   const req = (...xs) => { if (canRequest) ids.push(...xs); };
+  const manage = canManage && hasPermitsRow;
   if (car.resident) {
     if (hasPermitsRow || canOpenPass) ids.push('reg');
+    if (manage) ids.push('edit');
+    if (manage && !car.pending) ids.push('vehicle');
     req('hold', 'tow');
-    if (canManage && hasPermitsRow && !car.pending) ids.push('remove');
+    if (manage && !car.pending) ids.push('remove');
     return ids;
   }
   if (car.kind === 'pass' && car.pending) {
+    if (manage) ids.push('edit');
     req('hold', 'tow');
     if (canOpenPass) ids.push('open');
     return ids;
   }
   if (car.kind === 'pass') {
     const status = car.row?.pass?.status;
-    if (canManage && hasPermitsRow && (status === 'active' || status === 'approved')) ids.push('extend', 'end');
+    if (manage && (status === 'active' || status === 'approved')) ids.push('extend', 'edit', 'end');
     req('hold', 'tow');
     return ids;
   }
+  if (canManage) ids.push('give');
+  if (manage && canRestore) ids.push('restore');
   req('photo', 'hold', 'tow');
   return ids;
 }

@@ -96,8 +96,9 @@ follows the R5 mockup the owner approved (spec
   do**: only actions that exist today. Ask for a photo, Hold this car and Request a tow open the
   Requests composer with the plate (the tow's legal statement stays there); Extend and End the
   parking pass, and Remove from the unit, open the registrations' own sheets; See registration
-  shows the contact, documents and the unit's history. "Give a parking pass" is not offered: the
-  office has no route to create one.
+  shows the contact, documents and the unit's history. Since 2026-12-03 the panel also has the
+  office's full control over a pass (below): Give a parking pass on a car without one, Edit the
+  parking pass, Add another vehicle (a Resident's unit) and Restore the parking pass.
 - **The photo viewer** (`src/ui/PhotoViewer.jsx`, pure half `src/lib/photoViewer.js`): every
   office photo is a button (`PhotoFrame` with `onOpen`) that opens it full screen: the plate, its
   status, the camera and the time across the top, ‹ › and Left / Right, a swipe on a phone, zoom,
@@ -357,6 +358,26 @@ The owner approved the R5 mockups (desktop and phone) and asked to build them wi
 | 5 | Boot answers read Enforce / Do not enforce, both asked once, no Undo. | The owner's words; the server makes an answer final. |
 | 6 | More sits beside the switch on both tabs. | Registrations, Requests and Settings stay one tap away now that Vehicles' foot button is gone. |
 
+## Changes on 2026-12-03 (full control over a pass), and why
+
+The owner: "the office should have complete control over a pass adding removing anything else,
+adding another vehicle to a resident pass". The backend routes are
+`lotlogic-backend/routers/office_passes.py` (branch `feat/office-pass-control`); the sheets are
+`src/pages/office/passes/PassSheets.jsx`, their pure half `src/lib/officePasses.js`.
+
+| Where | What the office can do |
+|---|---|
+| The car panel (Today and On Property) | A car with no parking pass: **Give a parking pass** (Resident or Visitor, the plate filled in; a car whose pass ended gets its old details). A Resident: **Edit**, **Add another vehicle**, **Remove from the unit**. A Visitor: **Extend**, **Edit**, **End**. A car whose pass was removed: **Restore**. |
+| Registrations (More → Registrations; LotLogic: More → Parking passes) | **Give a parking pass** at the top. Search finds any pass by **plate, unit or name**, on the lot or not. Each pass's ⋯ menu: **Edit…**, **Add another vehicle…** (Resident), **Extend…** (Visitor), **Remove…** (asked once, says it can be restored), and in Denied / History **Restore…**. |
+
+- A Visitor's pass ends when the office says: 4 hours to 30 days, or any date up to 365 days.
+  Edit makes it longer or shorter, not capped at 72 hours.
+- Over a unit's limit the server refuses first; the sheet then says "Unit 214 already has 1 of 1
+  vehicle. Add this one anyway?" and sends again with the override only on yes. Add another vehicle
+  shows the unit's count before the office starts.
+- Only an admin or manager of the property, and LotLogic's screen, get these controls. A viewer and
+  the tow company's screen do not.
+
 ## Open questions
 
 - The office can no longer add a property itself. Confirm LotLogic adds
@@ -368,7 +389,7 @@ The owner approved the R5 mockups (desktop and phone) and asked to build them wi
   admins see now and only at Stevenson's, still uses its old words.
   Decide whether it changes too.
 - The day timeline's open questions (Undo for boot answers, the hold / tow / photo hand-off,
-  Give a parking pass, durations of long stays, where Today's tools sit, properties without
+  durations of long stays, where Today's tools sit, properties without
   coordinates) are in the spec's §9, each with the default that shipped.
 - `/apartment/passes/presence` returns at most 20 cars that left in the last 24 hours. When it
   returns 20, Today hides every count of cars that left ("· 9 left", "18 here at 3 PM") rather
