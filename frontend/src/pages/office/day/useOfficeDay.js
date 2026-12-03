@@ -80,9 +80,14 @@ export function useOfficeDay(propertyId, { enabled = true, cameras } = {}) {
     loadPresence(); loadBoots(); loadRequests(); loadPermits();
   }, [loadPresence, loadBoots, loadRequests, loadPermits]);
 
+  // A new property starts empty; turning the reads off and on again (the
+  // office opening More and coming back) keeps what was shown while it reads.
   useEffect(() => {
     setPresence(null); setPresenceFailed(false); setBoots(null); setRequests(null); setPermits(null);
     bootsLoaded.current = false;
+  }, [propertyId]);
+
+  useEffect(() => {
     if (!on) return undefined;
     loadPresence(); loadBoots(); loadRequests(); loadPermits();
     const fast = setInterval(() => { if (visible()) loadPresence(); }, PRESENCE_MS);

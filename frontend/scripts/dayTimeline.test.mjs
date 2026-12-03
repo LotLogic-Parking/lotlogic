@@ -2,8 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  EXITS_CAP, allCars, capHit, chips, countsLine, dayCars, emptyPeriodLine, fitsFilter, flatOrder, headline, hereAt,
-  periodCounts, periodGroups, readout, residentsLine, ribbonHours, stillToCome,
+  EXITS_CAP, allCars, capHit, chips, countsLine, dayCars, earlierName, emptyPeriodLine, fitsFilter, flatOrder, headline, hereAt,
+  hereCapHit, hereTotal, laterWord, periodCounts, periodGroups, readout, residentsLine, ribbonHours, stillToCome,
 } from '../src/lib/dayTimeline.js';
 
 const NOW = Date.parse('2026-12-01T23:37:00Z'); // Tue 6:37 PM in Charlotte
@@ -79,7 +79,10 @@ test('period headings and the folded residents line', () => {
   assert.deepEqual(periodCounts(y), { lead: '1 visitor still here', tail: '' });
   assert.deepEqual(periodCounts(aft), { lead: '3 visitors came in', tail: '1 resident' });
   assert.equal(residentsLine(aft), '1 resident came in · 1 left');
-  assert.equal(residentsLine(aft, { capped: true }), '1 resident came in');
+  // Capped: cars that left may be missing, so only the cars still here are counted.
+  assert.equal(residentsLine(aft, { capped: true }), '0 residents still here');
+  assert.deepEqual(periodCounts(aft, { capped: true }), { lead: '2 visitors still here', tail: '' });
+  assert.equal(emptyPeriodLine(groups.find(g => g.period.key === 'overnight'), { capped: true }), 'No visitors still here came in overnight.');
   assert.equal(residentsLine(aft, { q: '4932' }), '1 resident matches');
   const over = groups.find(g => g.period.key === 'overnight');
   assert.equal(emptyPeriodLine(over), 'No visitors came in overnight.');
@@ -151,4 +154,50 @@ test('nothing here ever carries a camera name', () => {
   const cars = dayCars(presence, NOW);
   const text = JSON.stringify([headline(cars), countsLine(cars), readout(null, { cars, all: allCars(presence, NOW), now: NOW }).title]);
   assert.doesNotMatch(text, /camera/i);
+});
+
+test('headline with no visitor here', () => {
+  assert.equal(headline([]), 'No visitors on the property.');
+  assert.equal(headline(dayCars(presence, NOW).filter(c => c.resident)), 'No visitors on the property.');
+});
+
+test('countsLine and readout when the exit cap is hit never say how many came in', () => {
+  const cars = dayCars(presence, NOW);
+  const all = allCars(presence, NOW);
+  assert.deepEqual(countsLine(cars, { capped: true }), { lead: '4 visitors here now', tail: '2 residents' });
+  const morning = readout({ period: 'morning' }, { cars, all, now: NOW, capped: true });
+  assert.equal(morning.resText, '');
+  const h16 = readout({ hour: 14 }, { cars, all, now: NOW, capped: true });
+  assert.deepEqual(h16.lines.map(c => c.plate), ['KCR5203']);  // RZT4410 left
+  assert.equal(readout({ hour: 13 }, { cars, all, now: NOW, capped: true }).emptyText, 'No visitors still here came in.');
+});
+
+test('hereTotal and hereCapHit use counts.on_property past the 200-row cap', () => {
+  assert.equal(hereTotal(null), null);
+  assert.equal(hereTotal(presence), 6);
+  assert.equal(hereCapHit(presence), false);
+  const capped = { ...presence, counts: { on_property: 240 } };
+  assert.equal(hereTotal(capped), 240);
+  assert.equal(hereCapHit(capped), true);
+  // A stale count never undercounts the list.
+  assert.equal(hereTotal({ ...presence, counts: { on_property: 2 } }), 6);
+});
+
+test('cars here from before yesterday: the group is Earlier, the readout names the oldest day', () => {
+  const old = { ...presence, on_property: [...presence.on_property, here('OLD2222', at(-72, 0))] };  // Sat Nov 28
+  const cars = dayCars(old, NOW);
+  assert.equal(earlierName(dayCars(presence, NOW), NOW), 'Yesterday');
+  assert.equal(earlierName(cars, NOW), 'Earlier');
+  const g = periodGroups(cars, NOW_MIN, NOW)[0];
+  assert.equal(g.period.key, 'yesterday');
+  assert.equal(g.period.name, 'Earlier');
+  assert.equal(emptyPeriodLine({ ...g, cars: [], visitors: [], residents: [] }), 'No visitors from before today are still here.');
+  const y = readout({ period: 'yesterday' }, { cars, all: allCars(old, NOW), now: NOW });
+  assert.equal(y.title, 'Earlier · since Saturday, November 28');
+  assert.equal(y.sub, '2 visitors still here');
+});
+
+test('laterWord: tonight only in the evening', () => {
+  assert.equal(laterWord(Date.parse(at(21, 12)), NOW), 'tonight');
+  assert.equal(laterWord(Date.parse(at(15, 10)), Date.parse(at(14, 30))), 'today');
 });

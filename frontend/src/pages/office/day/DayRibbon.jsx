@@ -1,7 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { fmtETClock } from '../../../lib/holdTime.js';
-import { PERIODS, clockLabel } from '../../../lib/dayParts.js';
-import { fitsFilter, fitsQuery } from '../../../lib/dayTimeline.js';
+import { PERIODS, clockLabel, periodParts } from '../../../lib/dayParts.js';
+import { earlierName, fitsFilter, fitsQuery } from '../../../lib/dayTimeline.js';
 import { words } from '../../../lib/carIdentity.js';
 import { CarGlyph, PeriodIcon } from './Glyphs.jsx';
 
@@ -34,7 +34,7 @@ function Pin({ car, dim, picked }) {
 }
 
 export function DayRibbon({
-  cars, hours, groups, nowMin, now, sun, shade, filter, q, picked, focus, onHover, onPickHour, onPickPeriod, onNow, readoutBox,
+  cars, hours, groups, nowMin, now, sun, shade, filter, q, picked, focus, onHover, onPickHour, onPickPeriod, onNow, readoutBox, capped = false,
 }) {
   const W = words();
   const scrollRef = useRef(null);
@@ -46,6 +46,9 @@ export function DayRibbon({
   const yesterday = cars.filter(c => c.enteredMin < 0);
   const yVis = yesterday.filter(c => !c.resident);
   const groupOf = (key) => groups.find(g => g.period.key === key);
+  const earlier = earlierName(cars, now);
+  // Capped (cars that left may be missing): count only the cars still here.
+  const shownOf = (arr) => (capped ? arr.filter(c => c.here) : arr);
 
   // On a phone the ribbon scrolls sideways: start with now in view.
   useEffect(() => {
@@ -100,14 +103,14 @@ export function DayRibbon({
           <div className="od-rib-grid">
             {yesterday.length > 0 && (
               <button type="button" className="od-rib-period" style={{ gridColumn: '1' }} aria-pressed={focus.period === 'yesterday'} onClick={() => onPickPeriod('yesterday')}>
-                <span className="od-rib-pname">Yesterday</span>
+                <span className="od-rib-pname">{earlier}</span>
                 <span className="od-rib-pcount">{yVis.length ? `${yVis.length} ${yVis.length === 1 ? W.low : W.lows}` : `No ${W.lows}`}</span>
               </button>
             )}
             {PERIODS.map(p => {
               const g = groupOf(p.key);
-              const nv = g ? g.visitors.length : 0;
-              const nr = g ? g.residents.length : 0;
+              const nv = g ? shownOf(g.visitors).length : 0;
+              const nr = g && !capped ? g.residents.length : 0;
               const inner = (
                 <>
                   <span className="od-rib-pname"><PeriodIcon icon={p.icon} />{p.name}</span>
@@ -134,9 +137,9 @@ export function DayRibbon({
               disabled={yesterday.length === 0}
               onClick={() => onPickPeriod('yesterday')}
               onMouseEnter={() => onHover(-1)} onMouseLeave={() => onHover(null)} onFocus={() => onHover(-1)} onBlur={() => onHover(null)}
-              aria-label={yVis.length ? `Last night. ${yVis.length} ${yVis.length === 1 ? W.low : W.lows} from yesterday still here: ${yVis.map(c => `${c.plate}, ${c.who}`).join('; ')}.` : `Last night. No ${W.lows} from yesterday are still here.`}
+              aria-label={yVis.length ? `${earlier === 'Yesterday' ? 'Last night' : 'Earlier'}. ${yVis.length} ${yVis.length === 1 ? W.low : W.lows} from before today still here.` : `${earlier === 'Yesterday' ? 'Last night' : 'Earlier'}. No ${W.lows} from before today are still here.`}
             >
-              <span className="od-hour-l">Last night</span>
+              <span className="od-hour-l">{earlier === 'Yesterday' ? 'Last night' : 'Earlier'}</span>
               <span className="od-hour-pins">{yVis.map(c => <Pin key={c.key} car={c} dim={dim(c)} picked={picked?.key === c.key} />)}</span>
               <span className={`od-stub-bar${pickedToday && pickedToday.enteredMin < 0 ? ` is-${pickedToday.resident ? 'res' : pickedToday.kind === 'nopass' ? 'none' : 'pass'}` : ''}`} aria-hidden="true" />
             </button>
@@ -148,9 +151,12 @@ export function DayRibbon({
               <div className="od-rib-nowline" style={{ left: `${nowPct}%` }} />
             </div>
             {hours.map(h => {
+              // Short on purpose: the readout under the ribbon carries the plates.
+              const hv = shownOf(h.visitors).length;
+              const came = capped ? 'still here came in' : 'came in';
               const label = h.later
                 ? `${h.label}, ${h.period.name}. Later today.`
-                : `${h.label}, ${h.period.name}. ${h.visitors.length ? `${h.visitors.length} ${h.visitors.length === 1 ? W.low : W.lows} came in: ${h.visitors.map(c => `${c.plate}, ${c.who}`).join('; ')}.` : `No ${W.lows} came in.`} ${h.residents.length ? `${h.residents.length} ${h.residents.length === 1 ? 'resident' : 'residents'} came in.` : 'No residents came in.'}`;
+                : `${h.label}, ${h.period.name}. ${hv ? `${hv} ${hv === 1 ? W.low : W.lows} ${came}.` : `No ${W.lows} ${came}.`}`;
               return (
                 <button
                   key={h.h}
@@ -185,7 +191,7 @@ export function DayRibbon({
 }
 
 /** The readout bubble under the ribbon (lib/dayTimeline `readout`). */
-export function Readout({ ro }) {
+export function Readout({ ro, now = Date.now() }) {
   const caret = ro.caret === null ? 'calc(var(--od-rib-lead) / 2)' : `calc(var(--od-rib-lead) + (100% - var(--od-rib-lead)) * ${ro.caret.toFixed(4)})`;
   return (
     <div className="od-readout" role="status" aria-live="polite">
@@ -193,7 +199,7 @@ export function Readout({ ro }) {
       <p className="od-readout-title">{ro.title}{ro.sub && <span className="od-readout-sub"> · {ro.sub}</span>}</p>
       {ro.lines.map(c => (
         <div key={c.key} className="od-readout-line">
-          <span className="od-readout-time">{c.enteredMin < 0 ? `Yesterday ${fmtETClock(c.enteredAt)}` : fmtETClock(c.enteredAt)}</span>
+          <span className="od-readout-time">{c.enteredMin < 0 ? `${periodParts(c.enteredAt, now)?.period} ${fmtETClock(c.enteredAt)}` : fmtETClock(c.enteredAt)}</span>
           <span className="od-plate">{c.plate}</span>
           <span className={`od-who is-${c.kind}`}><span className={`od-glyph is-${c.glyph}`}><CarGlyph glyph={c.glyph} /></span>{c.who}</span>
         </div>

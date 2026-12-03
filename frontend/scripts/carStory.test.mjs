@@ -26,9 +26,12 @@ test('pendingBootFor and openRequestsFor match by plate', () => {
   assert.equal(pendingBootFor(noPass, [bootPending], NOW).id, 'b1');
   assert.equal(pendingBootFor(noPass, [{ ...bootPending, expires_at: ago(1) }], NOW), null);
   assert.equal(pendingBootFor(visitor, [bootPending], NOW), null);
-  const open = openRequestsFor(noPass, [{ kind: 'hold', plate: 'jhv 6706', expires_at: later(600), created_at: ago(5) }]);
+  const open = openRequestsFor(noPass, [{ kind: 'hold', plate: 'jhv 6706', expires_at: later(600), created_at: ago(5) }], NOW);
   assert.equal(open.hold.kind, 'hold');
   assert.equal(open.tow, null);
+  // A hold past its expires_at is over, even while the server still lists it.
+  assert.equal(openRequestsFor(noPass, [{ kind: 'hold', plate: 'JHV6706', expires_at: ago(1), created_at: ago(65) }], NOW).hold, null);
+  assert.equal(statusOf(noPass, { requests: [{ kind: 'hold', plate: 'JHV6706', expires_at: ago(1) }], now: NOW }).text.startsWith('On hold'), false);
 });
 
 test('statusOf, first match wins', () => {

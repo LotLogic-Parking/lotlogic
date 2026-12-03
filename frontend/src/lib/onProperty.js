@@ -20,7 +20,8 @@ const pctOf = (t, a) => Math.round(((Math.min(Math.max(t, a.start), a.end) - a.s
 /**
  * The shared clock: yesterday 6 PM (today's midnight in the lot less six
  * hours, DST-safe) to now. `ticks`: 6 PM, 12 AM, 6 AM, 12 PM, 6 PM, each only
- * when it is at least 10% short of Now so it never sits on the Now pill;
+ * when it is at least 18% short of Now so its label never runs into the Now
+ * pill (about 45px wide on an axis of about 300px);
  * `wide` ticks are dropped on a phone (spec: 6 PM · 12 AM · 6 AM · Now).
  */
 export function axis(now = Date.now()) {
@@ -37,7 +38,7 @@ export function axis(now = Date.now()) {
   ];
   a.ticks = marks
     .map(m => ({ ...m, pct: pctOf(m.at, a) }))
-    .filter((m, i) => i === 0 || (m.at > start && m.pct <= 90));
+    .filter((m, i) => i === 0 || (m.at > start && m.pct <= 82));
   return a;
 }
 

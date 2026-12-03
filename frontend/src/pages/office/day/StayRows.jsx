@@ -51,6 +51,7 @@ function StayRow({ car, ax, now, status, picked, onPick, quiet }) {
         ) : (
           <>
             <span className="od-row-period"><PeriodIcon icon={p?.icon} />{p?.period}</span>
+            <span className="od-row-sep" aria-hidden="true"> · </span>
             <span className="od-row-time">{fmtETClock(car.enteredAt)}</span>
           </>
         )}
@@ -61,8 +62,13 @@ function StayRow({ car, ax, now, status, picked, onPick, quiet }) {
         <StatusWords status={status} />
       </span>
       <span className="od-row-bar" aria-hidden="true">
-        {bar.early && <span className={`od-row-notch is-${tone}`} title="earlier" />}
-        <span className={`od-row-fill is-${tone}${bar.early ? ' is-early' : ''}`} style={{ left: `${bar.left}%` }} />
+        {bar.early && (
+          <span className={`od-row-notch is-${tone}`} title="earlier">
+            <svg viewBox="0 0 10 16" aria-hidden="true" focusable="false"><path d="M10 0 L0 8 L10 16 Z" fill="currentColor" /></svg>
+          </span>
+        )}
+        {/* At least 8px wide, but never past the Now line (a car that just came in). */}
+        <span className={`od-row-fill is-${tone}${bar.early ? ' is-early' : ''}`} style={{ left: `min(${bar.left}%, calc(100% - 8px))` }} />
       </span>
       <span className={`od-dur is-${tone}`}>{stayText(car)}</span>
     </button>

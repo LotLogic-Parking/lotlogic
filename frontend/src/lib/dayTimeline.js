@@ -17,7 +17,7 @@ import { matchesCar } from './officeCars.js';
 import { countWord, toCar, words } from './carIdentity.js';
 import { fmtETClock } from './holdTime.js';
 import {
-  PERIODS, YESTERDAY, addDays, clockMinutes, etYmd, hourLabel, longDay, msAtClock, periodOf, untilText,
+  PERIODS, YESTERDAY, addDays, clockMinutes, etMinutes, etYmd, hourLabel, longDay, msAtClock, periodOf, untilText,
 } from './dayParts.js';
 
 /** `GET /apartment/passes/presence` returns at most this many cars that left. */
@@ -28,6 +28,41 @@ const list = (v) => (Array.isArray(v) ? v : []);
 /** True when `recent_exits` may have been cut off, so counts of cars that left are not shown. */
 export function capHit(presence) {
   return list(presence?.recent_exits).length >= EXITS_CAP;
+}
+
+/**
+ * How many cars are here now: the payload's own total (`counts.on_property`),
+ * which the backend counts before it cuts `on_property` to 200 rows, else the
+ * length of the list. null without a payload.
+ */
+export function hereTotal(presence) {
+  if (!presence || typeof presence !== 'object') return null;
+  const n = presence?.counts?.on_property;
+  if (Number.isInteger(n) && n >= 0) return Math.max(n, list(presence.on_property).length);
+  return Array.isArray(presence.on_property) ? presence.on_property.length : null;
+}
+
+/** True when `on_property` holds fewer cars than are here (the backend's 200-row cap). */
+export function hereCapHit(presence) {
+  const n = hereTotal(presence);
+  return n !== null && list(presence?.on_property).length < n;
+}
+
+/**
+ * The name of the group of cars still here from before today: "Yesterday"
+ * when every one came in yesterday, else "Earlier" (a car here for days, a
+ * missed exit read being the usual cause).
+ */
+export function earlierName(cars, now = Date.now()) {
+  const yesterday = addDays(etYmd(now), -1);
+  return list(cars).some(c => c.enteredMin < 0 && etYmd(c.enteredAt) < yesterday) ? 'Earlier' : 'Yesterday';
+}
+
+/** The oldest arrival among the cars here from before today, or null. */
+function oldestEarlier(cars) {
+  let t = null;
+  for (const c of list(cars)) if (c.enteredMin < 0 && (t === null || c.enteredAt < t)) t = c.enteredAt;
+  return t;
 }
 
 /** Every car in the payload (here now, then the ones that left), as toCar() cars, oldest arrival first. */
@@ -73,10 +108,13 @@ export function hereAt(cars, atMs) {
  * midnight is still here, then every part of the day that has begun.
  * Each: `{period, cars, visitors, residents, current}`.
  */
-export function periodGroups(cars, nowMin) {
+export function periodGroups(cars, nowMin, now = null) {
   const groups = [];
   const yes = list(cars).filter(c => c.enteredMin < 0);
-  if (yes.length) groups.push({ period: YESTERDAY, cars: yes });
+  if (yes.length) {
+    const name = now === null ? 'Yesterday' : earlierName(yes, now);
+    groups.push({ period: name === 'Yesterday' ? YESTERDAY : { ...YESTERDAY, name, when: 'before today' }, cars: yes });
+  }
   for (const p of PERIODS) {
     if (p.from > nowMin) break;
     groups.push({ period: p, cars: list(cars).filter(c => c.enteredMin >= p.from && c.enteredMin < p.to) });
@@ -109,17 +147,28 @@ export function ribbonHours(cars, nowMin) {
   return out;
 }
 
-/** "3 visitors have no parking pass." / "Every visitor has a parking pass." */
+/** "3 visitors have no parking pass." / "Every visitor has a parking pass." / "No visitors on the property." */
 export function headline(cars) {
   const W = words();
-  const n = list(cars).filter(c => c.here && c.kind === 'nopass').length;
+  const here = list(cars).filter(c => c.here && !c.resident);
+  if (here.length === 0) return `No ${W.lows} on the property.`;
+  const n = here.filter(c => c.kind === 'nopass').length;
   if (n === 0) return `Every ${W.low} has a parking pass.`;
   return n === 1 ? `1 ${W.low} has no parking pass.` : `${n} ${W.lows} have no parking pass.`;
 }
 
-/** The line under the headline, visitors first: `{lead: "6 visitors came in", tail: "35 residents"}`. */
-export function countsLine(cars) {
+/**
+ * The line under the headline, visitors first: `{lead: "6 visitors came in",
+ * tail: "35 residents"}`. When `capped` (cars that left may be missing) it
+ * counts the cars here now instead: `{lead: "4 visitors here now", tail: "20 residents"}`.
+ */
+export function countsLine(cars, { capped = false } = {}) {
   const W = words();
+  if (capped) {
+    const here = list(cars).filter(c => c.here);
+    const v = here.filter(c => !c.resident).length;
+    return { lead: countWord(v, `${W.low} here now`, `${W.lows} here now`), tail: countWord(here.length - v, 'resident', 'residents') };
+  }
   const today = list(cars).filter(c => c.enteredMin >= 0);
   const v = today.filter(c => !c.resident).length;
   const r = today.filter(c => c.resident).length;
@@ -138,13 +187,25 @@ export function chips(cars, { everyoneCount = false } = {}) {
   ];
 }
 
-/** "6 visitors came in · 12 residents" for a period's heading; Yesterday: "2 visitors still here". */
-export function periodCounts(group) {
+/**
+ * "6 visitors came in · 12 residents" for a period's heading; Yesterday: "2
+ * visitors still here". When `capped`, cars that left may be missing, so the
+ * period counts only the cars still here: "2 visitors still here".
+ */
+export function periodCounts(group, { capped = false } = {}) {
   const W = words();
   const nv = group.visitors.length;
   const nr = group.residents.length;
   const none = `No ${W.lows}`;
   if (group.period.key === 'yesterday') return { lead: `${nv === 0 ? none : countWord(nv, W.low, W.lows)} still here`, tail: '' };
+  if (capped) {
+    const hv = group.visitors.filter(c => c.here).length;
+    const hr = group.residents.filter(c => c.here).length;
+    return {
+      lead: `${hv === 0 ? none : countWord(hv, W.low, W.lows)} still here`,
+      tail: hr > 0 ? `${countWord(hr, 'resident', 'residents')} still here` : '',
+    };
+  }
   return {
     lead: `${nv === 0 ? none : countWord(nv, W.low, W.lows)} came in`,
     tail: nr > 0 ? countWord(nr, 'resident', 'residents') : '',
@@ -157,15 +218,17 @@ export function residentsLine(group, { capped = false, q = '' } = {}) {
   if (String(q).trim()) return countWord(shown.length, 'resident matches', 'residents match');
   const n = group.residents.length;
   if (group.period.key === 'yesterday') return `${countWord(n, 'resident', 'residents')} still here`;
+  if (capped) return `${countWord(group.residents.filter(c => c.here).length, 'resident', 'residents')} still here`;
   const left = group.residents.filter(c => !c.here).length;
   return `${countWord(n, 'resident came in', 'residents came in')}${!capped && left > 0 ? ` · ${left} left` : ''}`;
 }
 
-/** "No visitors came in this morning." and the like. */
-export function emptyPeriodLine(group, { q = '' } = {}) {
+/** "No visitors came in this morning." and the like ("No visitors still here came in …" when `capped`). */
+export function emptyPeriodLine(group, { q = '', capped = false } = {}) {
   const W = words();
   if (String(q).trim()) return `No ${W.lows} match here.`;
-  if (group.period.key === 'yesterday') return `No ${W.lows} from yesterday are still here.`;
+  if (group.period.key === 'yesterday') return `No ${W.lows} from ${group.period.when} are still here.`;
+  if (capped) return `No ${W.lows} still here came in ${group.period.when}.`;
   return `No ${W.lows} came in ${group.period.when}.`;
 }
 
@@ -198,7 +261,12 @@ export function stillToCome(cars, now = Date.now()) {
     if (!best || t < best.at) best = { at: t, plate: c.plate };
   }
   if (!best) return null;
-  return { ...best, text: `Still to come tonight: at ${untilText(best.at, now)} the parking pass for ${best.plate} ends.` };
+  return { ...best, text: `Still to come ${laterWord(best.at, now)}: at ${untilText(best.at, now)} the parking pass for ${best.plate} ends.` };
+}
+
+/** "tonight" when the time falls in the Evening, else "today". */
+export function laterWord(at, now = Date.now()) {
+  return periodOf(etMinutes(at, now))?.key === 'evening' ? 'tonight' : 'today';
 }
 
 const between = (cars, from, to) => list(cars).filter(c => c.enteredMin >= from && c.enteredMin < to);
@@ -215,20 +283,30 @@ export function readout(scope, { cars, all, now = Date.now(), capped = false }) 
   const nowMin = clockMinutes(now);
   const nowH = Math.floor(nowMin / 60);
   const hereNow = list(all).filter(c => c.here).length;
-  const mk = (title, sub, vis, nres, caret, later = false) => ({
-    title,
-    sub,
-    lines: later ? [] : vis.filter(c => !c.resident),
-    empty: !later && vis.filter(c => !c.resident).length === 0,
-    emptyText: `No ${W.lows} came in.`,
-    resText: !later && nres > 0 ? countWord(nres, 'resident came in', 'residents came in') : '',
-    caret,
-  });
+  // Capped: cars that left may be missing, so the readout lists only the
+  // cars still here and never says how many came in.
+  const mk = (title, sub, vis0, nres, caret, later = false) => {
+    const vis = capped ? list(vis0).filter(c => c.here) : list(vis0);
+    return {
+      title,
+      sub,
+      lines: later ? [] : vis.filter(c => !c.resident),
+      empty: !later && vis.filter(c => !c.resident).length === 0,
+      emptyText: capped ? `No ${W.lows} still here came in.` : `No ${W.lows} came in.`,
+      resText: !later && !capped && nres > 0 ? countWord(nres, 'resident came in', 'residents came in') : '',
+      caret,
+    };
+  };
   const hereLine = (endMin) => (capped ? '' : `${hereAt(all, msAtClock(now, endMin))} here at ${endMin >= 1440 ? 'midnight' : hourLabel(endMin / 60)}`);
 
   if (scope && scope.period === 'yesterday') {
     const vis = list(cars).filter(c => c.enteredMin < 0 && !c.resident);
-    return mk(`Yesterday · ${longDay(Date.parse(`${addDays(etYmd(now), -1)}T12:00:00Z`))}`, countWord(vis.length, `${W.low} still here`, `${W.lows} still here`), vis, 0, null);
+    const name = earlierName(cars, now);
+    const oldest = oldestEarlier(cars);
+    const day = name === 'Yesterday' || oldest === null
+      ? longDay(Date.parse(`${addDays(etYmd(now), -1)}T12:00:00Z`))
+      : `since ${longDay(Date.parse(`${etYmd(oldest)}T12:00:00Z`))}`;
+    return mk(`${name} · ${day}`, countWord(vis.length, `${W.low} still here`, `${W.lows} still here`), vis, 0, null);
   }
   if (scope && Number.isInteger(scope.hour)) {
     const h = scope.hour;

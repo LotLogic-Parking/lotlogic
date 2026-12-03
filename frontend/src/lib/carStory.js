@@ -19,7 +19,7 @@ import { normalizePlate, fmtETClock } from './holdTime.js';
 import { isHumanRef } from './visitHistory.js';
 import { isPastDeadline, reasonLabel } from './bootRequests.js';
 import { words } from './carIdentity.js';
-import { durText, etYmd, periodParts, shortDay, toMs, untilText, addDays } from './dayParts.js';
+import { durText, etMinutes, etYmd, periodOf, periodParts, shortDay, toMs, untilText, addDays } from './dayParts.js';
 
 /** `/apartment/passes/timeline` returns at most this many events. */
 export const TIMELINE_CAP = 50;
@@ -42,9 +42,14 @@ export function bootsFor(car, boots) {
     .sort((a, b) => (toMs(b.requested_at) ?? 0) - (toMs(a.requested_at) ?? 0));
 }
 
-/** The open requests (`/apartment/requests` view=active) for this car, by kind: `{hold, tow, photo}`. */
-export function openRequestsFor(car, requests) {
-  const mine = list(requests).filter(r => r && samePlate(r.plate ?? r.normalized_plate ?? r.plate_text, car?.plate));
+/**
+ * The open requests (`/apartment/requests` view=active) for this car, by
+ * kind: `{hold, tow, photo}`. A hold past its `expires_at` is over even while
+ * the server still lists it (its sweep runs every few minutes).
+ */
+export function openRequestsFor(car, requests, now = Date.now()) {
+  const over = (r) => r.kind === 'hold' && (toMs(r.expires_at) ?? Infinity) <= now;
+  const mine = list(requests).filter(r => r && samePlate(r.plate ?? r.normalized_plate ?? r.plate_text, car?.plate) && !over(r));
   const pick = (kind) => mine.filter(r => r.kind === kind).sort((a, b) => (toMs(b.created_at) ?? 0) - (toMs(a.created_at) ?? 0))[0] || null;
   return { hold: pick('hold'), tow: pick('tow'), photo: pick('photo') };
 }
@@ -66,7 +71,7 @@ export function statusOf(car, { boots = [], requests = [], now = Date.now(), tab
   const plain = (text) => ({ text, tone: 'plain' });
   const dur = durText(car?.minutes);
   if (!car?.here) return plain(Number.isFinite(car?.leftAt) ? `Left ${fmtETClock(car.leftAt)}` : 'Left');
-  const open = openRequestsFor(car, requests);
+  const open = openRequestsFor(car, requests, now);
   if (open.tow) return plain(`Tow requested at ${fmtETClock(open.tow.created_at)}`);
   const waiting = pendingBootFor(car, boots, now);
   if (waiting) return { text: `Boot request · ${lotlogic ? 'the office answers' : 'answer'} by ${fmtETClock(waiting.expires_at)}`, tone: 'boot' };
@@ -131,7 +136,7 @@ export function sentence(car, { boots = [], requests = [], now = Date.now(), aud
   if (waiting) {
     parts.push(`LotLogic sent a boot request at ${fmtETClock(waiting.requested_at)} and is waiting for ${lotlogic ? "the office's" : 'your'} answer.`);
   }
-  const open = openRequestsFor(car, requests);
+  const open = openRequestsFor(car, requests, now);
   const by = (r) => (r?.created_by?.type === 'owner' ? (lotlogic ? 'The office' : 'You') : 'LotLogic');
   if (open.hold) parts.push(`On hold until ${untilText(open.hold.expires_at, now)}.`);
   if (open.photo) parts.push(`${by(open.photo)} asked for a photo.`);
@@ -233,7 +238,7 @@ export function storyRows(car, { events = [], boots = [], now = Date.now(), audi
     const until = toMs(pass?.until ?? pass?.valid_until);
     if (until !== null && until > now && etYmd(until) === etYmd(now)) {
       const p = periodParts(until, now);
-      rows.push({ key: `later:${until}`, kind: 'later', at: until, period: 'Later today', time: p.time, icon: p.icon, night: p.night, title: 'Still to come: the parking pass ends', detail: `In ${durText(Math.floor((until - now) / 60000))}.`, glyph: '' });
+      rows.push({ key: `later:${until}`, kind: 'later', at: until, period: periodOf(etMinutes(until, now))?.key === 'evening' ? 'Tonight' : 'Later today', time: p.time, icon: p.icon, night: p.night, title: 'Still to come: the parking pass ends', detail: `In ${durText(Math.floor((until - now) / 60000))}.`, glyph: '' });
     }
   }
   if (car.here) {
@@ -257,6 +262,7 @@ export function storyRows(car, { events = [], boots = [], now = Date.now(), audi
       else add(at, 'Left', Number.isFinite(car.minutes) ? `Here ${durText(car.minutes)}.` : '', { kind: 'left' });
       continue;
     }
+    if (typeof e?.kind !== 'string' || !e.kind) continue;
     const isPassEvent = e.kind.startsWith('pass_');
     if (at < (isPassEvent ? since : car.enteredAt)) continue;
     if (car.leftAt && at > car.leftAt + 60000 && !isPassEvent) continue;

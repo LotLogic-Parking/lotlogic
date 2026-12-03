@@ -29,8 +29,11 @@ test('axis: yesterday 6 PM to now, ticks short of Now', () => {
   assert.equal(a.ticks[0].pct, 0);
   assert.ok(Math.abs(a.ticks[1].pct - 24.37) < 0.05, String(a.ticks[1].pct));
   assert.deepEqual(a.ticks.map(t => t.wide), [false, false, false, true]);
-  // At 1 AM only 6 PM and 12 AM fit.
-  assert.deepEqual(axis(Date.parse('2026-12-01T06:00:00Z')).ticks.map(t => t.label), ['6 PM', '12 AM']);
+  // At 2 AM only 6 PM and 12 AM fit; at 1 AM 12 AM would run into the Now pill.
+  assert.deepEqual(axis(Date.parse('2026-12-01T07:00:00Z')).ticks.map(t => t.label), ['6 PM', '12 AM']);
+  assert.deepEqual(axis(Date.parse('2026-12-01T06:00:00Z')).ticks.map(t => t.label), ['6 PM']);
+  // At 2:30 PM, 12 PM (about 88% along) is dropped so it never overlaps Now.
+  assert.deepEqual(axis(Date.parse('2026-12-01T19:30:00Z')).ticks.map(t => t.label), ['6 PM', '12 AM', '6 AM']);
 });
 
 test('axis on the fall-back day still starts at 6 PM the evening before', () => {

@@ -4605,7 +4605,11 @@
     .od-row.is-quiet .od-row-bar { height: 20px; }
     .od-row.is-quiet .od-row-fill { height: 8px; border-radius: 4px 0 0 4px; }
     .od-row.is-quiet.is-picked .od-row-fill { background: var(--od-res-2); }
-    .od-row-notch { position: absolute; left: -8px; top: 2px; width: 4px; height: 24px; border-radius: 2px; background: var(--od-ink); }
+    .od-row-notch { position: absolute; left: -12px; top: 6px; width: 10px; height: 16px; color: var(--od-res); }
+    .od-row-notch svg { display: block; width: 10px; height: 16px; }
+    .od-row-notch.is-none { color: var(--od-red); } .od-row-notch.is-pass { color: var(--od-blue); }
+    .od-row.is-quiet .od-row-notch { top: 2px; }
+    .od-row-sep { display: none; }
     .od-dur { justify-self: end; display: inline-flex; align-items: center; justify-content: flex-end; box-sizing: border-box; min-width: 112px; height: 40px; padding: 0 8px; border-radius: 8px; border: 1px solid var(--od-line); background: var(--od-soft); color: var(--od-ink-3); font-family: 'DM Mono', ui-monospace, 'Courier New', monospace; font-size: 18px; line-height: 28px; font-weight: 500; white-space: nowrap; }
     .od-dur.is-none { background: var(--od-red-bg); border-color: var(--od-red-line); color: var(--od-red-ink); }
     .od-dur.is-pass { background: var(--od-pass-bg); border-color: var(--od-pass-line); color: var(--od-pass-ink); }
@@ -4638,6 +4642,13 @@
       .od-axis-head { grid-template-columns: minmax(0, 1fr) 96px; padding: 0 16px 8px; }
       .od-axis-head > .od-col-l:not(.od-col-r) { display: none; }
       .od-axis-tick.is-wide, .od-axis-mark.is-wide, .od-stays-mark.is-wide { display: none; }
+      .od-row, .od-row.is-quiet, .od-axis-head { column-gap: 8px; }
+      .od-row-when { flex-direction: row; align-items: baseline; flex-wrap: wrap; }
+      .od-row-sep { display: inline; font-size: 17px; font-weight: 700; color: var(--od-ink-3); white-space: pre; }
+      .od-row-period { font-size: 17px; line-height: 24px; }
+      .od-row-time { font-size: 17px; line-height: 24px; }
+      .od-row-notch { left: -8px; top: 2px; width: 4px; height: 24px; border-radius: 2px; background: var(--od-ink); color: transparent; }
+      .od-row-notch svg { display: none; }
       .od-row, .od-row.is-quiet { grid-template-columns: minmax(0, 1fr) 96px; row-gap: 8px; padding: 16px; border-radius: 0; border-top: 1px solid var(--od-line); }
       .od-row > .od-row-when { grid-column: 1 / -1; grid-row: 1; }
       .od-row > .od-plate { grid-column: 1 / -1; grid-row: 2; }

@@ -38,7 +38,7 @@ import { Tag } from '../permits/parts.jsx';
 // ends or cancels a pause (the backend's rule); a platform admin on
 // LotLogic's screen (`audience="lotlogic"`) may too.
 //
-// `audience` ('office' by default) and `cameraFree` are for LotLogic's screen
+// `audience` ('office' by default) is for LotLogic's screen
 // (docs/property-page.md): "Needs an answer", "the office's answer".
 
 const REFRESH_MS = 60000;
@@ -115,7 +115,7 @@ export function PlateCheck({ property, presence, holds, canRequest, onTow, searc
 
 export default function OfficeToday({
   property, cameras, day, picked, onPick, onHold, onTow, onAskPhoto, onRequestTow, onOpenPass, onOpenRequests, onOpenOnProperty, onStatus,
-  audience = 'office', cameraFree = false,
+  audience = 'office',
 }) {
   const propertyId = property?.id;
   const lotlogic = audience === 'lotlogic';

@@ -79,7 +79,7 @@ export const PLACE_TITLES = Object.freeze({
 });
 
 /** LotLogic's More, in order. Settings holds the rules and the QR codes, never camera setup. */
-const LOTLOGIC_MORE = Object.freeze(['settings', 'review', 'stuck', 'requests', 'passes', 'history', 'boots']);
+export const LOTLOGIC_MORE = Object.freeze(['settings', 'review', 'stuck', 'requests', 'passes', 'history', 'boots']);
 
 /** The views inside "On the property now": photo cards, the full list, and (tow company) the lot status. */
 export function nowViewsFor({ isPartner = false } = {}) {

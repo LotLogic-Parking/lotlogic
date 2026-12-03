@@ -1,10 +1,10 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { asOfLine } from '../../../lib/lotStatus.js';
 import { PASSES_COPY } from '../../../lib/passes.js';
 import { clockLabel } from '../../../lib/dayParts.js';
 import { daylightStops } from '../../../lib/sunTimes.js';
 import { countWord, words } from '../../../lib/carIdentity.js';
-import { allCars, chips as dayChips } from '../../../lib/dayTimeline.js';
+import { allCars, chips as dayChips, hereCapHit, hereTotal } from '../../../lib/dayTimeline.js';
 import {
   axis, counterText, flatOrder, hereHeadline, residentsHiddenText, residentsToggleLabel, sections,
 } from '../../../lib/onProperty.js';
@@ -12,7 +12,7 @@ import { statusOf } from '../../../lib/carStory.js';
 import { FilterBar, NoMatch, useTip } from './FilterBar.jsx';
 import { AxisHeader, StayList } from './StayRows.jsx';
 import { shadeGradient } from './DayRibbon.jsx';
-import { BootBanner } from './OfficeTodayDay.jsx';
+import { BootBanner, scrollToId } from './OfficeTodayDay.jsx';
 import { CarPanel } from './CarPanel.jsx';
 import { CarSheet, usePhone } from './CarSheet.jsx';
 import { CarGlyph, Chevron } from './Glyphs.jsx';
@@ -30,7 +30,7 @@ import { CarGlyph, Chevron } from './Glyphs.jsx';
 
 export function OfficeOnProperty({
   day, now, property, audience = 'office', sun, picked, onPick, canRequest, canManage,
-  onHold, onAskPhoto, onRequestTow, onOpenPass, noCameraList = null,
+  onHold, onAskPhoto, onRequestTow, onOpenPass, noCameraList = null, cameras, onSeeOtherBoot,
 }) {
   const W = words();
   const phone = usePhone();
@@ -51,22 +51,43 @@ export function OfficeOnProperty({
   const ctx = { boots: day.boots || [], requests: day.requests || [], now, tab: 'here', audience };
   const statusFor = (c) => statusOf(c, ctx);
   const head = hereHeadline(cars);
+  // The backend cuts `on_property` at 200 rows; the title uses its full count.
+  const total = hereTotal(presence);
+  const hereCapped = hereCapHit(presence);
+  if (hereCapped) head.title = countWord(total, 'car on the property', 'cars on the property');
   const pickedCar = picked ? cars.find(c => c.key === picked.key) || null : null;
   const shownPicked = pickedCar && flat.some(c => c.key === pickedCar.key) ? pickedCar : null;
-  const hasCameras = typeof presence?.has_cameras === 'boolean' ? presence.has_cameras : true;
+  // A property with no camera is never read (useOfficeDay): the page's
+  // features answer until a payload says otherwise.
+  const hasCameras = typeof presence?.has_cameras === 'boolean' ? presence.has_cameras : cameras !== false;
+  // After a pick, bring the panel into view (desktop) and, from Previous /
+  // Next, give it the focus so the keyboard does not fall back to the page.
+  const focusPanel = useRef(false);
+  useEffect(() => {
+    if (phone || !shownPicked) return;
+    scrollToId('od-here-panel');
+    if (focusPanel.current) { focusPanel.current = false; try { document.getElementById('od-panel-plate')?.focus({ preventScroll: true }); } catch { /* ignore */ } }
+  }, [shownPicked?.key]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const pick = (car) => { onPick(car); gotIt(); if (phone) setSheetKey(car.key); };
   const panelProps = (car) => ({
-    car, flat, counter: counterText(car, sec, sort), onPick: pick, now, day, property, audience,
+    car, flat, counter: counterText(car, sec, sort), onPick: (c) => { focusPanel.current = true; pick(c); }, now, day, property, audience,
     canRequest, canManage, onHold, onAskPhoto, onRequestTow, onOpenPass,
   });
-  const panel = !phone && shownPicked ? <CarPanel key={shownPicked.key} {...panelProps(shownPicked)} headingId="od-panel-plate" /> : null;
+  const panel = !phone && shownPicked ? <div id="od-here-panel"><CarPanel {...panelProps(shownPicked)} headingId="od-panel-plate" /></div> : null;
   const sheetCar = phone && sheetKey ? cars.find(c => c.key === sheetKey) || null : null;
   const noMatch = !!q.trim() && sec.visitors.length === 0 && sec.residents.length === 0;
   const visCount = cars.filter(c => !c.resident).length;
 
   let body;
-  if (!presence && day.presenceFailed) {
+  if (!hasCameras) {
+    body = (
+      <>
+        <p className="ls-note">{PASSES_COPY.not_set_up}</p>
+        {noCameraList && <div className="ot-nocam">{noCameraList}</div>}
+      </>
+    );
+  } else if (!presence && day.presenceFailed) {
     body = (
       <div className="pq-empty pq-empty--error">
         <p>Couldn't load who is on the property. This is not "nobody is here".</p>
@@ -75,13 +96,6 @@ export function OfficeOnProperty({
     );
   } else if (!presence) {
     body = <div className="od-skel" aria-hidden="true"><span className="ot-skel" /><span className="ot-skel" /></div>;
-  } else if (!hasCameras) {
-    body = (
-      <>
-        <p className="ls-note">{PASSES_COPY.not_set_up}</p>
-        {noCameraList && <div className="ot-nocam">{noCameraList}</div>}
-      </>
-    );
   } else {
     body = (
       <>
@@ -164,8 +178,9 @@ export function OfficeOnProperty({
     <section className="od od-here" aria-label="On Property" data-testid="office-on-property">
       <section className="od-summary" aria-label="On the property now">
         <h1 className="od-h1">{presence && hasCameras ? head.title : 'On Property'}</h1>
-        {presence && hasCameras && <BootBanner boots={day.boots} cars={cars} now={now} audience={audience} onSee={(car) => car && pick(car)} />}
+        {presence && hasCameras && <BootBanner boots={day.boots} cars={cars} now={now} audience={audience} onSee={(car) => pick(car)} onSeeOther={onSeeOtherBoot} />}
         {presence && hasCameras && <p className="od-counts"><strong>{head.lead}</strong> · {head.tail}</p>}
+        {presence && hasCameras && hereCapped && <p className="od-muted">{`Showing the first ${presence.on_property.length} of ${total} cars to come in. The newest are not listed.`}</p>}
       </section>
       {presence && day.presenceFailed && (
         <div className="pq-banner" role="status">

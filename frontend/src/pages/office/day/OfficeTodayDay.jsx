@@ -1,11 +1,11 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { fmtETClock, normalizePlate } from '../../../lib/holdTime.js';
 import { addDays, clockMinutes, etYmd, longDay, periodOf, todayStartMs } from '../../../lib/dayParts.js';
 import { daylightStops, sunForDay } from '../../../lib/sunTimes.js';
 import { words } from '../../../lib/carIdentity.js';
 import { pendingBootRequests, isPastDeadline } from '../../../lib/bootRequests.js';
 import {
-  allCars, capHit, chips as dayChips, countsLine, dayCars, fitsQuery, flatOrder, headline, periodGroups, readout, ribbonHours, stillToCome,
+  allCars, capHit, chips as dayChips, countsLine, dayCars, earlierName, fitsQuery, flatOrder, headline, hereCapHit, hereTotal, periodGroups, readout, ribbonHours, stillToCome,
 } from '../../../lib/dayTimeline.js';
 import { statusOf } from '../../../lib/carStory.js';
 import { DayRibbon, Readout, shadeGradient } from './DayRibbon.jsx';
@@ -38,7 +38,7 @@ export function useSun(property, now) {
   }), [property, today]);
 }
 
-export function BootBanner({ boots, cars, now, audience, onSee }) {
+export function BootBanner({ boots, cars, now, audience, onSee, onSeeOther }) {
   if (!Array.isArray(boots)) return null;
   const waiting = pendingBootRequests(boots).filter(r => !isPastDeadline(r, now));
   if (!waiting.length) return <p className="od-lede">No boot request is waiting for {audience === 'lotlogic' ? "the office's" : 'your'} answer.</p>;
@@ -51,7 +51,7 @@ export function BootBanner({ boots, cars, now, audience, onSee }) {
         {req.plate} is waiting for {audience === 'lotlogic' ? "the office's" : 'your'} answer by {fmtETClock(req.expires_at)}.
         {waiting.length > 1 ? ` ${waiting.length - 1} more ${waiting.length === 2 ? 'is' : 'are'} waiting.` : ''}
       </span>
-      <button type="button" className="od-link" onClick={() => onSee(car, req)}>See it</button>
+      {(car || onSeeOther) && <button type="button" className="od-link" onClick={() => (car ? onSee(car, req) : onSeeOther(req))}>See it</button>}
     </div>
   );
 }
@@ -74,10 +74,13 @@ export function OfficeTodayDay({
   const nowMin = clockMinutes(now);
   const all = useMemo(() => allCars(presence, now, { audience }), [presence, now, audience]);
   const cars = useMemo(() => dayCars(presence, now, { audience }), [presence, now, audience]);
-  const groups = useMemo(() => periodGroups(cars, nowMin), [cars, nowMin]);
+  const groups = useMemo(() => periodGroups(cars, nowMin, now), [cars, nowMin, now]);
   const hours = useMemo(() => ribbonHours(cars, nowMin), [cars, nowMin]);
-  const capped = capHit(presence);
-  const counts = countsLine(cars);
+  // Cars that left may be missing (the 20-exit cap) or the newest cars here
+  // may be (the 200-row cap): then no "came in" number is shown as fact.
+  const hereCapped = hereCapHit(presence);
+  const capped = capHit(presence) || hereCapped;
+  const counts = countsLine(cars, { capped });
   const ctx = { boots: day.boots || [], requests: day.requests || [], now, tab: 'today', audience };
   const statusFor = (c) => statusOf(c, ctx);
 
@@ -107,16 +110,28 @@ export function OfficeTodayDay({
 
   const counterFor = (car) => {
     const i = flat.findIndex(c => c.key === car.key);
-    const name = car.enteredMin < 0 ? 'Yesterday' : periodOf(car.enteredMin).name;
+    const name = car.enteredMin < 0 ? earlierName(cars, now) : periodOf(car.enteredMin).name;
     return i >= 0 ? `${name} · car ${i + 1} of ${flat.length}` : name;
   };
+  // From Previous / Next the panel may move to another period: bring it into
+  // view and give its heading the focus so the keyboard is not dropped.
+  const focusPanel = useRef(false);
+  useEffect(() => {
+    if (phone || !pickedCar || !focusPanel.current) return;
+    focusPanel.current = false;
+    try {
+      const el = document.getElementById('od-panel-plate');
+      el?.scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth', block: 'center' });
+      el?.focus({ preventScroll: true });
+    } catch { /* ignore */ }
+  }, [pickedCar?.key]); // eslint-disable-line react-hooks/exhaustive-deps
   const panelProps = (car) => ({
-    car, flat, counter: counterFor(car), onPick: pick, now, day, property, audience,
+    car, flat, counter: counterFor(car), onPick: (c) => { focusPanel.current = true; pick(c); }, now, day, property, audience,
     canRequest, canManage, onHold, onAskPhoto, onRequestTow, onOpenPass,
   });
   const panelFor = (g) => {
     if (phone || !pickedCar || !g.cars.some(c => c.key === pickedCar.key)) return null;
-    return { after: pickedCar.resident ? 'residents' : 'visitors', node: <CarPanel key={pickedCar.key} {...panelProps(pickedCar)} headingId="od-panel-plate" /> };
+    return { after: pickedCar.resident ? 'residents' : 'visitors', node: <CarPanel {...panelProps(pickedCar)} headingId="od-panel-plate" /> };
   };
   const sheetCar = phone && sheetKey ? cars.find(c => c.key === sheetKey) || null : null;
   const noMatch = !!q.trim() && !cars.some(c => fitsQuery(c, q));
@@ -127,8 +142,10 @@ export function OfficeTodayDay({
         <p className="od-dateline">{longDay(now)} · {periodOf(nowMin).name} · {fmtETClock(now)}</p>
         <h1 className="od-h1">{presence ? headline(cars) : 'Today'}</h1>
         <BootBanner boots={day.boots} cars={cars} now={now} audience={audience}
-          onSee={(car, req) => { if (car) { pick(car); setFocus({ hour: null, period: car.enteredMin < 0 ? 'yesterday' : periodOf(car.enteredMin).key }); scrollToId(`od-p-${car.enteredMin < 0 ? 'yesterday' : periodOf(car.enteredMin).key}`); } else onSeeOtherBoot?.(req); }} />
+          onSee={(car) => { pick(car); setFocus({ hour: null, period: car.enteredMin < 0 ? 'yesterday' : periodOf(car.enteredMin).key }); scrollToId(`od-p-${car.enteredMin < 0 ? 'yesterday' : periodOf(car.enteredMin).key}`); }}
+          onSeeOther={onSeeOtherBoot} />
         {presence && <p className="od-counts"><strong>{counts.lead}</strong> · {counts.tail}</p>}
+        {presence && hereCapped && <p className="od-muted">{`Showing the first ${presence.on_property.length} of ${hereTotal(presence)} cars on the property. The newest are not listed.`}</p>}
       </section>
 
       {!presence && day.presenceFailed && (
@@ -143,9 +160,9 @@ export function OfficeTodayDay({
         <>
           <DayRibbon
             cars={cars} hours={hours} groups={groups} nowMin={nowMin} now={now} sun={sun?.today} shade={shade}
-            filter={filter} q={q} picked={pickedCar} focus={focus}
+            filter={filter} q={q} picked={pickedCar} focus={focus} capped={capped}
             onHover={setHover} onPickHour={goHour} onPickPeriod={goPeriod} onNow={goNow}
-            readoutBox={<Readout ro={ro} />}
+            readoutBox={<Readout ro={ro} now={now} />}
           />
           <FilterBar
             chips={dayChips(cars)} filter={filter} onFilter={(k) => { setFilter(k); setOpen({}); }}

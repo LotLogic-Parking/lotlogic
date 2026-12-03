@@ -1,6 +1,6 @@
 import React from 'react';
 import { fmtETClock } from '../../../lib/holdTime.js';
-import { clockLabel, hourLabel, longDay } from '../../../lib/dayParts.js';
+import { addDays, clockLabel, etYmd, hourLabel, longDay, periodParts } from '../../../lib/dayParts.js';
 import { emptyPeriodLine, fitsFilter, fitsQuery, periodCounts, residentsLine } from '../../../lib/dayTimeline.js';
 import { PhotoFrame } from '../../lot/Photo.jsx';
 import { CarGlyph, Chevron, PeriodIcon } from './Glyphs.jsx';
@@ -14,7 +14,12 @@ import { CarGlyph, Chevron, PeriodIcon } from './Glyphs.jsx';
 
 function hoursText(group, sun, now) {
   const p = group.period;
-  if (p.key === 'yesterday') return `${longDay(now - 86400000)} · still here`;
+  if (p.key === 'yesterday') {
+    // Noon UTC is the same day in the lot, and DST-safe (a day is not always 24 h).
+    if (p.name === 'Yesterday') return `${longDay(Date.parse(`${addDays(etYmd(now), -1)}T12:00:00Z`))} · still here`;
+    const oldest = Math.min(...group.cars.map(c => c.enteredAt));
+    return `Since ${longDay(Date.parse(`${etYmd(oldest)}T12:00:00Z`))} · still here`;
+  }
   const range = `${hourLabel(p.from / 60)} to ${p.to >= 1440 ? 'midnight' : hourLabel(p.to / 60)}`;
   if (sun && p.key === 'morning') return `${range} · Sunrise ${clockLabel(sun.sunrise)}`;
   if (sun && p.key === 'evening') return `${range} · Sunset ${clockLabel(sun.sunset)}`;
@@ -72,7 +77,7 @@ export function DayPeriods({
         const resShown = g.residents.filter(c => fitsQuery(c, q));
         if (q.trim() && !visShown.length && !resShown.length) return null;
         const open = isOpen(p.key, resShown.length);
-        const counts = periodCounts(g);
+        const counts = periodCounts(g, { capped });
         const panel = panelFor(g);
         const showStill = g.current && still && !q.trim();
         return (
@@ -94,7 +99,7 @@ export function DayPeriods({
             {(visShown.length > 0 || showStill) && (
               <div className="od-cards">
                 {visShown.map(c => (
-                  <VisitorCard key={c.key} car={c} period={c.enteredMin < 0 ? 'Yesterday' : p.name} picked={c.key === pickedKey}
+                  <VisitorCard key={c.key} car={c} period={c.enteredMin < 0 ? periodParts(c.enteredAt, now)?.period : p.name} picked={c.key === pickedKey}
                     dim={!fitsFilter(c, filter)} status={statusFor(c)} onPick={onPick} />
                 ))}
                 {showStill && (
@@ -105,7 +110,7 @@ export function DayPeriods({
                 )}
               </div>
             )}
-            {visShown.length === 0 && <p className="od-band-empty">{emptyPeriodLine(g, { q })}</p>}
+            {visShown.length === 0 && <p className="od-band-empty">{emptyPeriodLine(g, { q, capped })}</p>}
 
             {panel && panel.after === 'visitors' && panel.node}
 
@@ -121,7 +126,7 @@ export function DayPeriods({
                       const picked = c.key === pickedKey;
                       return (
                         <button key={c.key} type="button" className={`od-resrow${picked ? ' is-picked' : ''}`} aria-pressed={picked} onClick={() => onPick(c)}>
-                          <span className="od-resrow-time">{c.enteredMin < 0 ? `Yesterday ${fmtETClock(c.enteredAt)}` : fmtETClock(c.enteredAt)}</span>
+                          <span className="od-resrow-time">{c.enteredMin < 0 ? `${periodParts(c.enteredAt, now)?.period} ${fmtETClock(c.enteredAt)}` : fmtETClock(c.enteredAt)}</span>
                           <span className="od-plate">{c.plate}</span>
                           <Who car={c} />
                           <span className="od-status is-small">{statusFor(c).text}</span>

@@ -34,9 +34,10 @@ import OfficeToday from './office/OfficeToday.jsx';
 import { OfficeOnProperty } from './office/day/OfficeOnProperty.jsx';
 import { useOfficeDay } from './office/day/useOfficeDay.js';
 import { useSun } from './office/day/OfficeTodayDay.jsx';
+import { hereTotal } from '../lib/dayTimeline.js';
 import { RegisterPassModal } from '../ui/RegisterPassModal.jsx';
 import {
-  LOTLOGIC_TABS, PLACE_TITLES, TAB_IDS, allowedView, buildAttention, buildHistory, headerLine, historyViewsFor, moreItemsFor, nowViewsFor,
+  LOTLOGIC_MORE, LOTLOGIC_TABS, PLACE_TITLES, TAB_IDS, allowedView, buildAttention, buildHistory, headerLine, historyViewsFor, moreItemsFor, nowViewsFor,
   pageModeFor, pagePolls, requestsBadgeKey, reviewLabel, reviewPlates, stuckPlates, viewForSection,
 } from '../lib/propertyPage.js';
 import {
@@ -676,8 +677,12 @@ export function ALPRPropertyDetailPage({
   // The office's Today | On Property (and LotLogic's copy of them) share one
   // loader, so switching tabs never reads again, and one picked car, so a car
   // stays picked across the switch when it is on both (spec 2026-12-02 §5.3).
+  // Read only while Today or On Property is on screen: not while the office
+  // has More open, nor while LotLogic is at one of its places.
+  const officeDayOn = (officeHome && (view === 'today' || view === 'passes'))
+    || (lotlogic && !LOTLOGIC_MORE.includes(pp.view));
   const officeDay = useOfficeDay(propertyId, {
-    enabled: (officeHome || lotlogic),
+    enabled: officeDayOn,
     cameras: features?.cameras ?? property?.features?.cameras,
   });
   const [pickedCar, setPickedCar] = useState(null);
@@ -688,8 +693,9 @@ export function ALPRPropertyDetailPage({
   const homeTabRef = useRef('today');
   useEffect(() => { if (sectionFilter === 'today' || sectionFilter === 'passes') homeTabRef.current = sectionFilter; }, [sectionFilter]);
   const officeSun = useSun(property, nowTick);
+  // The full count (`counts.on_property`): the list itself stops at 200 rows.
   const onPropertyCount = Array.isArray(officeDay.presence?.on_property) && officeDay.presence?.has_cameras !== false
-    ? officeDay.presence.on_property.length : null;
+    ? hereTotal(officeDay.presence) : null;
   const tabLabel = (id, label) => (id === 'today' || onPropertyCount === null ? label : <>{label} <span className="ot-switch-n">{onPropertyCount}</span></>);
 
   const loadAll = useCallback(async () => {
@@ -1604,7 +1610,6 @@ export function ALPRPropertyDetailPage({
               property={property}
               cameras={ppCameras}
               audience="lotlogic"
-              cameraFree
               day={officeDay}
               picked={pickedCar}
               onPick={pickCar}
@@ -1625,6 +1630,8 @@ export function ALPRPropertyDetailPage({
               day={officeDay}
               now={nowTick}
               property={property}
+              cameras={ppCameras}
+              onSeeOtherBoot={() => goPp({ view: 'today' })}
               audience="lotlogic"
               sun={officeSun}
               picked={pickedCar}
@@ -1995,6 +2002,8 @@ export function ALPRPropertyDetailPage({
             day={officeDay}
             now={nowTick}
             property={property}
+            cameras={features?.cameras ?? property?.features?.cameras}
+            onSeeOtherBoot={() => goSection('today')}
             sun={officeSun}
             picked={pickedCar}
             onPick={pickCar}

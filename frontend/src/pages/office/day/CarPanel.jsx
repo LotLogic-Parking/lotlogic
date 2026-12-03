@@ -4,7 +4,6 @@ import { decideBootRequest, getPlateTimeline } from '../../../lib/requestsApi.js
 import { decisionError, reasonLabel } from '../../../lib/bootRequests.js';
 import { detailSections, findPermitsRow, liveDocumentCards, towRow } from '../../../lib/presence.js';
 import { createDocCache } from '../../../lib/permitsQueue.js';
-import { carPhoto } from '../../../lib/officeCars.js';
 import { describeCar } from '../../../lib/carIdentity.js';
 import { displayPartnerName } from '../../../lib/towPartner.js';
 import { periodLabel } from '../../../lib/dayParts.js';
@@ -35,6 +34,9 @@ import { CarGlyph, CheckIcon, Chevron, PeriodIcon } from './Glyphs.jsx';
 // tow keeps its legal statement there). Extend / End / Remove open the
 // registrations' own sheets. See registration opens the documents and the
 // unit's history here. No money anywhere.
+
+// The photo viewer's chip colour for each kind (ui/PhotoViewer `oc-chip is-*`).
+const CHIP_TONE = { res: 'muted', pass: 'wait', nopass: 'none' };
 
 function useLayer(ref) {
   const [layer, setLayer] = useState(null);
@@ -80,13 +82,14 @@ function BootBlock({ req, car, now, audience, onAnswered }) {
     try {
       const trimmed = note.trim();
       const out = await decideBootRequest(req.id, trimmed ? { decision: ask, note: trimmed } : { decision: ask });
-      setResult(bootAnswerOutcome(ask, out?.request, { audience }));
+      const text = bootAnswerOutcome(ask, out?.request, { audience });
+      setResult(text);
       setAsk(null);
-      onAnswered();
+      onAnswered(text);
     } catch (err) {
       const { gone, text } = decisionError(err);
       setError(text);
-      if (gone) { setAsk(null); onAnswered(); }
+      if (gone) { setAsk(null); onAnswered(text); }
     } finally {
       setSending(false);
     }
@@ -196,8 +199,12 @@ export function CarPanel({
   const [docView, setDocView] = useState(null);
   const docCache = useMemo(() => createDocCache(fetchDocBlob), [propertyId]);
   const [reload, setReload] = useState(0);
+  // The last Enforce / Do not enforce outcome (or why it could not be sent),
+  // kept here: once the boots are read again the request no longer waits and
+  // its block goes, but the office still needs to see what happened.
+  const [bootResult, setBootResult] = useState(null); // {key, text}
 
-  useEffect(() => { setEarlierOpen(false); setRegOpen(false); setSheet(null); setDone(''); }, [car.key]);
+  useEffect(() => { setEarlierOpen(false); setRegOpen(false); setSheet(null); setDone(''); setBootResult(null); }, [car.key]);
   useEffect(() => {
     if (!propertyId || !car.plate) { setEvents([]); return undefined; }
     let live = true;
@@ -224,12 +231,14 @@ export function CarPanel({
 
   // The photos: the entry photo, then every other photo the timeline carries.
   const photos = useMemo(() => {
-    const entry = carPhoto(car.row, now, { audience });
+    // The entry photo's chip says Resident / Visitor, as the rest of this screen does.
+    const url = car.row?.entry_photo_url || null;
+    const entry = url ? { key: url, url, plate: car.plate, at: car.row?.entered_at ?? null, status: { text: car.who, key: CHIP_TONE[car.kind] || 'muted' } } : null;
     const seen = (events || []).filter(e => e?.photo_url).map(e => ({ key: e.photo_url, url: e.photo_url, plate: car.plate, at: e.at ?? null }));
     const all = entry ? [entry, ...seen] : seen;
     const urls = new Set();
     return all.filter(p => (urls.has(p.url) ? false : (urls.add(p.url), true)));
-  }, [car, events, now, audience]);
+  }, [car, events]);
 
   const refreshAll = useCallback(() => { day?.refresh?.(); setReload(n => n + 1); }, [day]);
   const run = (id) => {
@@ -271,7 +280,7 @@ export function CarPanel({
           </div>
           <div className="od-panel-main">
             <div className="od-panel-id">
-              <h3 id={headingId} className="od-panel-plate">{car.plate || '—'}</h3>
+              <h3 id={headingId} className="od-panel-plate" tabIndex={-1}>{car.plate || '—'}</h3>
               <span className={`od-who is-${car.kind}${car.kind === 'nopass' ? ' is-pill' : ''}`}>
                 <span className={`od-glyph is-${car.glyph}`}><CarGlyph glyph={car.glyph} size={18} /></span>
                 <span>{car.who}</span>
@@ -280,7 +289,14 @@ export function CarPanel({
               <p className="od-panel-sentence">{sentence(car, { boots, requests, now, audience })}</p>
             </div>
 
-            {waiting && <BootBlock key={waiting.id} req={waiting} car={car} now={now} audience={audience} onAnswered={refreshAll} />}
+            {waiting && <BootBlock key={waiting.id} req={waiting} car={car} now={now} audience={audience}
+              onAnswered={(text) => { if (text) setBootResult({ key: car.key, text }); refreshAll(); }} />}
+            {!waiting && bootResult?.key === car.key && (
+              <section className="od-boot" aria-label="Boot request">
+                <div className="od-boot-head"><span className="od-pill is-boot">Boot request</span></div>
+                <p className="od-boot-result" role="status">{bootResult.text}</p>
+              </section>
+            )}
 
             <section className="od-story" aria-label="What happened">
               <h4 className="od-h4">What happened</h4>
