@@ -80,7 +80,37 @@ const TARGET_FILES = [
   // The simplified property page for LotLogic and the tow company (2026-11-30):
   // its pure half. Its parts are src/pages/property/SimpleProperty.jsx (below).
   'src/lib/propertyPage.js',
+  // The office day timeline (spec 2026-12-02): Today's ribbon and periods,
+  // On Property, the car panel. Their pure halves; the screens are
+  // src/pages/office/day/ (under src/pages/office below).
+  'src/lib/dayParts.js',
+  'src/lib/sunTimes.js',
+  'src/lib/carIdentity.js',
+  'src/lib/dayTimeline.js',
+  'src/lib/onProperty.js',
+  'src/lib/carStory.js',
 ];
+
+// The office-dashboard exception (owner, 2026-12-02; CLAUDE.md "User-facing
+// naming rule"): on the leasing office's Today / On Property every car says
+// "Resident" or "Visitor" ("Guest" only through VISITOR_WORD). In these files,
+// and only these, those three words are copy; "Permanent", "Temporary" and
+// "Driver" stay banned, and what a visitor holds is still only a "parking
+// pass" (OFFICE_PASS_WORDS below is banned there too).
+export const OFFICE_DASHBOARD_FILES = [
+  'src/lib/carIdentity.js',
+  'src/lib/dayTimeline.js',
+  'src/lib/onProperty.js',
+  'src/lib/carStory.js',
+];
+export const OFFICE_DASHBOARD_DIRS = ['src/pages/office/day'];
+const OFFICE_WORDS = /\b(permanent|temporary|driver)s?\b/i;
+const OFFICE_PASS_WORDS = /\b(visitor|guest|resident)s?\s+pass(es)?\b/i;
+
+/** True for a file under the office-dashboard exception. */
+export function isOfficeDashboard(rel) {
+  return OFFICE_DASHBOARD_FILES.includes(rel) || OFFICE_DASHBOARD_DIRS.some(d => rel === d || rel.startsWith(`${d}/`));
+}
 const TARGET_DIRS = ['src/pages/property', 'src/pages/permits', 'src/pages/lot', 'src/pages/office', 'src/pages/enforcement'];
 
 function exists(abs) {
@@ -348,10 +378,11 @@ export const ALLOWED_EXACT = new Set(['Visitor passes']);
 export function hits(rel) {
   const src = readFileSync(path.join(ROOT, rel), 'utf8');
   const found = [];
+  const office = isOfficeDashboard(rel);
   for (const lit of copyLiterals(src)) {
     if (lit.kind === 'string' && isNotCopy(lit.text)) continue;
-    if (ALLOWED_EXACT.has(lit.text.trim())) continue;
-    const m = lit.text.match(WORDS);
+    if (!office && ALLOWED_EXACT.has(lit.text.trim())) continue;
+    const m = office ? (lit.text.match(OFFICE_PASS_WORDS) || lit.text.match(OFFICE_WORDS)) : lit.text.match(WORDS);
     if (m) found.push(`${rel}:${lit.line} uses "${m[0]}" in ${lit.kind}: ${JSON.stringify(lit.text.trim().slice(0, 140))}`);
   }
   return found;
@@ -379,6 +410,33 @@ test('the allow is the exact chip label and nothing wider', () => {
   assert.deepEqual(scan("const label = 'Visitor passes';"), []);
   assert.equal(scan('<p>Your visitor passes are ready</p>').length, 1);
   assert.equal(scan("const t = 'Visitor pass';").length, 1);
+});
+
+test('the office-dashboard exception is narrow: Resident / Visitor there, nowhere else', () => {
+  assert.equal(isOfficeDashboard('src/lib/carIdentity.js'), true);
+  assert.equal(isOfficeDashboard('src/pages/office/day/CarPanel.jsx'), true);
+  assert.equal(isOfficeDashboard('src/pages/office/OfficeToday.jsx'), false);
+  assert.equal(isOfficeDashboard('src/lib/officeCars.js'), false);
+  assert.equal(isOfficeDashboard('src/lib/dayParts.js'), false);
+  const scanOffice = (src) => copyLiterals(src).filter(l => !(l.kind === 'string' && isNotCopy(l.text)) && (OFFICE_PASS_WORDS.test(l.text) || OFFICE_WORDS.test(l.text)));
+  assert.deepEqual(scanOffice("const w = 'Resident · Unit 4916';"), []);
+  assert.deepEqual(scanOffice("const w = 'Visitor · Parking pass from Unit 4930';"), []);
+  assert.equal(scanOffice("const w = 'Visitor pass from Unit 4930';").length, 1);
+  assert.equal(scanOffice("const w = 'a guest pass';").length, 1);
+  assert.equal(scanOffice("const w = 'resident passes';").length, 1);
+  assert.equal(scanOffice("const w = 'Temporary parking';").length, 1);
+  assert.equal(scanOffice("const w = 'Ask the driver to move';").length, 1);
+});
+
+test('no office-dashboard file calls the pass a visitor / guest / resident pass', () => {
+  const failures = [];
+  for (const rel of targets().filter(isOfficeDashboard)) {
+    const src = readFileSync(path.join(ROOT, rel), 'utf8');
+    for (const lit of copyLiterals(src)) {
+      if (OFFICE_PASS_WORDS.test(lit.text)) failures.push(`${rel}:${lit.line} ${JSON.stringify(lit.text.trim().slice(0, 100))}`);
+    }
+  }
+  assert.deepEqual(failures, []);
 });
 
 test('the directory walk descends into subdirectories', () => {
