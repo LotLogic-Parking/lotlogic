@@ -2,8 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  CAR_STATUS, ENDS_SOON_MINUTES, FILTER_LABELS, GROUP_TITLES, carCounts, carKind, carLine, carPhoto, carPhotos, carStatus, filterCars, filterChips,
-  groupCars, groupTitle, matchesCar, orderedCars, passMinutesLeft, passSplitLine, seenLabel, timeLabel,
+  CAR_STATUS, ENDS_SOON_MINUTES, carCounts, carKind, carLine, carPhoto, carPhotos, carStatus, filterCars,
+  groupCars, matchesCar, orderedCars, passMinutesLeft, passSplitLine, seenLabel, timeLabel,
 } from '../src/lib/officeCars.js';
 
 const NOW = Date.parse('2026-11-29T20:45:00Z'); // Sun 3:45 PM in Charlotte
@@ -79,12 +79,9 @@ test('groups and order: what needs the office first', () => {
   assert.deepEqual(groupCars(null, NOW), { none: [], soon: [], wait: [], pass: [] });
 });
 
-test('counts, chips and the split line', () => {
+test('counts and the split line', () => {
   const c = carCounts(rows, NOW);
   assert.deepEqual(c, { all: 9, none: 4, soon: 2, wait: 1, pass: 2 });
-  assert.deepEqual(filterChips(c).map(x => `${x.label} ${x.count}`), ['All 9', 'No pass 4', 'Pass ends soon 2', 'Waiting for you 1', 'Parking pass 2']);
-  // "Waiting for you" only shows when a car is waiting.
-  assert.deepEqual(filterChips({ ...c, wait: 0 }).map(x => x.key), ['all', 'none', 'soon', 'pass']);
   assert.equal(passSplitLine(rows, NOW), '4 with a parking pass · 5 without');
 });
 
@@ -125,12 +122,9 @@ test('audience "lotlogic" (LotLogic\'s own Today / Vehicles): the waiting words 
   assert.equal(carLine(wait, NOW, L), 'Unit 214 · waiting for approval');
   assert.equal(carLine(none, NOW, { ...L, bootRequest: { id: 'b1' } }), 'Boot request waiting on the office');
   assert.equal(carLine(none, NOW, L), carLine(none, NOW));
-  assert.equal(filterChips({ all: 1, none: 0, soon: 0, wait: 1, pass: 0 }, L).find(c => c.key === 'wait').label, 'Waiting for approval');
-  assert.equal(groupTitle('wait', L), 'Waiting for approval');
-  assert.equal(groupTitle('none', L), GROUP_TITLES.none);
   assert.equal(carPhoto(wait, NOW, L).status.text, 'Waiting for approval');
   assert.equal(carPhotos([wait], NOW, L)[0].status.text, 'Waiting for approval');
-  for (const text of [carLine(wait, NOW, L), carLine(none, NOW, { ...L, bootRequest: { id: 'b1' } }), groupTitle('wait', L)]) {
+  for (const text of [carLine(wait, NOW, L), carLine(none, NOW, { ...L, bootRequest: { id: 'b1' } })]) {
     assert.doesNotMatch(text, /\byou\b/i);
   }
 });
@@ -143,8 +137,6 @@ test('the office\'s words do not change (audience left out, or "office")', () =>
     assert.equal(carStatus(wait, NOW, o), CAR_STATUS.wait);
     assert.equal(carLine(wait, NOW, o), 'Unit 214 · registration waiting for you');
     assert.equal(carLine(none, NOW, { ...(o || {}), bootRequest: { id: 'b1' } }), 'Boot request waiting for you');
-    assert.equal(filterChips({ all: 1, none: 0, soon: 0, wait: 1, pass: 0 }, o).find(c => c.key === 'wait').label, FILTER_LABELS.wait);
-    assert.equal(groupTitle('wait', o), 'Waiting for you');
     assert.equal(carPhoto(wait, NOW, o).status.text, 'Waiting for you');
   }
 });

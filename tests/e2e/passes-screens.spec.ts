@@ -242,29 +242,32 @@ test.describe('Passes page and car details panel, as they are drawn @desktop-onl
     expectQuiet(world, seen);
   });
 
-  test('the office\'s Vehicles keeps every Passes action: Refresh, the document viewer, Open pass, Request a tow', async ({ page }) => {
+  test('the office\'s On Property keeps every Passes action: Refresh, the document viewer, Open in Registrations, Request a tow', async ({ page }) => {
     const world = passesWorld();
     const seen = watchPage(page);
     await page.setViewportSize({ width: 1280, height: 900 });
     await mockBackend(page, world);
     await signIn(page, 'office', { theme: 'light' });
     await gotoPasses(page, server.origin, 'office', world);
-    const vehicles = page.getByTestId('office-vehicles');
-    await expect(vehicles.getByTestId('car-card').first()).toBeVisible({ timeout: 30_000 });
+    const here = page.getByTestId('office-on-property');
+    await expect(here.getByTestId('stay-row').first()).toBeVisible({ timeout: 30_000 });
     const presenceCalls = () => world.calls.filter((c) => c.path === '/apartment/passes/presence').length;
+    const find = here.getByRole('searchbox', { name: 'Find a plate or unit' });
 
     // Refresh asks again for who is here (the page also asks by itself every 30 s).
     const before = presenceCalls();
-    await vehicles.getByRole('button', { name: 'Refresh' }).click();
+    await here.getByRole('button', { name: 'Refresh' }).click();
     await expect.poll(presenceCalls).toBeGreaterThan(before);
     await expect(page.getByTestId('passes-asof')).toHaveText('As of 6:25 PM ET');
-    await expect(vehicles.getByTestId('car-card')).toHaveCount(55);
-    await expect(page.getByTestId('passes-metrics').locator('.ls-tile')).not.toHaveCount(0);   // the week's numbers
+    await expect(here.locator('.od-h1')).toHaveText('55 cars on the property');
     await expect(page.locator('#main-content')).not.toContainText('$');
 
-    // A card opens the details beside the list; a document there opens in the viewer; Escape closes it.
-    await vehicles.getByRole('button', { name: /^TBR4471/ }).click();
-    const panel = page.getByTestId('vehicle-panel');
+    // A row opens the car's panel; its registration shows the documents, which open in the viewer; Escape closes it.
+    await find.fill('TBR4471');
+    await here.getByTestId('stay-row').filter({ hasText: 'TBR4471' }).click();
+    const panel = page.getByTestId('car-panel');
+    await expect(panel.locator('.od-panel-plate')).toHaveText('TBR4471');
+    await panel.getByRole('button', { name: /^See registration/ }).click();
     await expect(panel).toContainText('Angela Brooks');
     await panel.locator('.ls-panel-evidence').scrollIntoViewIfNeeded();
     await panel.getByRole('button', { name: /Zoom/ }).first().click();
@@ -273,16 +276,17 @@ test.describe('Passes page and car details panel, as they are drawn @desktop-onl
     await page.keyboard.press('Escape');
     await expect(viewer).toHaveCount(0);
 
-    // Open pass: the Registrations queue, searched for the plate.
-    await panel.getByRole('button', { name: 'Open pass' }).click();
-    await expect(vehicles).toHaveCount(0);
+    // Open in Registrations: the Registrations queue, searched for the plate.
+    await panel.getByRole('button', { name: 'Open in Registrations' }).click();
+    await expect(here).toHaveCount(0);
     await expect(page.locator('#main-content input[value="TBR4471"]')).toBeVisible();
 
     // Request a tow: the Requests composer on Tow with the plate filled in. Nothing is sent from the panel.
     await gotoPasses(page, server.origin, 'office', world);
-    await page.getByTestId('office-vehicles').getByRole('button', { name: new RegExp(`^${world.featuredPlate}`) }).click();
-    await page.getByTestId('vehicle-panel').getByRole('button', { name: 'Request a tow' }).click();
-    await expect(page.getByTestId('office-vehicles')).toHaveCount(0);
+    await page.getByTestId('office-on-property').getByRole('searchbox', { name: 'Find a plate or unit' }).fill(world.featuredPlate);
+    await page.getByTestId('office-on-property').getByTestId('stay-row').filter({ hasText: world.featuredPlate }).click();
+    await page.getByTestId('car-panel').getByRole('button', { name: /^Request a tow/ }).click();
+    await expect(page.getByTestId('office-on-property')).toHaveCount(0);
     await expect(page.locator(`#main-content input[value="${world.featuredPlate}"]`)).toBeVisible();
     await settle(page);
     expect(world.calls.filter((c) => c.method !== 'GET' && c.method !== 'HEAD' && c.method !== 'WS'), 'nothing was written').toEqual([]);

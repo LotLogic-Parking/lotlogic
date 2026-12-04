@@ -16,11 +16,11 @@ admin. Two flags decide what they get:
 | `officeMode` | `src/App.jsx` | owner, not platform admin, not "View as Partner", and **every** property on the account is non-classic |
 | `officeSingle` | `src/App.jsx` | `officeMode` and exactly one property |
 
-The same Today | Vehicles also serves one other login since 2026-11-30:
+The same Today | On Property also serves one other login since 2026-11-30:
 
 | Login | Where | Gets |
 |---|---|---|
-| LotLogic platform admin (Gabe, Victor), not in "View as Partner", at an apartment that is not classic | `pageModeFor` → `'lotlogic'` (`src/lib/propertyPage.js`), rendered by `ALPRPropertyDetailPage.jsx` | **LotLogic's screen**: this Today and Vehicles (`audience="lotlogic"`, `cameraFree`), with LotLogic's places behind a More menu beside the switch. `managerOnly` and `officeMode` stay false, so the admin header, nav and bottom bar stay. Details in [`property-page.md`](./property-page.md) |
+| LotLogic platform admin (Gabe, Victor), not in "View as Partner", at an apartment that is not classic | `pageModeFor` → `'lotlogic'` (`src/lib/propertyPage.js`), rendered by `ALPRPropertyDetailPage.jsx` | **LotLogic's screen**: this Today and On Property (`audience="lotlogic"`), with LotLogic's places behind a More menu beside the switch. `managerOnly` and `officeMode` stay false, so the admin header, nav and bottom bar stay. Details in [`property-page.md`](./property-page.md) |
 
 "Classic" means the property is in `CLASSIC_OFFICE_PROPERTY_IDS`
 (`src/lib/features.js`). Today that is Stevenson's only, which keeps the page
@@ -38,53 +38,67 @@ and its tow company (`towPartnerName`, e.g. "4912 Daybreak Dr · Towing by NMLD 
 when the name is not known), on Today the **enforcement status** (*Enforcement on*, green;
 *Enforcement paused until Wed 6:00 PM*, solid blue, from a running pause; *Enforcement starts
 Jan 1, 2027* before the property's go-live; nothing until the pauses have been read, so a pause is
-never hidden behind a guessed "on"), and a **Today | Vehicles** switch. Truck plazas keep their
-page as it was. The look follows the mockup Gabe approved on 2026-11-29 ("the dashboard looks
-good").
+never hidden behind a guessed "on"), **More**, and a **Today | On Property** switch (On Property
+shows how many cars are here). Truck plazas keep their page as it was. Since 2026-12-02 the look
+follows the R5 mockup the owner approved (spec
+`docs/superpowers/specs/2026-12-02-office-day-timeline-design.md`).
 
-- **Today** is the home screen (`src/pages/office/OfficeToday.jsx`, pure halves
-  `src/lib/officeToday.js`, `src/lib/officeCars.js`, `src/lib/bootRequests.js`), top to bottom:
+- On these two screens every car says **Resident** or **Visitor** with a glyph (a house, a ticket
+  for a visitor with a parking pass, a red triangle for one without): "Resident · Unit 4916",
+  "Visitor · Parking pass from Unit 4930 · until 9:12 PM", "Visitor · No parking pass". What a
+  visitor holds is still only a *parking pass* (CLAUDE.md, office-dashboard exception;
+  `VISITOR_WORD` in `src/lib/carIdentity.js` turns every one into "Guest"). Visitors come first
+  and loud; residents are quiet. No camera name, count or health and no money anywhere.
+- Both tabs read the same data once (`src/pages/office/day/useOfficeDay.js`, held by
+  `ALPRPropertyDetailPage`): `/apartment/passes/presence` every 30 s while visible (none at a
+  property with no camera), `/boot-approvals` in every status, the open requests and
+  `/apartment/passes/permits`. The picked car is shared: pick it on Today and it is still picked on
+  On Property.
+- **Today** is the home screen (`src/pages/office/OfficeToday.jsx` with
+  `src/pages/office/day/OfficeTodayDay.jsx`; pure halves `src/lib/dayParts.js`,
+  `src/lib/sunTimes.js`, `src/lib/carIdentity.js`, `src/lib/dayTimeline.js`,
+  `src/lib/carStory.js`), top to bottom:
   - the pause banners (see "Enforcement pause").
-  - the tiles: *Cars here now* ("20 with a parking pass · 3 without", from the same presence
-    data as Vehicles) or, at a property with no camera, *Registered vehicles* (a button that opens
-    them on Vehicles); *Waiting for you* (boot requests plus registrations, "1 boot request ·
-    2 registrations", the blue wash when above 0); *Booted or towed this week* (Monday 00:00 in
-    Charlotte to now, a count only, "Since Monday 12:00 AM"; "Enforcement starts Jan 1, 2027"
-    before the property's go-live, from the property itself when the summary fails); and
-    *Cameras* ("2 / 3", "Dumpster not reporting since 6:07 PM") only where the page already reads
-    the property's `alpr_cameras` and at least one is active. A camera is "not reporting" when its
-    `last_seen_at` (stamped by camera-snapshot on every accepted post, empty pavement included) is
-    over 60 minutes old, the admin list's "Stale". A number that did not load is "—", never 0.
-  - **Needs your answer** (one card, its count beside the title): our boot team's **boot
-    requests** first, then the **registrations** waiting (oldest first, each tagged
-    "Registration", with Approve and Deny on the row: `ApartmentPermits` with `pendingOnly` and
-    `bare`, same routes, same Deny sheet; the plate photo opens the request with its documents).
-    "Nothing waiting." once for both when neither has anything. See "Boot requests" below.
-  - **Hold a car** and **Request a tow** (the Requests composer, on that kind; admin and manager
-    roles only), **Check a plate** (one answer in words: Registered, Parking pass, Waiting for
-    approval, On hold, Not registered, with "Request a tow" beside Not registered) and **Pause
-    enforcement** (admins of the property only, and LotLogic's platform admins on their own screen).
-  - "2 open requests · See all" when there are any.
-  - **On the property now** (camera properties only): the cars as photo cards, each with its
-    status tag on the photo (*No parking pass* red, *Pass ends soon* amber for 2 hours or less,
-    *Waiting for you* blue for a registration not yet answered, *Parking pass* green), the plate,
-    when it came in, and one line ("Here 47 m · boot request waiting for you", "Here 14 m · 10 m to
-    register", "Pass ends 4:30 PM · Unit 305"). The ones that need the office come first. Filter
-    chips (All, No pass, Pass ends soon, Waiting for you when there is one, Parking pass) and a
-    plate or unit search. A load that failed says so ("This is not 'nobody is here'").
-- **Vehicles** (`src/pages/office/OfficeVehicles.jsx`; every other role keeps the Passes screen,
-  `src/pages/lot/PassesTab.jsx`): a search over plate, unit and car, **Cards | List**, then the
-  cars grouped by what needs action: *No parking pass* (red outline), *Pass ends within 2 hours*,
-  *Waiting for you*, *Parking pass*. A card's photo opens the photo viewer; the card opens the
-  car's details in a panel beside the list (at 1024 px and wider; under its group on a phone):
-  the photos (the entry photo, then every visit's camera photo), the same details the Passes
-  panel shows (`detailSections`: contact, vehicle, pass, on the property), the documents, the
-  unit's history, the visits, and **Hold this car**, **Request a tow** (admin and manager) and
-  **Open pass**. As before: "As of … · Refresh" (every 30 s while visible), the week's numbers
-  under the list, Registrations at the foot, and at a property with no camera one muted line over
-  the registered vehicles (`ApartmentPermits` with `initialSegment="approved"`, URL left alone).
-  Its **More** button opens Requests (hold / tow / photo), Registrations (the approval queue,
-  `src/pages/ApartmentPermits.jsx`) and Settings (parking rules and the two QR codes).
+  - the date and part of the day ("Tuesday, December 1 · Evening · 6:37 PM"), the headline
+    ("3 visitors have no parking pass." / "Every visitor has a parking pass."), the boot request
+    waiting ("Boot request · JHV6706 is waiting for your answer by 6:03 PM · See it", or "No boot
+    request is waiting for your answer."), and "6 visitors came in · 35 residents".
+  - **The day**: 24 hour blocks from 12 AM to 12 AM over the real daylight (sunrise and sunset from
+    the property's `lat` / `lng`; no shading without them), the parts of the day above their
+    hours, Now, visitors as pins and residents as small grey dots, "Last night" for cars still here
+    from yesterday, the picked car's stay as a bar. Hover or focus an hour (press and drag on a
+    phone) for the readout; pick an hour or a part of the day to jump to it; Back to now.
+  - Filters (*Visitors* by default, *No parking pass*, *Everyone*) and a plate or unit search.
+  - **The day in periods**: Yesterday (cars still here), Overnight, Morning, Afternoon, Evening,
+    each with its icon, hours and counts; visitors as photo cards with their status in words,
+    residents folded into one line per period ("12 residents came in · 9 left · Show").
+  - The **car panel** (below), inline under the picked car's period; a full-screen sheet on a phone.
+  - **Registrations and tools**: *Needs your answer* (the registrations, Approve / Deny on the row,
+    and any boot request whose car is not on the property's list), **Hold a car**, **Request a
+    tow** (admin and manager), **Check a plate**, **Pause enforcement** (admins), and "2 open
+    requests · See all". The old tiles and the "On the property now" grid are gone.
+- **On Property** (`src/pages/office/day/OfficeOnProperty.jsx`, pure half `src/lib/onProperty.js`;
+  replaces Vehicles; every other role keeps the Passes screen, `src/pages/lot/PassesTab.jsx`):
+  "20 cars on the property", "5 visitors · 15 residents", the same filters and search, then the
+  visitors on **one clock from yesterday 6 PM to now**: each row says when the car came in (with
+  its part of the day), the plate, who it is and what is happening, a bar from its arrival to Now
+  and the boxed time here ("19 h 21 m"; past 72 hours "Over 3 days"; a car here since before the
+  clock starts gets a notch). *Longest here* (default) or *Newest first*. Residents follow, quiet
+  and grey, the first 5 then "Show all". "As of … · Refresh" under the list. At a property with
+  no camera: "Cars on the property show here once LotLogic finishes setup." over the registered
+  vehicles. The section id is still `passes`, so old links open it.
+- **The car panel** (`src/pages/office/day/CarPanel.jsx`, the same on both tabs): Previous / Next,
+  the entry photo (opens the photo viewer), the plate, who it is, the car ("Black Nissan
+  Altima"), one sentence on where it stands, the boot request when one waits (**Enforce** /
+  **Do not enforce**, each asked once with an optional note; the server makes the answer final,
+  so there is no Undo), **What happened** (newest first, each row with its part of the day and
+  time; plate checks and camera names never shown) with the earlier visits, and **What you can
+  do**: only actions that exist today. Ask for a photo, Hold this car and Request a tow open the
+  Requests composer with the plate (the tow's legal statement stays there); Extend and End the
+  parking pass, and Remove from the unit, open the registrations' own sheets; See registration
+  shows the contact, documents and the unit's history. Since 2026-12-03 the panel also has the
+  office's full control over a pass (below): Give a parking pass on a car without one, Edit the
+  parking pass, Add another vehicle (a Resident's unit) and Restore the parking pass.
 - **The photo viewer** (`src/ui/PhotoViewer.jsx`, pure half `src/lib/photoViewer.js`): every
   office photo is a button (`PhotoFrame` with `onOpen`) that opens it full screen: the plate, its
   status, the camera and the time across the top, ‹ › and Left / Right, a swipe on a phone, zoom,
@@ -331,17 +345,55 @@ behind `audience="lotlogic"` / `cameraFree` (defaults `'office'` / `false`).
 Tests: `tests/e2e/property-office-admin.spec.ts`; `office-today.spec.ts` and `office-pause.spec.ts`
 unchanged for the office.
 
+## Changes on 2026-12-02 (office day timeline), and why
+
+The owner approved the R5 mockups (desktop and phone) and asked to build them with real data.
+
+| # | Change | Why |
+|---|---|---|
+| 1 | Today's tiles and photo grid became the day ribbon and the day in periods. | "I like the day ribbon, and the day in periods." A reader sees at a glance what happened at night, in the morning, the afternoon or the evening. |
+| 2 | Every car says Resident or Visitor with a glyph; visitors first, residents quiet. | "I want it to say resident if it was a resident, and if it was a guest … prioritize visitors." |
+| 3 | Vehicles became On Property: one shared clock from yesterday 6 PM to now, Longest here / Newest first. | "I like 03 because it shows their time, and I like 01 because of the timeline." |
+| 4 | One car panel on both tabs, the picked car kept across them, a sheet on a phone. | "The car panel is identical on both tabs." |
+| 5 | Boot answers read Enforce / Do not enforce, both asked once, no Undo. | The owner's words; the server makes an answer final. |
+| 6 | More sits beside the switch on both tabs. | Registrations, Requests and Settings stay one tap away now that Vehicles' foot button is gone. |
+
+## Changes on 2026-12-03 (full control over a pass), and why
+
+The owner: "the office should have complete control over a pass adding removing anything else,
+adding another vehicle to a resident pass". The backend routes are
+`lotlogic-backend/routers/office_passes.py` (branch `feat/office-pass-control`); the sheets are
+`src/pages/office/passes/PassSheets.jsx`, their pure half `src/lib/officePasses.js`.
+
+| Where | What the office can do |
+|---|---|
+| The car panel (Today and On Property) | A car with no parking pass: **Give a parking pass** (Resident or Visitor, the plate filled in; a car whose pass ended gets its old details). A Resident: **Edit**, **Add another vehicle**, **Remove from the unit**. A Visitor: **Extend**, **Edit**, **End**. A car whose pass was removed: **Restore**. |
+| Registrations (More → Registrations; LotLogic: More → Parking passes) | **Give a parking pass** at the top. Search finds any pass by **plate, unit or name**, on the lot or not. Each pass's ⋯ menu: **Edit…**, **Add another vehicle…** (Resident), **Extend…** (Visitor), **Remove…** (asked once, says it can be restored), and in Denied / History **Restore…**. |
+
+- A Visitor's pass ends when the office says: 4 hours to 30 days, or any date up to 365 days.
+  Edit makes it longer or shorter, not capped at 72 hours.
+- Over a unit's limit the server refuses first; the sheet then says "Unit 214 already has 1 of 1
+  vehicle. Add this one anyway?" and sends again with the override only on yes. Add another vehicle
+  shows the unit's count before the office starts.
+- Only an admin or manager of the property, and LotLogic's screen, get these controls. A viewer and
+  the tow company's screen do not.
+
 ## Open questions
 
 - The office can no longer add a property itself. Confirm LotLogic adds
   properties for offices.
 - `CLAUDE.md`'s naming rule allows only "parking pass" in the UI, but the
   Passes screen says Resident and Visitor (Gabe, 2026-11-11). Since 2026-11-30 the office's own
-  screens (Today, Vehicles) follow the naming rule; the Passes screen, which only platform
-  admins see now and only at Stevenson's (elsewhere they get Vehicles), still uses the old words.
+  screens followed the naming rule; since 2026-12-02 Today and On Property say Resident / Visitor
+  on the owner's word (the office-dashboard exception). The Passes screen, which only platform
+  admins see now and only at Stevenson's, still uses its old words.
   Decide whether it changes too.
-- The office's Vehicles does not read boot requests (only Today does), so its cards do not say
-  when a car has one waiting. Add it there if the office asks.
+- The day timeline's open questions (Undo for boot answers, the hold / tow / photo hand-off,
+  durations of long stays, where Today's tools sit, properties without
+  coordinates) are in the spec's §9, each with the default that shipped.
+- `/apartment/passes/presence` returns at most 20 cars that left in the last 24 hours. When it
+  returns 20, Today hides every count of cars that left ("· 9 left", "18 here at 3 PM") rather
+  than show it too low. A backend `day` read or a higher cap would fix it.
 
 ## Checking a change without logging in
 
@@ -351,12 +403,13 @@ calls in the page (Playwright `page.route`, or a `fetch` override). Return
 `/auth/me` with one apartment property whose `role` is `admin`, and
 `is_platform_admin: false`. That reproduces the office exactly, with sample
 data and nothing touching production. Check a laptop (1280 px) and a phone
-(390 px) for each section: Today, Vehicles, an opened car, the photo viewer,
+(390 px) for each section: Today, On Property, an opened car, the photo viewer,
 Requests, Registrations, Settings, Account.
 
 `tests/fixtures/dashboardWorld.ts` does all of this for six accounts (one
 property with no camera, one with cameras, two properties, Stevenson's, a
-platform admin, a LotLogic agent); `tests/e2e/office-today.spec.ts` uses it and
+platform admin, a LotLogic agent); `tests/e2e/office-today.spec.ts` and
+`tests/e2e/office-day.spec.ts` (the day timeline and On Property) use it and
 saves light and dark screenshots to `tests/test-results/dash-screens/`.
 `world.pauses` and the pause routes in the same fixture follow the backend contract;
 `tests/e2e/office-pause.spec.ts` covers the sheet, the banners, the admin pill, the tow

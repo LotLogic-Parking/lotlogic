@@ -1,6 +1,6 @@
 ---
 name: ui-naming-rule
-description: Enforce the LotLogic UI naming convention — the ONLY user-facing term is "parking pass". Never Resident, Visitor, Guest, Permanent, Temporary, or Driver in any user-facing string (HTML, copy, landing pages, email templates, SMS, toast messages, modal labels). Auto-load whenever Claude edits *.html, blog/*, resident.html, visit.html, pitch-*.html, dashboard.html, or any edge function that returns a user-facing message. DB column names keep their legacy names — this rule is UI-only.
+description: Enforce the LotLogic UI naming convention — the ONLY user-facing term is "parking pass". Never Resident, Visitor, Guest, Permanent, Temporary, or Driver in any user-facing string (HTML, copy, landing pages, email templates, SMS, toast messages, modal labels). Auto-load whenever Claude edits *.html, blog/*, resident.html, visit.html, pitch-*.html, dashboard.html, or any edge function that returns a user-facing message. DB column names keep their legacy names — this rule is UI-only. One exception (owner, 2026-12-02): the leasing office's Today / On Property dashboard labels each car "Resident" or "Visitor" — see "The office-dashboard exception" below.
 ---
 
 # UI naming rule — say "parking pass", and nothing else
@@ -43,6 +43,32 @@ still asserting step 2, they are wrong — `CLAUDE.md` is authoritative.
   anything that eventually renders to a human.
 - Tab/button/label/toast/modal copy in any SPA-style JS inside the HTML.
 - Email subject lines and bodies; SMS copy.
+
+## The office-dashboard exception (owner, 2026-12-02)
+
+On the leasing office's dashboard (the Today and On Property screens, and
+LotLogic's own copy of them), the owner asked for every car to say what it is:
+"I want it to say resident if it was a resident, and if it was a guest I want
+it to say that as well." So there, and only there:
+
+- Every car is labelled **"Resident"** or **"Visitor"**, with a glyph (house
+  for a resident, ticket for a visitor with a parking pass, triangle for a
+  visitor without one): "Resident · Unit 4916", "Visitor · Parking pass from
+  Unit 4930 · until 9:12 PM", "Visitor · No parking pass". Counts and chips
+  may say "visitors" / "residents" ("6 visitors came in · 35 residents").
+- "Guest" appears only through the owner's `visitorWord` switch (Visitor or
+  Guest), never mixed with "Visitor" on one screen.
+- What a visitor holds is still a **parking pass** ("Parking pass from Unit
+  4930"), never "visitor pass", "guest pass", "resident pass".
+- "Permanent", "Temporary" and "Driver" stay banned there too.
+
+Scope: `frontend/src/pages/office/**` and the pure halves those screens use in
+`frontend/src/lib/` (named in the spec
+`docs/superpowers/specs/2026-12-02-office-day-timeline-design.md`). The guard
+`frontend/scripts/portalNaming.test.mjs` carries the matching, narrow
+exemption (the words `resident` / `visitor` / `guest` in those files only).
+Every other surface (registration forms, emails, SMS, marketing, tow-company
+screens) keeps the rule above unchanged.
 
 ## Where the rule does NOT apply (the DB-column exemption)
 

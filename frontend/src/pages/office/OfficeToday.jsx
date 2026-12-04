@@ -1,170 +1,49 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useNowTick } from '../../hooks.js';
-import { getPermits, getPresence, getPropertySummary, listBootRequests, listPauses, listRequests } from '../../lib/requestsApi.js';
+import { getPermits, getPropertySummary, listPauses } from '../../lib/requestsApi.js';
 import { queueRows } from '../../lib/permitsQueue.js';
-import { DASH, findPlate, goLiveLabel, plateVerdict, startsLater, todayTiles } from '../../lib/officeToday.js';
+import { findPlate, goLiveLabel, plateVerdict, startsLater } from '../../lib/officeToday.js';
 import { pauseBanners } from '../../lib/pause.js';
 import { enforcementStatus, isPastDeadline, pendingBootRequests } from '../../lib/bootRequests.js';
-import { carCounts, carPhoto, carPhotos, filterCars, filterChips } from '../../lib/officeCars.js';
 import { normalizePlate } from '../../lib/holdTime.js';
+import { PASSES_COPY } from '../../lib/passes.js';
 import { usePhotoViewer } from '../../ui/PhotoViewer.jsx';
 import { PauseSheet, PauseStopSheet } from './PauseSheet.jsx';
 import { PauseBanners } from './PauseBanners.jsx';
 import { BootDecisionSheet, BootRequestCard } from './BootRequests.jsx';
-import { CarCard } from './CarCard.jsx';
+import { OfficeTodayDay, useSun } from './day/OfficeTodayDay.jsx';
 import { ApartmentPermits } from '../ApartmentPermits.jsx';
 import { Tag } from '../permits/parts.jsx';
 
 // ── Today: the leasing office's home screen ───────────────────
 //
-// Spec 2026-11-16 Part 1 ("Today at a glance"), rebuilt 2026-11-30 to the
-// office dashboard mockup Gabe approved ("the dashboard looks good"). Top to
-// bottom: the pause banners, the tiles (what is happening), "Needs your
-// answer" (our boot team's boot requests first, then the registrations, each
-// with its answer on the card), the actions, the open requests, and the cars
-// on the property now as photo cards with filters and a plate / unit search.
-// The page header (the property, its tow company, the enforcement status this
-// screen reports through `onStatus`, and the Today | Vehicles switch) belongs
-// to ALPRPropertyDetailPage, which renders this. Pure halves:
-// lib/officeToday.js, lib/officeCars.js, lib/bootRequests.js. No fee or
-// amount appears here (CLAUDE.md boot rules).
-//
-// Data: presence every 60 s while the page is visible (skipped at a property
-// with no camera), the week's summary once, the open requests once, the
-// approval queue through ApartmentPermits (its counts feed the tiles), the
-// boot requests and the pauses on open and every 60 s while visible. A plate
-// check reads the queue fresh, so it answers for a registration approved a
-// minute ago. The boot requests route may not be deployed yet: any error
-// there hides the section and the tile counts registrations only; Today
-// itself never breaks over it.
+// Spec 2026-11-16 Part 1, rebuilt 2026-12-02 to the office day timeline
+// (docs/superpowers/specs/2026-12-02-office-day-timeline-design.md, mockup
+// R5 approved by the owner). Top to bottom: the pause banners, the day
+// (day/OfficeTodayDay.jsx: the date and part of the day, the headline, the
+// boot request waiting, the day ribbon, the filters, the day in periods and
+// the shared car panel), then one quiet heading "Registrations and tools":
+// "Needs your answer" (the registrations, and any boot request whose car is
+// not on today's list), the actions, the plate check and the open requests.
+// The page header (the property, its tow company, the enforcement status
+// this screen reports through `onStatus`, and the Today | On Property
+// switch) belongs to ALPRPropertyDetailPage, which renders this and holds the
+// data both tabs share (day/useOfficeDay.js: presence, boot requests, open
+// requests, registrations) and the picked car. No fee, no amount, no camera.
 //
 // Part 3 (enforcement pause): the pause banners are the first child of .ot
 // (one per active or scheduled pause, the running one first), and "Pause
-// enforcement" is the fourth action. Only an admin of the property sets, ends
-// or cancels a pause (the backend's rule); everyone else sees the banner
-// without its button. A platform admin sees Today too since 2026-11-30
-// (`audience="lotlogic"`, LotLogic's own screen): the backend lets them pause
-// any property, as the Properties panel (AdminPropertiesPage) already does,
-// so Pause enforcement shows for them as well.
+// enforcement" is one of the actions. Only an admin of the property sets,
+// ends or cancels a pause (the backend's rule); a platform admin on
+// LotLogic's screen (`audience="lotlogic"`) may too.
 //
-// `audience` ('office' by default) and `cameraFree` are for LotLogic's screen
-// (docs/property-page.md): "Needs an answer" and "Waiting for an answer"
-// instead of "your" / "for you", boot requests that wait on the office, and
-// no camera in any line. The office's screen is unchanged.
+// `audience` ('office' by default) is for LotLogic's screen
+// (docs/property-page.md): "Needs an answer", "the office's answer".
 
 const REFRESH_MS = 60000;
 const NOTE_MS = 20000;
 const visible = () => typeof document === 'undefined' || document.visibilityState === 'visible';
-
-// `onOpen[tile id]`: a tile that opens its list. "Registered vehicles" (no
-// camera) opens them on Vehicles; the label is the button, stretched over the
-// whole tile.
-function Tiles({ tiles, onOpen = {} }) {
-  return (
-    <dl className={`ot-tiles${tiles.length > 3 ? ' ot-tiles--4' : tiles.length === 2 ? ' ot-tiles--2' : ''}`} aria-label="Right now">
-      {tiles.map(t => (
-        <div key={t.id} className={`ot-tile${t.tone === 'attention' ? ' is-waiting' : ''}${t.tone === 'warn' ? ' is-warn' : ''}${onOpen[t.id] ? ' is-link' : ''}`} data-testid={`tile-${t.id}`}>
-          <dt className="ot-tile-l">
-            {onOpen[t.id]
-              ? <button type="button" className="ot-tile-btn" onClick={onOpen[t.id]}>{t.label}<span className="ot-tile-go" aria-hidden="true">›</span></button>
-              : t.label}
-          </dt>
-          <dd className={`ot-tile-n${t.value === DASH ? ' ot-none' : ''}`}>
-            {t.value === DASH
-              ? <><span aria-hidden="true">{DASH}</span><span className="pq-sr">Not available</span></>
-              : Number.isInteger(t.of)
-                ? <><span aria-hidden="true">{t.value}<span className="ot-tile-of"> / {t.of}</span></span><span className="pq-sr">{t.value} of {t.of} reporting</span></>
-                : t.value}
-          </dd>
-          <dd className="ot-tile-s">{t.sub}</dd>
-        </div>
-      ))}
-    </dl>
-  );
-}
-
-// "On the property now": the filter chips, the plate / unit search and the
-// photo cards. Each photo opens the viewer over the cards being shown.
-function CarsHere({ presence, failed, onRetry, now, bootPlates, openViewer, audience = 'office', cameraFree = false }) {
-  const [filter, setFilter] = useState('all');
-  const [q, setQ] = useState('');
-  const rows = presence?.on_property;
-  const counts = useMemo(() => carCounts(rows, now), [rows, now]);
-  const shown = useMemo(() => filterCars(rows, { filter, q }, now), [rows, filter, q, now]);
-  const chips = filterChips(counts, { audience });
-  // A filter whose chip went away (the last car waiting for you left) falls back to All.
-  useEffect(() => { if (!chips.some(c => c.key === filter)) setFilter('all'); }, [chips, filter]);
-  const openPhoto = (row) => {
-    const photo = carPhoto(row, now, { audience });
-    if (photo) openViewer(carPhotos(shown, now, { audience }), photo.key);
-  };
-  const nextCar = cameraFree
-    ? 'The next car to drive in appears here within a minute.'
-    : 'The next car the camera sees appears here within a minute.';
-
-  let body;
-  if (!presence && failed) {
-    body = (
-      <div className="pq-empty pq-empty--error">
-        <p>Couldn't load who is on the property. This is not "nobody is here".</p>
-        <button type="button" className="pq-btn pq-btn--quiet pq-btn--small" onClick={onRetry}>Retry</button>
-      </div>
-    );
-  } else if (!presence) {
-    body = (
-      <ul className="oc-grid" aria-hidden="true">
-        {[0, 1, 2, 3].map(i => <li key={i} className="oc-card oc-card--skel"><span className="ot-skel oc-skel-photo" /><span className="ot-skel ot-skel--name" /></li>)}
-      </ul>
-    );
-  } else if (shown.length === 0) {
-    body = (
-      <p className="ot-empty oc-empty">
-        {q.trim() ? `No car here matches “${q.trim()}”.` : counts.all === 0 ? `No cars on the property right now. ${nextCar}` : 'No cars here right now match this filter.'}
-      </p>
-    );
-  } else {
-    body = (
-      <ul className="oc-grid" aria-label="Cars on the property now">
-        {shown.map(row => (
-          <CarCard
-            key={`${row.session_id ?? ''}:${row.plate ?? ''}`}
-            row={row}
-            now={now}
-            bootRequest={bootPlates.get(normalizePlate(row.plate)) || null}
-            onOpenPhoto={openPhoto}
-            audience={audience}
-          />
-        ))}
-      </ul>
-    );
-  }
-
-  return (
-    <section className="oc-here" aria-labelledby="oc-here-title" data-testid="today-cars">
-      <div className="oc-here-head">
-        <h2 id="oc-here-title" className="ot-sec-title">On the property now</h2>
-        {presence && counts.all > 0 && (
-          <div className="oc-filters" role="group" aria-label="Filter">
-            {chips.map(c => (
-              <button key={c.key} type="button" className="oc-filter" aria-pressed={filter === c.key} onClick={() => setFilter(c.key)}>
-                {c.label} <span className="oc-filter-n">{c.count}</span>
-              </button>
-            ))}
-          </div>
-        )}
-        {presence && counts.all > 0 && (
-          <label className="oc-search">
-            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="11" cy="11" r="7" /><path d="M20 20l-3.5-3.5" /></svg>
-            <span className="pq-sr">Find a plate or unit</span>
-            <input type="search" value={q} maxLength={40} onChange={e => setQ(e.target.value)} placeholder="Plate or unit" autoComplete="off" spellCheck={false} enterKeyHint="search" />
-          </label>
-        )}
-      </div>
-      {body}
-    </section>
-  );
-}
 
 // Also the property page's header search for LotLogic and the tow company
 // (`search`: the label read aloud only, a placeholder, no focus on mount, and
@@ -234,21 +113,25 @@ export function PlateCheck({ property, presence, holds, canRequest, onTow, searc
   );
 }
 
-export default function OfficeToday({ property, cameras, onHold, onTow, onOpenRequests, onOpenVehicles, onStatus, audience = 'office', cameraFree = false }) {
+export default function OfficeToday({
+  property, cameras, day, picked, onPick, onHold, onTow, onAskPhoto, onRequestTow, onOpenPass, onOpenRequests, onOpenOnProperty, onStatus,
+  audience = 'office',
+}) {
   const propertyId = property?.id;
   const lotlogic = audience === 'lotlogic';
   // Hold a car / Request a tow open the Requests composer, which renders for
   // the property's admin and manager only (RequestsSection): a platform admin
   // ('platform_admin' in /auth/me) does not get them, as on every other page.
   const canRequest = ['admin', 'manager'].includes(property?.role);
+  // Extend / end / remove a registration: the registrations' own sheets,
+  // for the office's admin and manager, and on LotLogic's screen.
+  const canManage = canRequest || lotlogic;
   const canPause = (property?.role === 'admin' || lotlogic) && property?.property_type !== 'truck_plaza';
   const now = useNowTick();
+  const sun = useSun(property, now);
 
-  const [presence, setPresence] = useState(null);
-  const [presenceFailed, setPresenceFailed] = useState(false);
   const [summary, setSummary] = useState(null);
   const [counts, setCounts] = useState(null);
-  const [requests, setRequests] = useState(null);
   const [checkOpen, setCheckOpen] = useState(false);
   const [pauses, setPauses] = useState(null);
   // null | {kind: 'new'} | {kind: 'stop', banner}
@@ -256,9 +139,6 @@ export default function OfficeToday({ property, cameras, onHold, onTow, onOpenRe
   // Open tow requests and sent tow notices that a pause set now would not hold (contract C).
   const [openBefore, setOpenBefore] = useState(0);
   const [pauseNote, setPauseNote] = useState('');
-  // Boot requests waiting for the office: null = nothing to show (not loaded,
-  // or the route answered with an error), else the pending list.
-  const [boots, setBoots] = useState(null);
   // null | {req, decision}
   const [decide, setDecide] = useState(null);
   const [bootNote, setBootNote] = useState('');
@@ -270,25 +150,6 @@ export default function OfficeToday({ property, cameras, onHold, onTow, onOpenRe
   const [layer, setLayer] = useState(null);
   useEffect(() => { setLayer(rootRef.current?.closest('.app') || document.body); }, []);
   const overlay = (node) => (layer ? createPortal(node, layer) : null);
-
-  // Presence: every minute while the page is visible, never at a property
-  // with no camera (it would say "no camera" every time).
-  const lastLoad = useRef(0);
-  const loadPresence = useCallback(async () => {
-    if (!propertyId || cameras === false) return;
-    lastLoad.current = Date.now();
-    try { setPresence(await getPresence(propertyId)); setPresenceFailed(false); } catch { setPresenceFailed(true); }
-  }, [propertyId, cameras]);
-  useEffect(() => {
-    setPresence(null);
-    setPresenceFailed(false);
-    loadPresence();
-    if (cameras === false) return undefined;
-    const id = setInterval(() => { if (visible()) loadPresence(); }, REFRESH_MS);
-    const onVisible = () => { if (visible() && Date.now() - lastLoad.current >= REFRESH_MS) loadPresence(); };
-    document.addEventListener('visibilitychange', onVisible);
-    return () => { clearInterval(id); document.removeEventListener('visibilitychange', onVisible); };
-  }, [loadPresence, cameras]);
 
   // The property's pauses: on open, every minute while visible, and after
   // every change. A failed read keeps what was shown; it never invents one.
@@ -312,32 +173,6 @@ export default function OfficeToday({ property, cameras, onHold, onTow, onOpenRe
     return () => clearInterval(id);
   }, [loadPauses]);
 
-  // Boot requests: on open and every minute while visible. The first read
-  // failing (a 404 before the backend ships, a 500) hides the section; a later
-  // failure keeps the last list rather than dropping a car the office is
-  // looking at.
-  const bootsReq = useRef(0);
-  const bootsLoaded = useRef(false);
-  const loadBoots = useCallback(async () => {
-    if (!propertyId) return;
-    const req = ++bootsReq.current;
-    try {
-      const out = await listBootRequests(propertyId, 'pending');
-      if (req !== bootsReq.current) return;
-      if (Array.isArray(out?.requests)) { bootsLoaded.current = true; setBoots(pendingBootRequests(out.requests)); }
-      else if (!bootsLoaded.current) setBoots(null);
-    } catch {
-      if (req === bootsReq.current && !bootsLoaded.current) setBoots(null);
-    }
-  }, [propertyId]);
-  useEffect(() => {
-    bootsLoaded.current = false;
-    setBoots(null);
-    loadBoots();
-    const id = setInterval(() => { if (visible()) loadBoots(); }, REFRESH_MS);
-    return () => clearInterval(id);
-  }, [loadBoots]);
-
   const onPauseDone = useCallback((_pause, note) => { setPauseSheet(null); setPauseNote(note || ''); loadPauses(); }, [loadPauses]);
   // A note ("This pause has already ended.") is about the moment it was
   // said: it goes after a while instead of staying under the banners all day.
@@ -353,28 +188,23 @@ export default function OfficeToday({ property, cameras, onHold, onTow, onOpenRe
   }, [bootNote]);
 
   const onDecided = useCallback((_request, note) => {
-    const id = decide?.req?.id;
     setDecide(null);
     setBootNote(note || '');
-    if (id != null) setBoots(list => (Array.isArray(list) ? list.filter(r => r.id !== id) : list));
-    loadBoots();
-  }, [decide, loadBoots]);
-  const onDecisionGone = useCallback((note) => { setDecide(null); setBootNote(note || ''); loadBoots(); }, [loadBoots]);
+    day?.loadBoots?.();
+  }, [day]);
+  const onDecisionGone = useCallback((note) => { setDecide(null); setBootNote(note || ''); day?.loadBoots?.(); }, [day]);
 
-  // The week's numbers and the open requests: once per property.
+  // The go-live date (the summary's, else the property's): once per property.
   useEffect(() => {
     if (!propertyId) return undefined;
     let live = true;
     setSummary(null);
-    setRequests(null);
     getPropertySummary(propertyId).then(s => { if (live) setSummary(s); }, () => {});
-    listRequests({ property_id: propertyId, view: 'active' })
-      .then(r => { if (live) setRequests(Array.isArray(r?.items) ? r.items : []); }, () => {});
     return () => { live = false; };
   }, [propertyId]);
 
-  const bootsWaiting = Array.isArray(boots) ? boots.filter(r => !isPastDeadline(r, now)).length : null;
-  const tiles = todayTiles({ presence, counts, summary, cameras, goLiveDate: property?.go_live_date, boots: bootsWaiting, now, audience });
+  const presence = day?.presence || null;
+  const requests = day?.requests || null;
   const holds = (requests || []).filter(r => r?.kind === 'hold');
   const open = requests ? requests.length : null;
   const banners = pauseBanners(pauses, now);
@@ -389,23 +219,39 @@ export default function OfficeToday({ property, cameras, onHold, onTow, onOpenRe
   useEffect(() => { onStatusRef.current?.(status); }, [statusKey]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => () => onStatusRef.current?.(null), []);
 
-  // Plates with a boot request waiting, for the car cards' line.
-  const bootPlates = useMemo(() => {
-    const m = new Map();
-    for (const r of boots || []) m.set(normalizePlate(r.plate), r);
-    return m;
-  }, [boots]);
-
+  // Boot requests for a car not on today's list (it left, or the camera has
+  // no read of it) are answered here, on their card, so nothing waits unseen;
+  // every other one is answered in the car's panel above.
+  const herePlates = useMemo(() => new Set((presence?.on_property || []).map(r => normalizePlate(r?.plate))), [presence]);
+  const boots = Array.isArray(day?.boots) ? pendingBootRequests(day.boots) : null;
+  const otherBoots = (boots || []).filter(r => !herePlates.has(normalizePlate(r.plate)) || !hasCameras);
   const regsWaiting = counts ? counts.pending : null;
-  const needCount = (regsWaiting ?? 0) + (bootsWaiting ?? 0);
-  const nothing = regsWaiting === 0 && !(boots && boots.length);
+  const needCount = (regsWaiting ?? 0) + otherBoots.filter(r => !isPastDeadline(r, now)).length;
+  const nothing = regsWaiting === 0 && otherBoots.length === 0;
 
   return (
     <section ref={rootRef} className="ot" aria-label="Today" data-testid="office-today">
       <PauseBanners banners={banners} onAct={canPause ? (banner) => setPauseSheet({ kind: 'stop', banner }) : null} />
       {pauseNote && <p className="ot-check-hint" role="status">{pauseNote}</p>}
 
-      <Tiles tiles={tiles} onOpen={cameras === false && onOpenVehicles ? { onsite: onOpenVehicles } : {}} />
+      {hasCameras ? (
+        <OfficeTodayDay
+          day={day} now={now} property={property} audience={audience} sun={sun}
+          picked={picked} onPick={onPick} canRequest={canRequest} canManage={canManage}
+          onHold={canRequest ? (plate) => onHold(plate) : undefined}
+          onAskPhoto={canRequest ? onAskPhoto : undefined}
+          onRequestTow={canRequest ? onRequestTow : undefined}
+          onOpenPass={onOpenPass}
+          onSeeOtherBoot={() => { try { document.getElementById('ot-needs-title')?.scrollIntoView({ block: 'start' }); } catch { /* ignore */ } }}
+        />
+      ) : (
+        <div className="od od-nocam">
+          <p className="od-lede">{PASSES_COPY.not_set_up}</p>
+          {onOpenOnProperty && <button type="button" className="od-btn" onClick={onOpenOnProperty}>Registered vehicles</button>}
+        </div>
+      )}
+
+      <h2 className="ot-tools-title">Registrations and tools</h2>
 
       <section className="ot-card ot-needs" aria-labelledby="ot-needs-title" data-testid="today-needs">
         <div className="ot-card-head ot-needs-head">
@@ -414,9 +260,9 @@ export default function OfficeToday({ property, cameras, onHold, onTow, onOpenRe
         </div>
         <div className="pq-sr" role="status" aria-live="polite">{bootNote}</div>
         {bootNote && <p className="ot-needs-note" aria-hidden="true">{bootNote}</p>}
-        {Array.isArray(boots) && boots.length > 0 && (
+        {otherBoots.length > 0 && (
           <ul className="ob-list" aria-label="Boot requests" data-testid="today-boot-requests">
-            {boots.map(req => (
+            {otherBoots.map(req => (
               <BootRequestCard
                 key={req.id}
                 req={req}
@@ -434,7 +280,7 @@ export default function OfficeToday({ property, cameras, onHold, onTow, onOpenRe
       </section>
 
       <div className="ot-actions" role="group" aria-label="Actions">
-        {canRequest && <button type="button" className="pq-btn ot-action" onClick={onHold}>Hold a car</button>}
+        {canRequest && <button type="button" className="pq-btn ot-action" onClick={() => onHold('')}>Hold a car</button>}
         {canRequest && <button type="button" className="pq-btn ot-action" onClick={() => onTow('')}>Request a tow</button>}
         <button
           type="button"
@@ -457,10 +303,6 @@ export default function OfficeToday({ property, cameras, onHold, onTow, onOpenRe
           <span><span className="ot-reqline-n">{open}</span> open {open === 1 ? 'request' : 'requests'}</span>
           <span className="ot-reqline-go">See all <span aria-hidden="true">›</span></span>
         </button>
-      )}
-
-      {hasCameras && (
-        <CarsHere presence={presence} failed={presenceFailed} onRetry={loadPresence} now={now} bootPlates={bootPlates} openViewer={openViewer} audience={audience} cameraFree={cameraFree} />
       )}
 
       {pauseSheet?.kind === 'new' && overlay(

@@ -31,10 +31,13 @@ import { isClassicOffice } from '../lib/features.js';
 import { plateText, writeQueueQuery } from '../lib/permitsQueue.js';
 import { displayPartnerName, towPartnerName } from '../lib/towPartner.js';
 import OfficeToday from './office/OfficeToday.jsx';
-import { OfficeVehicles } from './office/OfficeVehicles.jsx';
+import { OfficeOnProperty } from './office/day/OfficeOnProperty.jsx';
+import { useOfficeDay } from './office/day/useOfficeDay.js';
+import { useSun } from './office/day/OfficeTodayDay.jsx';
+import { hereTotal } from '../lib/dayTimeline.js';
 import { RegisterPassModal } from '../ui/RegisterPassModal.jsx';
 import {
-  LOTLOGIC_TABS, PLACE_TITLES, TAB_IDS, allowedView, buildAttention, buildHistory, headerLine, historyViewsFor, moreItemsFor, nowViewsFor,
+  LOTLOGIC_MORE, LOTLOGIC_TABS, PLACE_TITLES, TAB_IDS, allowedView, buildAttention, buildHistory, headerLine, historyViewsFor, moreItemsFor, nowViewsFor,
   pageModeFor, pagePolls, requestsBadgeKey, reviewLabel, reviewPlates, stuckPlates, viewForSection,
 } from '../lib/propertyPage.js';
 import {
@@ -615,6 +618,10 @@ export function ALPRPropertyDetailPage({
   // (admin / manager) places requests; a viewer or the tow company gets no
   // such button. Same role rule RequestsSection applies to its composer.
   const canRequestTow = ['admin', 'manager'].includes(property?.role);
+  // Full control over every parking pass (owner, 2026-12-03): the office's
+  // admin or manager, and LotLogic's own screen. Never a viewer, never the
+  // tow company's screen (its own "Register a parking pass" stays).
+  const officePassControl = !isTruckPlaza && ((managerOnly && canRequestTow) || lotlogic);
 
   // Every move between sections goes through here: Settings closes, and for
   // the office anything but Passes opens the More menu so the chips are there
@@ -670,6 +677,30 @@ export function ALPRPropertyDetailPage({
     goSection('requests');
     try { window.scrollTo(0, 0); } catch { /* ignore */ }
   }, [goSection]);
+
+  // The office's Today | On Property (and LotLogic's copy of them) share one
+  // loader, so switching tabs never reads again, and one picked car, so a car
+  // stays picked across the switch when it is on both (spec 2026-12-02 §5.3).
+  // Read only while Today or On Property is on screen: not while the office
+  // has More open, nor while LotLogic is at one of its places.
+  const officeDayOn = (officeHome && (view === 'today' || view === 'passes'))
+    || (lotlogic && !LOTLOGIC_MORE.includes(pp.view));
+  const officeDay = useOfficeDay(propertyId, {
+    enabled: officeDayOn,
+    cameras: features?.cameras ?? property?.features?.cameras,
+  });
+  const [pickedCar, setPickedCar] = useState(null);
+  const pickCar = useCallback((car) => setPickedCar(car ? { key: car.key, plate: car.plate } : null), []);
+  useEffect(() => { setPickedCar(null); }, [propertyId]);
+  const askPhoto = useCallback((plate) => composeFromToday('photo', plate), [composeFromToday]);
+  // More's Close goes back to the tab the office opened it from.
+  const homeTabRef = useRef('today');
+  useEffect(() => { if (sectionFilter === 'today' || sectionFilter === 'passes') homeTabRef.current = sectionFilter; }, [sectionFilter]);
+  const officeSun = useSun(property, nowTick);
+  // The full count (`counts.on_property`): the list itself stops at 200 rows.
+  const onPropertyCount = Array.isArray(officeDay.presence?.on_property) && officeDay.presence?.has_cameras !== false
+    ? hereTotal(officeDay.presence) : null;
+  const tabLabel = (id, label) => (id === 'today' || onPropertyCount === null ? label : <>{label} <span className="ot-switch-n">{onPropertyCount}</span></>);
 
   const loadAll = useCallback(async () => {
     if (!propertyId) return;
@@ -1449,6 +1480,9 @@ export function ALPRPropertyDetailPage({
             title={managerOnly ? 'Registrations' : lotlogic ? 'Approval queue' : simple ? 'Parking passes' : undefined}
             onRows={ppPage ? feeds.takePermitRows : undefined}
             pollMs={ppPage ? 60000 : 0}
+            /* The office (admin / manager) and LotLogic: give, edit, add a
+               vehicle, remove and restore any pass (owner, 2026-12-03). */
+            officeControls={officePassControl}
           />
         </ErrorBoundary>
 
@@ -1565,7 +1599,7 @@ export function ALPRPropertyDetailPage({
         {officeHeadEl(onToday, <>
           <MoreMenu items={moreItems} onPick={(id) => goPpFocused({ view: id })} className="ot-more" />
           <div className="pq-segments ot-switch" role="group" aria-label="Show">
-            {[['today', 'Today'], ['vehicles', 'Vehicles']].map(([id, label]) => (
+            {[['today', 'Today'], ['vehicles', 'On Property']].map(([id, label]) => (
               <button
                 key={id}
                 id={`pp-tab-${id}`}
@@ -1573,7 +1607,7 @@ export function ALPRPropertyDetailPage({
                 className="pq-segment"
                 aria-pressed={id === 'today' ? onToday : onVehicles}
                 onClick={() => goPp({ view: id })}
-              >{label}</button>
+              >{tabLabel(id, label)}</button>
             ))}
           </div>
         </>)}
@@ -1583,32 +1617,45 @@ export function ALPRPropertyDetailPage({
               property={property}
               cameras={ppCameras}
               audience="lotlogic"
-              cameraFree
+              day={officeDay}
+              picked={pickedCar}
+              onPick={pickCar}
               onStatus={setEnfStatus}
-              onOpenVehicles={() => goPp({ view: 'vehicles' })}
-              onHold={() => composeFromToday('hold')}
+              onOpenOnProperty={() => goPp({ view: 'vehicles' })}
+              onHold={(plate) => composeFromToday('hold', plate || '')}
               onTow={(plate) => composeFromToday('tow', plate)}
+              onAskPhoto={askPhoto}
+              onRequestTow={requestTow}
+              onOpenPass={openPass}
               onOpenRequests={() => goPpFocused({ view: 'requests' })}
             />
           </ErrorBoundary>
         )}
         {onVehicles && (
           <ErrorBoundary label="vehicles">
-            <OfficeVehicles
-              propertyId={propertyId}
-              propertyAddress={property?.address || ''}
+            <OfficeOnProperty
+              day={officeDay}
+              now={nowTick}
+              property={property}
+              cameras={ppCameras}
+              onSeeOtherBoot={() => goPp({ view: 'today' })}
               audience="lotlogic"
-              cameraFree
+              sun={officeSun}
+              picked={pickedCar}
+              onPick={pickCar}
+              canRequest={canRequestTow}
+              canManage
               onOpenPass={openPass}
               onRequestTow={canRequestTow ? requestTow : undefined}
               onHold={canRequestTow ? (plate) => composeFromToday('hold', plate) : undefined}
-              onOpenRegistrations={() => goSection('log', { focus: true })}
+              onAskPhoto={canRequestTow ? askPhoto : undefined}
               noCameraList={(
                 <ApartmentPermits
                   property={property}
                   title="Registered vehicles"
                   initialSegment="approved"
                   onRequestTow={canRequestTow ? requestTow : undefined}
+                  officeControls={officePassControl}
                 />
               )}
             />
@@ -1803,29 +1850,28 @@ export function ALPRPropertyDetailPage({
 
       {officeHome ? (
         /* The office's header (spec 2026-11-16 Part 1): the property, its tow
-           company, and the Today | Vehicles switch. On Vehicles the More menu
-           (Requests, Registrations, Settings) stays where it was. */
+           company, and the Today | On Property switch. More (Requests,
+           Registrations, Settings) sits beside it on both tabs (spec
+           2026-12-02 §5.2: Registrations are reached from More). */
         officeHeadEl(view === 'today', <>
-          {view !== 'today' && (
-            <button
-              type="button"
-              onClick={() => {
-                if (moreOpen) { setMoreOpen(false); setShowSettings(false); setSectionFilter('passes'); }
-                else setMoreOpen(true);
-              }}
-              className="pq-btn ot-more"
-              aria-expanded={moreOpen}
-            >{moreOpen ? 'Close' : 'More'}</button>
-          )}
+          <button
+            type="button"
+            onClick={() => {
+              if (moreOpen) { setMoreOpen(false); setShowSettings(false); setSectionFilter(homeTabRef.current); }
+              else setMoreOpen(true);
+            }}
+            className="pq-btn ot-more"
+            aria-expanded={moreOpen}
+          >{moreOpen ? 'Close' : 'More'}</button>
           <div className="pq-segments ot-switch" role="group" aria-label="Show">
-            {[['today', 'Today'], ['passes', 'Vehicles']].map(([id, label]) => (
+            {[['today', 'Today'], ['passes', 'On Property']].map(([id, label]) => (
               <button
                 key={id}
                 type="button"
                 className="pq-segment"
                 aria-pressed={id === 'today' ? view === 'today' : view !== 'today'}
                 onClick={() => { setMoreOpen(false); setShowSettings(false); setSectionFilter(id); }}
-              >{label}</button>
+              >{tabLabel(id, label)}</button>
             ))}
           </div>
         </>)
@@ -1939,33 +1985,49 @@ export function ALPRPropertyDetailPage({
           <OfficeToday
             property={property}
             cameras={features?.cameras ?? property?.features?.cameras}
+            day={officeDay}
+            picked={pickedCar}
+            onPick={pickCar}
             onStatus={setEnfStatus}
-            onOpenVehicles={() => goSection('passes')}
-            onHold={() => composeFromToday('hold')}
+            onOpenOnProperty={() => goSection('passes')}
+            onHold={(plate) => composeFromToday('hold', plate || '')}
             onTow={(plate) => composeFromToday('tow', plate)}
+            onAskPhoto={askPhoto}
+            onRequestTow={requestTow}
+            onOpenPass={openPass}
             onOpenRequests={() => goSection('requests')}
           />
         </ErrorBoundary>
       )}
 
-      {/* Vehicles (office redesign, 2026-11-30): the office's cars grouped by
-          what they need, with a details panel beside them. Every other role
-          keeps the Passes screen below. */}
+      {/* On Property (spec 2026-12-02 §5, replaces Vehicles): who is here
+          now on one shared clock, visitors first, with the same car panel as
+          Today. The section id stays 'passes' so old links keep working.
+          Every other role keeps the Passes screen below. */}
       {view === 'passes' && officeHome && (
         <ErrorBoundary label="vehicles">
-          <OfficeVehicles
-            propertyId={propertyId}
-            propertyAddress={property?.address || ''}
+          <OfficeOnProperty
+            day={officeDay}
+            now={nowTick}
+            property={property}
+            cameras={features?.cameras ?? property?.features?.cameras}
+            onSeeOtherBoot={() => goSection('today')}
+            sun={officeSun}
+            picked={pickedCar}
+            onPick={pickCar}
+            canRequest={canRequestTow}
+            canManage={canRequestTow}
             onOpenPass={openPass}
             onRequestTow={canRequestTow ? requestTow : undefined}
             onHold={canRequestTow ? (plate) => composeFromToday('hold', plate) : undefined}
-            onOpenRegistrations={() => goSection('log')}
+            onAskPhoto={canRequestTow ? askPhoto : undefined}
             noCameraList={(
               <ApartmentPermits
                 property={property}
                 title="Registered vehicles"
                 initialSegment="approved"
                 onRequestTow={canRequestTow ? requestTow : undefined}
+                officeControls={officePassControl}
               />
             )}
           />

@@ -21,6 +21,12 @@ import { lockScroll, unlockScroll } from './scrollLock.js';
 // on every render does not re-run the trap: re-running it used to restore
 // focus to the opener and re-focus the first field mid-typing whenever the
 // page behind re-rendered.
+//
+// Traps stack: a sheet opened from inside another sheet (a car's sheet, then
+// its Extend sheet) is the only one that handles keys until it closes, so
+// Escape closes just the top one and Tab never pulls focus to the one behind.
+const TRAPS = [];
+
 const FOCUSABLE_SELECTOR = [
   'a[href]', 'area[href]',
   'button:not([disabled])',
@@ -53,7 +59,11 @@ export function useFocusTrap(containerRef, isOpen, onClose, options = {}) {
     const initial = (initialFocusRef && initialFocusRef.current) || autoEl || getFocusable()[0] || container;
     try { initial.focus({ preventScroll: true }); } catch {}
 
+    const me = {};
+    TRAPS.push(me);
+
     function onKey(e) {
+      if (TRAPS[TRAPS.length - 1] !== me) return;
       if (e.key === 'Escape' && typeof onCloseRef.current === 'function') {
         e.stopPropagation();
         onCloseRef.current();
@@ -84,6 +94,8 @@ export function useFocusTrap(containerRef, isOpen, onClose, options = {}) {
     document.addEventListener('keydown', onKey, true);
     return () => {
       document.removeEventListener('keydown', onKey, true);
+      const i = TRAPS.indexOf(me);
+      if (i >= 0) TRAPS.splice(i, 1);
       unlockScroll();
       // Restore focus to the triggering element so keyboard users land back
       // where they started. Guard against the element being unmounted

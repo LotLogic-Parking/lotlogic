@@ -276,9 +276,9 @@ test.describe('property QR codes @desktop-only', () => {
     const detail = await mountPropertyDetail(page, { propertyType: 'apartment' });
     // Today is the office's default (2026-11-17) and no tile renders there; a
     // manager has no "All" chip, the tiles live under Settings, a chip behind
-    // the "More" button that Vehicles (the header's switch) shows.
+    // the "More" button beside the Today | On Property switch.
     await expect(detail.locator('.pd-qr-tile')).toHaveCount(0);
-    await detail.getByRole('button', { name: 'Vehicles', exact: true }).click();
+    await detail.getByRole('button', { name: 'On Property', exact: true }).click();
     await detail.getByRole('button', { name: 'More', exact: true }).click();
     await detail.getByRole('button', { name: 'Settings', exact: true }).click();
     await expect(detail.locator('.pd-qr-tile')).toHaveCount(2);
