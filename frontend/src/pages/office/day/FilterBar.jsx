@@ -19,7 +19,9 @@ export function useTip(key) {
   return [off, () => { writeTip(key); setOff(true); }];
 }
 
-export function FilterBar({ chips, filter, onFilter, q, onQuery, tip = '', onTipOff, idPrefix = 'od' }) {
+// `showFind={false}`: Today, where the search sits at the top of the page
+// ("Find a plate, unit or name") and drives this list from there.
+export function FilterBar({ chips, filter, onFilter, q, onQuery, tip = '', onTipOff, idPrefix = 'od', showFind = true }) {
   return (
     <div className="od-filterbar">
       <div className="od-filter-row">
@@ -28,7 +30,7 @@ export function FilterBar({ chips, filter, onFilter, q, onQuery, tip = '', onTip
             <button key={c.key} type="button" className="od-chip" aria-pressed={filter === c.key} onClick={() => onFilter(c.key)}>{c.label}</button>
           ))}
         </div>
-        <div className="od-find">
+        {showFind && <div className="od-find">
           <SearchIcon />
           <label htmlFor={`${idPrefix}-find`} className="pq-sr">Find a plate or unit</label>
           <input id={`${idPrefix}-find`} type="search" value={q} maxLength={40} placeholder="Find a plate or unit"
@@ -36,7 +38,7 @@ export function FilterBar({ chips, filter, onFilter, q, onQuery, tip = '', onTip
           {q && (
             <button type="button" className="od-find-clear" aria-label="Clear search" onClick={() => onQuery('')}><CloseIcon /></button>
           )}
-        </div>
+        </div>}
       </div>
       {tip && (
         <div className="od-tip">

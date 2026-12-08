@@ -89,7 +89,7 @@ export function plateVerdict(found, propertyName = '') {
       return { tone: 'info', word: 'On hold', detail: join(hold?.ref && `Hold ${hold.ref}`, until && `until ${until}`, onNow) };
     }
     case 'pending':
-      return { tone: 'info', word: 'Waiting for approval', detail: join(unit && `Unit ${unit}`, car, 'approve or deny it above', onNow) };
+      return { tone: 'info', word: 'Waiting for approval', detail: join(unit && `Unit ${unit}`, car, 'approve or deny it below', onNow) };
     default:
       return { tone: 'red', word: 'Not registered', detail: join(`No parking pass at ${propertyName || 'this property'}.`, onNow) };
   }

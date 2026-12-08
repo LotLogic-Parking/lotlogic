@@ -197,11 +197,11 @@ export function headerLine({ address, towName, units } = {}) {
   return [str(address), str(towName), unitsText].filter(Boolean).join(' · ');
 }
 
-/** The plate check's answer, without the office's "approve or deny it above". */
+/** The plate check's answer, without the office's "approve or deny it below". */
 export function checkVerdict(found, propertyName = '') {
   const v = plateVerdict(found, propertyName);
   if (!v) return v;
-  return { ...v, detail: v.detail.split(' · ').filter(p => p !== 'approve or deny it above').join(' · ') };
+  return { ...v, detail: v.detail.split(' · ').filter(p => p !== 'approve or deny it below').join(' · ') };
 }
 
 // ── On the property now ──────────────────────────────────────
