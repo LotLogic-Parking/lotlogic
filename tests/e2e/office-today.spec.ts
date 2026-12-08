@@ -116,7 +116,8 @@ test.describe('Office › Today @desktop-only', () => {
 
         await expect(page.getByRole('button', { name: 'Hold a car' })).toBeVisible();
         await expect(page.getByRole('button', { name: 'Request a tow' })).toBeVisible();
-        await expect(page.getByRole('button', { name: 'Check a plate' })).toHaveAttribute('aria-expanded', 'false');
+        await expect(page.getByRole('searchbox', { name: 'Find a plate, unit or name' })).toBeVisible();
+        await expect(page.getByRole('button', { name: 'Check a plate' })).toHaveCount(0);
         await expect(page.getByRole('button', { name: /^2 open requests/ })).toBeVisible();
         await expectNoMoney(page);
         // Presence is never asked for at a property with no camera; the summary is.
@@ -150,14 +151,10 @@ test.describe('Office › Today @desktop-only', () => {
         expectClean(world);
       });
 
-      test('Check a plate answers in words, and On Property is the Passes screen', async ({ page }) => {
+      test('the search at the top answers a plate in words, and On Property is the Passes screen', async ({ page }) => {
         const world = await enter(page, server.origin, 'office');
         await expect(today(page)).toBeVisible({ timeout: 30_000 });
-        await page.getByRole('button', { name: 'Check a plate' }).click();
-        const input = page.getByLabel('Plate', { exact: true });
-        await expect(input).toBeFocused();
-        await input.fill('hjr-2204');
-        await page.getByRole('button', { name: 'Check', exact: true }).click();
+        await page.getByRole('searchbox', { name: 'Find a plate, unit or name' }).fill('hjr-2204');
         const result = page.getByTestId('plate-result');
         await expect(result).toContainText('Registered');
         await expect(result).toContainText('Unit 102 · blue Hyundai Sonata');
@@ -199,9 +196,7 @@ test.describe('Office › Today @desktop-only', () => {
         await page.getByRole('dialog', { name: 'Deny this request?' }).getByRole('button', { name: 'Cancel' }).click();
         await expect(page.getByRole('dialog', { name: 'Deny this request?' })).toHaveCount(0);
 
-        await page.getByRole('button', { name: 'Check a plate' }).click();
-        await page.getByLabel('Plate', { exact: true }).fill('ZZZ 999');
-        await page.getByRole('button', { name: 'Check', exact: true }).click();
+        await page.getByRole('searchbox', { name: 'Find a plate, unit or name' }).fill('ZZZ 999');
         await expect(page.getByTestId('plate-result')).toContainText('Not registered');
         const act = page.getByTestId('plate-result').getByRole('button', { name: 'Request a tow' });
         expect((await act.boundingBox())!.height).toBeGreaterThanOrEqual(44);               // a 44 px target
@@ -345,10 +340,9 @@ test.describe('Office › Today @desktop-only', () => {
     test('every plate verdict has a word', async ({ page }) => {
       const world = await enter(page, server.origin, 'office');
       await expect(today(page)).toBeVisible({ timeout: 30_000 });
-      await page.getByRole('button', { name: 'Check a plate' }).click();
-      const input = page.getByLabel('Plate', { exact: true });
+      const input = page.getByRole('searchbox', { name: 'Find a plate, unit or name' });
       const result = page.getByTestId('plate-result');
-      const check = async (plate: string) => { await input.fill(plate); await page.getByRole('button', { name: 'Check', exact: true }).click(); };
+      const check = async (plate: string) => { await input.fill(plate); };
 
       await check('ZZZ 999');
       await expect(result).toContainText('Not registered');
@@ -369,7 +363,7 @@ test.describe('Office › Today @desktop-only', () => {
       await check('ZZZ 999');
       await result.getByRole('button', { name: 'Request a tow' }).click();
       await expect(page.getByTestId('pd-section-chips')).toBeVisible();
-      await expect(page.locator('.req-plate-input').first()).toHaveValue('ZZZ 999');
+      await expect(page.locator('.req-plate-input').first()).toHaveValue('ZZZ999')                                  // the plate as stored, spaces dropped;
       await expect(switchButton(page, 'On Property')).toHaveAttribute('aria-pressed', 'true');
       await settle(page, world);
       expectClean(world);
@@ -633,7 +627,8 @@ test.describe('Office › redesign @desktop-only', () => {
       // The car with a boot request says so.
       await expect(cards.filter({ hasText: 'KMD4821' })).toContainText(/Boot request/);
       await filter.getByRole('button', { name: /^Visitors/ }).click();
-      const find = day(page).getByRole('searchbox', { name: 'Find a plate or unit' });
+      // Today's one search sits at the top of the page and filters the day below.
+      const find = page.getByRole('searchbox', { name: 'Find a plate, unit or name' });
       await find.fill('hbt-22');
       await expect(cards).toHaveCount(1);
       await expect(cards).toContainText('HBT2290');

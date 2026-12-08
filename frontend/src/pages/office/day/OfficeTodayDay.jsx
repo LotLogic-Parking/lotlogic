@@ -59,11 +59,16 @@ export function BootBanner({ boots, cars, now, audience, onSee, onSeeOther }) {
 export function OfficeTodayDay({
   day, now, property, audience = 'office', sun, picked, onPick, canRequest, canManage,
   onHold, onAskPhoto, onRequestTow, onOpenPass, onSeeOtherBoot,
+  // The page's search at the top of Today (OfficeToday's FindBar), when given.
+  query, onQuery,
 }) {
   const W = words();
   const phone = usePhone();
   const [filter, setFilter] = useState('visitors');
-  const [q, setQ] = useState('');
+  const [ownQ, setOwnQ] = useState('');
+  const controlled = typeof query === 'string' && typeof onQuery === 'function';
+  const q = controlled ? query : ownQ;
+  const setQ = controlled ? onQuery : setOwnQ;
   const [open, setOpen] = useState({});
   const [focus, setFocus] = useState({ hour: null, period: null });
   const [hover, setHover] = useState(null);
@@ -166,7 +171,7 @@ export function OfficeTodayDay({
           />
           <FilterBar
             chips={dayChips(cars)} filter={filter} onFilter={(k) => { setFilter(k); setOpen({}); }}
-            q={q} onQuery={setQ} idPrefix="od-today"
+            q={q} onQuery={setQ} idPrefix="od-today" showFind={!controlled}
             tip={tipOff ? '' : `${W.many} come first. Residents fold into one line under each part of the day; open it to see them. Pick an hour on the day to jump there.`}
             onTipOff={gotIt}
           />

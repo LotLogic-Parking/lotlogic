@@ -4341,6 +4341,21 @@
     .od-btn--nav:last-child { padding: 0 8px 0 16px; }
     .ot-switch-n { margin-left: 6px; opacity: .8; font-variant-numeric: tabular-nums; }
     .ot-tools-title { margin: 24px 0 0; font-size: 18px; line-height: 28px; font-weight: 700; color: var(--text-muted); }
+    .ot-tools-title.is-top { margin-top: 0; }
+    /* Today's one search (FindBar.jsx): full width, its answers in one card under it. */
+    .ot-findwrap { gap: 12px; }
+    .ot-findwrap .ot-find { flex: 1 1 auto; width: 100%; height: 56px; }
+    .ot-findwrap .ot-find input, .ot-findwrap .ot-find input:focus, .ot-findwrap .ot-find input:focus-visible { border: 0; box-shadow: none; outline: none; padding: 0; }
+    .ot-findwrap .ot-find input::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; display: none; }
+    .ot-found { display: flex; flex-direction: column; gap: 12px; padding: 16px; }
+    .ot-found-title { margin: 0; font-size: 18px; line-height: 28px; font-weight: 800; color: var(--od-ink); }
+    .ot-found-n { margin-left: 6px; color: var(--od-ink-3); font-weight: 600; }
+    .ot-found-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+    .ot-found-row { width: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; min-height: 56px; padding: 8px 16px; text-align: left; background: var(--od-soft); border: 1px solid var(--od-line); border-radius: 12px; color: var(--od-ink); cursor: pointer; }
+    .ot-found-row:hover, .ot-found-row:focus-visible { border-color: var(--od-blue); }
+    .ot-found-line { flex: 1 1 240px; min-width: 0; font-size: 16px; line-height: 24px; color: var(--od-ink-2); }
+    .ot-found-go { margin-left: auto; font-weight: 700; color: var(--od-blue-ink, var(--accent)); white-space: nowrap; }
+    .ot-found-note { margin: 0; font-size: 14px; line-height: 20px; color: var(--od-muted); }
 
     /* Summary: date line, headline, boot line, counts. */
     .od-summary { display: flex; flex-direction: column; gap: 8px; }

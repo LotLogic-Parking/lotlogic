@@ -415,3 +415,12 @@ saves light and dark screenshots to `tests/test-results/dash-screens/`.
 `tests/e2e/office-pause.spec.ts` covers the sheet, the banners, the admin pill, the tow
 company's Requests and Lookup, and saves its screenshots to
 `tests/test-results/pause-screens/`.
+
+## 2026-12-08: Registrations and tools at the top, one search
+
+Owner: "Registrations and tools should be at the top", and the day's "Find a plate or unit" goes with it.
+Today now reads top to bottom: pause banners, **Registrations and tools** (the search, Needs your answer,
+the actions, open requests), then the day. The one search, "Find a plate, unit or name"
+(`src/pages/office/FindBar.jsx`), filters the day below, lists every matching parking pass in any state
+(each opens in Registrations with **Manage**), and answers for a plate (it replaced "Check a plate", with
+Request a tow and Give a parking pass beside "Not registered"). On Property keeps its own search.

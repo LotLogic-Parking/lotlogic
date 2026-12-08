@@ -256,10 +256,10 @@ test.describe('LotLogic\'s screen at an apartment @desktop-only', () => {
       expectClean(world);
     });
 
-    test('the actions: Check a plate and Pause enforcement; no Hold a car or Request a tow (their composer is the office\'s)', async ({ page }) => {
+    test('the actions: Pause enforcement, the search at the top; no Hold a car or Request a tow (their composer is the office\'s)', async ({ page }) => {
       const world = await openAsAdmin(page, VOLAIRE);
       const actions = today(page).getByRole('group', { name: 'Actions' });
-      await expect(actions.getByRole('button', { name: 'Check a plate' })).toBeVisible();
+      await expect(actions.getByRole('button', { name: 'Check a plate' })).toHaveCount(0);
       await expect(actions.getByRole('button', { name: 'Pause enforcement' })).toBeVisible();
       await expect(actions.getByRole('button', { name: 'Hold a car' })).toHaveCount(0);
       await expect(actions.getByRole('button', { name: 'Request a tow' })).toHaveCount(0);
@@ -270,11 +270,8 @@ test.describe('LotLogic\'s screen at an apartment @desktop-only', () => {
       await page.keyboard.press('Escape');
       await expect(page.getByRole('dialog')).toHaveCount(0);
 
-      // Check a plate: words, and no "Request a tow" beside Not registered.
-      await actions.getByRole('button', { name: 'Check a plate' }).click();
-      const check = page.locator('#ot-check');
-      await check.getByRole('textbox').fill('ZZZ9999');
-      await check.getByRole('button', { name: 'Check' }).click();
+      // The search at the top: words, and no "Request a tow" beside Not registered.
+      await today(page).getByRole('searchbox', { name: 'Find a plate, unit or name' }).fill('ZZZ9999');
       await expect(page.getByTestId('plate-result')).toContainText('Not registered');
       await expect(page.getByTestId('plate-result').getByRole('button', { name: 'Request a tow' })).toHaveCount(0);
 

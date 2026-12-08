@@ -132,7 +132,7 @@ test('headerLine: address · tow company · units, leaving out what is not known
   assert.equal(headerLine({}), '');
 });
 
-test('checkVerdict drops the office\'s "approve or deny it above"', () => {
+test('checkVerdict drops the office\'s "approve or deny it below"', () => {
   const found = { verdict: 'pending', row: { plate_text: 'KJR2210', unit_number: '214', kind: 'resident' }, hold: null, here: null };
   const v = checkVerdict(found, 'Norman Lofts');
   assert.equal(v.word, 'Waiting for approval');

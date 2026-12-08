@@ -15,17 +15,22 @@ import { BootDecisionSheet, BootRequestCard } from './BootRequests.jsx';
 import { OfficeTodayDay, useSun } from './day/OfficeTodayDay.jsx';
 import { ApartmentPermits } from '../ApartmentPermits.jsx';
 import { Tag } from '../permits/parts.jsx';
+import { FindBar } from './FindBar.jsx';
+import { GivePassSheet } from './passes/PassSheets.jsx';
 
 // ── Today: the leasing office's home screen ───────────────────
 //
 // Spec 2026-11-16 Part 1, rebuilt 2026-12-02 to the office day timeline
 // (docs/superpowers/specs/2026-12-02-office-day-timeline-design.md, mockup
-// R5 approved by the owner). Top to bottom: the pause banners, the day
-// (day/OfficeTodayDay.jsx: the date and part of the day, the headline, the
-// boot request waiting, the day ribbon, the filters, the day in periods and
-// the shared car panel), then one quiet heading "Registrations and tools":
-// "Needs your answer" (the registrations, and any boot request whose car is
-// not on today's list), the actions, the plate check and the open requests.
+// R5 approved by the owner). Top to bottom (owner, 2026-12-08: "Registrations
+// and tools should be at the top"): the pause banners, then "Registrations and
+// tools": the one search ("Find a plate, unit or name", FindBar.jsx — it filters
+// the day below, lists every matching parking pass and answers for a plate,
+// which replaced "Check a plate"), "Needs your answer" (the registrations, and
+// any boot request whose car is not on today's list), the actions and the open
+// requests; then the day (day/OfficeTodayDay.jsx: the date and part of the day,
+// the headline, the boot request waiting, the day ribbon, the filters, the day
+// in periods and the shared car panel).
 // The page header (the property, its tow company, the enforcement status
 // this screen reports through `onStatus`, and the Today | On Property
 // switch) belongs to ALPRPropertyDetailPage, which renders this and holds the
@@ -132,7 +137,11 @@ export default function OfficeToday({
 
   const [summary, setSummary] = useState(null);
   const [counts, setCounts] = useState(null);
-  const [checkOpen, setCheckOpen] = useState(false);
+  // Today's one search: the FindBar at the top and the day's list below share it.
+  const [query, setQuery] = useState('');
+  // null | {plate}: Give a parking pass from the search's answer.
+  const [give, setGive] = useState(null);
+  const [findReload, setFindReload] = useState(0);
   const [pauses, setPauses] = useState(null);
   // null | {kind: 'new'} | {kind: 'stop', banner}
   const [pauseSheet, setPauseSheet] = useState(null);
@@ -234,24 +243,14 @@ export default function OfficeToday({
       <PauseBanners banners={banners} onAct={canPause ? (banner) => setPauseSheet({ kind: 'stop', banner }) : null} />
       {pauseNote && <p className="ot-check-hint" role="status">{pauseNote}</p>}
 
-      {hasCameras ? (
-        <OfficeTodayDay
-          day={day} now={now} property={property} audience={audience} sun={sun}
-          picked={picked} onPick={onPick} canRequest={canRequest} canManage={canManage}
-          onHold={canRequest ? (plate) => onHold(plate) : undefined}
-          onAskPhoto={canRequest ? onAskPhoto : undefined}
-          onRequestTow={canRequest ? onRequestTow : undefined}
-          onOpenPass={onOpenPass}
-          onSeeOtherBoot={() => { try { document.getElementById('ot-needs-title')?.scrollIntoView({ block: 'start' }); } catch { /* ignore */ } }}
-        />
-      ) : (
-        <div className="od od-nocam">
-          <p className="od-lede">{PASSES_COPY.not_set_up}</p>
-          {onOpenOnProperty && <button type="button" className="od-btn" onClick={onOpenOnProperty}>Registered vehicles</button>}
-        </div>
-      )}
+      <h2 className="ot-tools-title is-top">Registrations and tools</h2>
 
-      <h2 className="ot-tools-title">Registrations and tools</h2>
+      <FindBar
+        property={property} query={query} onQuery={setQuery} now={now}
+        presence={presence} holds={holds} canRequest={canRequest} canManage={canManage}
+        onTow={onTow} onOpenPass={onOpenPass} reloadKey={findReload} dayBelow={hasCameras}
+        onGive={canManage && property?.property_type !== 'truck_plaza' ? (plate) => setGive({ plate }) : undefined}
+      />
 
       <section className="ot-card ot-needs" aria-labelledby="ot-needs-title" data-testid="today-needs">
         <div className="ot-card-head ot-needs-head">
@@ -282,21 +281,12 @@ export default function OfficeToday({
       <div className="ot-actions" role="group" aria-label="Actions">
         {canRequest && <button type="button" className="pq-btn ot-action" onClick={() => onHold('')}>Hold a car</button>}
         {canRequest && <button type="button" className="pq-btn ot-action" onClick={() => onTow('')}>Request a tow</button>}
-        <button
-          type="button"
-          className="pq-btn ot-action"
-          aria-expanded={checkOpen}
-          aria-controls="ot-check"
-          onClick={() => setCheckOpen(v => !v)}
-        >Check a plate</button>
         {canPause && (
           <button type="button" className="pq-btn ot-action" aria-haspopup="dialog" onClick={() => setPauseSheet({ kind: 'new' })}>
             Pause enforcement
           </button>
         )}
       </div>
-
-      {checkOpen && <PlateCheck property={property} presence={presence} holds={holds} canRequest={canRequest} onTow={onTow} />}
 
       {open > 0 && (
         <button type="button" className="ot-reqline" onClick={onOpenRequests}>
@@ -305,11 +295,37 @@ export default function OfficeToday({
         </button>
       )}
 
+
+      {hasCameras ? (
+        <OfficeTodayDay
+          day={day} now={now} property={property} audience={audience} sun={sun}
+          picked={picked} onPick={onPick} canRequest={canRequest} canManage={canManage}
+          onHold={canRequest ? (plate) => onHold(plate) : undefined}
+          onAskPhoto={canRequest ? onAskPhoto : undefined}
+          onRequestTow={canRequest ? onRequestTow : undefined}
+          onOpenPass={onOpenPass}
+          query={query} onQuery={setQuery}
+          onSeeOtherBoot={() => { try { document.getElementById('ot-needs-title')?.scrollIntoView({ block: 'start' }); } catch { /* ignore */ } }}
+        />
+      ) : (
+        <div className="od od-nocam">
+          <p className="od-lede">{PASSES_COPY.not_set_up}</p>
+          {onOpenOnProperty && <button type="button" className="od-btn" onClick={onOpenOnProperty}>Registered vehicles</button>}
+        </div>
+      )}
+
       {pauseSheet?.kind === 'new' && overlay(
         <PauseSheet property={property} pauses={pauses} openBefore={openBefore} onClose={() => setPauseSheet(null)} onSaved={onPauseDone} onRefresh={loadPauses} />,
       )}
       {pauseSheet?.kind === 'stop' && overlay(
         <PauseStopSheet property={property} banner={pauseSheet.banner} onClose={() => setPauseSheet(null)} onDone={onPauseDone} />,
+      )}
+      {give && overlay(
+        <GivePassSheet
+          propertyId={propertyId} propertyName={property?.name || ''} seed={{ plate_text: give.plate }}
+          onClose={() => setGive(null)}
+          onDone={(note) => { setGive(null); setBootNote(note || ''); setFindReload(n => n + 1); day?.refresh?.(); }}
+        />,
       )}
       {decide && overlay(
         <BootDecisionSheet
