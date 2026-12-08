@@ -1167,6 +1167,14 @@ const API_ROUTES: ApiRoute[] = [
     if (kind !== 'hold') world.ops.requests.push({ id: request.id, property_id: p.id, kind, plate_text: plate, created_at: at, partner_ack_at: null });
     return ok({ request }, 201);
   }],
+  // Remove a hold (routers/apartment_requests.py): the office's Remove, and Make it a parking pass once the pass is given.
+  ['POST', /^\/apartment\/requests\/([^/]+)\/remove$/, 'requests.remove', ({ world, m }) => {
+    const r = world.requests.find((x) => x.id === m[1]);
+    if (!r || !inScope(world, r.property_id)) return detail(404, 'not_found');
+    if (r.status !== 'active') return detail(409, 'not_active');
+    r.status = 'removed';
+    return ok({ request: r });
+  }],
   ['GET', /^\/apartment\/requests\/([^/]+)$/, 'requests.get', ({ world, m }) => {
     const r = world.requests.find((x) => x.id === m[1]);
     if (!r || !inScope(world, r.property_id)) return detail(404, 'not_found');

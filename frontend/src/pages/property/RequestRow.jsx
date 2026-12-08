@@ -97,6 +97,9 @@ export function RequestRow({
   onRemove,
   onHistory,
   onReinstate,
+  // An active hold becomes a parking pass (owner, 2026-12-08: the office
+  // approves a held car for a long-term pass from its hold card).
+  onMakePass,
   onPhotoSent,
   addToast,
   recent = false,
@@ -272,6 +275,9 @@ export function RequestRow({
              the button itself, not just the card. */
           <button type="button" className={`req-btn${flagged ? ' req-btn-flag' : ''}`}
             onClick={() => onExtend?.(request)}>Extend</button>
+        )}
+        {canAct && active && isHold && onMakePass && (
+          <button type="button" className="req-btn is-accent" onClick={() => onMakePass(request)}>Make it a parking pass</button>
         )}
         {canAct && active && (
           <button type="button" className="req-btn" onClick={() => onRemove?.(request)}>Remove</button>
