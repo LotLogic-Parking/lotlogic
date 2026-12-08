@@ -236,6 +236,31 @@ test.describe('Office › full control over a parking pass @desktop-only', () =>
 test.describe('Office › full control over a parking pass, phone', () => {
   test.use({ viewport: PHONE });
 
+  test('a hold becomes a Resident parking pass from its card, filled in from the hold, and the hold is removed', async ({ page }) => {
+    const world = await enter(page, server.origin, 'office');
+    await page.getByRole('button', { name: /^2 open requests/ }).click({ timeout: 30_000 });
+    const make = page.getByRole('button', { name: 'Make it a parking pass' });
+    await expect(make).toHaveCount(1);                                         // holds only: the tow request has none
+    await make.click();
+    const sheet = page.getByTestId('give-pass-sheet');
+    await expect(sheet).toBeVisible();
+    await expect(sheet.getByLabel('Plate', { exact: true })).toHaveValue('RNT4410');
+    await expect(sheet.getByRole('button', { name: 'Resident', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect(sheet.getByLabel('Make', { exact: true })).toHaveValue('Ford');
+    await expect(sheet.getByLabel('Model', { exact: true })).toHaveValue('E-450');
+    await sheet.getByLabel('Name', { exact: true }).fill('Jordan Lee');
+    await sheet.getByLabel('Unit', { exact: true }).fill('305');
+    await shoot(page, 'office-hold-to-pass', { world, fullPage: false });
+    await sheet.getByRole('button', { name: 'Give parking pass' }).click();
+    await expect(sheet).toHaveCount(0);
+
+    const [made] = writes(world, 'POST', /^\/apartment\/passes\/resident$/);
+    expect(made.body).toMatchObject({ plate_text: 'RNT4410', holder_name: 'Jordan Lee', unit_number: '305', vehicle_make: 'Ford', vehicle_model: 'E-450', vehicle_color: 'white' });
+    await expect.poll(() => writes(world, 'POST', /^\/apartment\/requests\/[^/]+\/remove$/).length).toBe(1);
+    await expect(page.getByRole('button', { name: 'Make it a parking pass' })).toHaveCount(0);
+    expectClean(world);
+  });
+
   test('the give sheet fills the phone screen with no sideways scroll', async ({ page }) => {
     const world = await enter(page, server.origin, 'officeCameras');
     await expect(page.getByTestId('today-day')).toBeVisible({ timeout: 30_000 });

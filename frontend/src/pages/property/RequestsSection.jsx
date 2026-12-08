@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { GivePassSheet } from '../office/passes/PassSheets.jsx';
 import { requestsApi } from '../../lib/requestsApi.js';
 import { latestGate, applyIfCurrent } from '../../lib/latest.js';
 import { requestErrorMessage } from '../../lib/requestErrors.js';
@@ -266,6 +268,30 @@ export function RequestsSection({
     }
   }
 
+  // Make it a parking pass: the office's Give a parking pass sheet, on Resident,
+  // filled in from the hold (plate, make, model, colour). Once the pass is
+  // given, the hold has done its job and is removed (no Undo: the pass is the
+  // record now). The sheet renders into the app root, like the other office
+  // sheets, so a page transform never anchors it to the page box.
+  const canMakePass = canAct && property?.property_type === 'apartment';
+  const [makePass, setMakePass] = useState(null);
+  const sheetRootRef = useRef(null);
+  const [layer, setLayer] = useState(null);
+  useEffect(() => { setLayer(sheetRootRef.current?.closest('.app') || document.body); }, []);
+  async function passGiven(note) {
+    const hold = makePass;
+    setMakePass(null);
+    loadGateRef.current.take();
+    setActive(prev => (prev || []).filter(r => r.id !== hold?.id));
+    try {
+      if (hold?.id) await requestsApi.removeRequest(hold.id, {});
+      addToast?.(note ? `${note} The hold is removed.` : 'Parking pass given. The hold is removed.', 'success');
+    } catch (err) {
+      addToast?.(`${note || 'Parking pass given.'} ${requestErrorMessage(err, 'The hold could not be removed; remove it by hand.', partner)}`, 'error');
+    }
+    load();
+  }
+
   const rowProps = {
     canAct,
     canFulfill,
@@ -276,13 +302,14 @@ export function RequestsSection({
     onHistory: (r) => setHistoryId(r.id),
     addToast,
     onPhotoSent: () => load(),
+    onMakePass: canMakePass ? setMakePass : undefined,
   };
 
   const loading = active === null;
   const nothingYet = !loading && holds.length === 0 && others.length === 0 && recent.length === 0;
 
   return (
-    <div>
+    <div ref={sheetRootRef}>
       {banner && (
         <div className="req-banner" role="status">{banner}</div>
       )}
@@ -381,6 +408,16 @@ export function RequestsSection({
           onRemove={remove}
           addToast={addToast}
         />
+      )}
+
+      {makePass && layer && createPortal(
+        <GivePassSheet
+          propertyId={propertyId} propertyName={property?.name || ''} kind="resident"
+          seed={{ plate_text: makePass.plate, vehicle_make: makePass.make, vehicle_model: makePass.model, vehicle_color: makePass.color }}
+          onClose={() => setMakePass(null)}
+          onDone={passGiven}
+        />,
+        layer,
       )}
 
       {extending && (
