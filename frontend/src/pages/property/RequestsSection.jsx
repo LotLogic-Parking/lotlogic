@@ -76,6 +76,8 @@ export function RequestsSection({
   property,
   user,
   role = 'admin',
+  // Make it a parking pass on LotLogic's read-only Requests (a platform admin).
+  passControl = false,
   onNeedVerify,
   request: deepRequestId = null,
   upload: deepUpload = false,
@@ -273,7 +275,7 @@ export function RequestsSection({
   // given, the hold has done its job and is removed (no Undo: the pass is the
   // record now). The sheet renders into the app root, like the other office
   // sheets, so a page transform never anchors it to the page box.
-  const canMakePass = canAct && property?.property_type === 'apartment';
+  const canMakePass = (canAct || passControl) && property?.property_type === 'apartment';
   const [makePass, setMakePass] = useState(null);
   const sheetRootRef = useRef(null);
   const [layer, setLayer] = useState(null);

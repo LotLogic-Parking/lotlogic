@@ -276,7 +276,7 @@ export function RequestRow({
           <button type="button" className={`req-btn${flagged ? ' req-btn-flag' : ''}`}
             onClick={() => onExtend?.(request)}>Extend</button>
         )}
-        {canAct && active && isHold && onMakePass && (
+        {active && isHold && onMakePass && (
           <button type="button" className="req-btn is-accent" onClick={() => onMakePass(request)}>Make it a parking pass</button>
         )}
         {canAct && active && (
