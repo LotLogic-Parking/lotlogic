@@ -366,11 +366,11 @@ function teardown() {
 function render(key, { initial = false, focusId = null } = {}) {
   teardown();
   screen = key;
-  // The short-term form (and its confirmation, which replaces it in place)
-  // wears the blue-and-white theme of the universal sign; styles/theme-blue.css.
-  // (The unit tests' stub document has no documentElement.)
+  // The short-term form and the parking-problem report (and their confirmations,
+  // which replace them in place) wear the blue-and-white theme of the universal
+  // sign; styles/theme-blue.css. (The unit tests' stub document has no documentElement.)
   const root = document.documentElement;
-  if (root && root.classList) root.classList.toggle('theme-blue', key === 'guest');
+  if (root && root.classList) root.classList.toggle('theme-blue', key === 'guest' || key === 'problem');
   if (key === 'problem') { renderProblem(); if (!initial) moveFocus(focusId); return; }
   const step = parseStep(key);
   if (key === 'landing') renderLanding();
@@ -1671,6 +1671,16 @@ function brandHeadHtml() {
     </div>`;
 }
 
+// The blue theme's header: the logo lockup, then the property, as on the short-term form.
+function blueTopHtml() {
+  return `
+    ${brandHeadHtml()}
+    <div class="property-name">
+      Parking registration<br>
+      <strong>${escapeHtml(property.name)}</strong>
+    </div>`;
+}
+
 // The short-term form's confirmation (the long-term request has its own receipt, S6).
 function showSuccess(opts) {
   const refId = opts && opts.refId;
@@ -1715,7 +1725,7 @@ function renderProblem() {
   problemKey = newIdempotencyKey();
   const P = S.problem;
   app.innerHTML = `
-    ${topBar()}
+    ${blueTopHtml()}
     <form id="problemForm" class="flow" data-step="problem" novalidate>
       <h1 class="flow-h1" id="stepTitle" tabindex="-1">${esc(P.title)}</h1>
       <p class="intro">${esc(P.intro)}</p>
@@ -1821,7 +1831,7 @@ async function onProblemSubmit(e) {
 function showProblemSent(ref) {
   const P = S.problem;
   app.innerHTML = `
-    ${topBar()}
+    ${blueTopHtml()}
     <div class="flow problem-sent">
       <section class="receipt" aria-labelledby="stepTitle">
         <span class="receipt-icon">${ICONS.check}</span>
