@@ -1122,6 +1122,9 @@ export function ALPRPropertyDetailPage({
                either way, and showing a composer that cannot post is worse
                than showing the view-only line. */
             role={property?.role || (user?._role === 'partner' ? 'partner' : 'viewer')}
+            /* LotLogic's screen reads Requests but may turn a hold into a
+               parking pass (owner, 2026-12-08), as it manages passes elsewhere. */
+            passControl={lotlogic || platformAdmin}
             onNeedVerify={onNeedVerify}
             request={ppPage ? (openRequestId ?? request) : request}
             onActive={ppPage ? takeActiveRequests : undefined}

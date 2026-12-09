@@ -279,6 +279,12 @@ test.describe('LotLogic\'s screen at an apartment @desktop-only', () => {
       await today(page).locator('.ot-reqline').click();
       await expect(page.getByTestId('pp-panel-requests')).toBeVisible();
       await expect(page.getByTestId('pp-panel-requests')).toContainText(OPEN_REQUESTS.tow.ref, { timeout: 30_000 });
+      // Read-only, except that a hold can become a parking pass (owner, 2026-12-08): the hold's card
+      // has Make it a parking pass and no Extend or Remove; the tow request has none.
+      const requests = page.getByTestId('pp-panel-requests');
+      await expect(requests.getByRole('button', { name: 'Make it a parking pass' })).toHaveCount(1);
+      await expect(requests.getByRole('button', { name: 'Extend' })).toHaveCount(0);
+      await expect(requests.getByRole('button', { name: 'Remove' })).toHaveCount(0);
       await settle(page, world);
       expect(world.calls.filter((c) => c.method === 'POST' && c.path.includes('/pauses'))).toEqual([]);
       expectClean(world);
