@@ -53,7 +53,7 @@ const TruckParkingLog = lazyPage(() => import('./TruckParkingLog.jsx'));
 const LiveTab = lazyPage(() => import('./lot/LiveTab.jsx'));
 const TrafficTab = lazyPage(() => import('./lot/TrafficTab.jsx'));
 const PassesTab = lazyPage(() => import('./lot/PassesTab.jsx'));
-// LotLogic's screen, More › Send a boot request: the Enforcement tab's sending
+// LotLogic's screen, More › Request enforcement: the Enforcement tab's sending
 // side, handed this one property (it picks it, with no property picker).
 const BootRequestsSection = lazyPage(() => import('./enforcement/BootRequestsSection.jsx'));
 
@@ -1581,8 +1581,8 @@ export function ALPRPropertyDetailPage({
   // "Office screen is our page". The office's Today | Vehicles (tiles, Needs
   // an answer, the photo cards, the viewer, the actions), with LotLogic's
   // places behind More beside the switch: Settings (rules and QR codes, no
-  // camera setup), Plate reads to check, Tow notices not sent, Requests,
-  // Parking passes, History and Send a boot request. No camera tile, count,
+  // camera setup), Requests,
+  // Parking passes, History and Request enforcement. No camera tile, count,
   // name or status anywhere on it ("dont want cameras on there"). The app's
   // own header, nav and bottom bar stay (App.jsx officeMode is false here).
   // docs/property-page.md and docs/office-screen.md.

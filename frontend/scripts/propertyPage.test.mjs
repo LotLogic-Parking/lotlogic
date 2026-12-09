@@ -47,17 +47,15 @@ test('tabs, views and the More menu, per role', () => {
   assert.deepEqual(moreItemsFor({ isPartner: true }).map(i => i.id), ['requests']);
 });
 
-test('LotLogic\'s screen: Today | Vehicles, and More holds seven places, none of them cameras', () => {
+test('LotLogic\'s screen: Today | Vehicles, and More holds five places, none of them cameras', () => {
   assert.deepEqual(LOTLOGIC_TABS, ['today', 'vehicles']);
   const items = moreItemsFor({ lotlogic: true, isOwner: true });
   assert.deepEqual(items.map(i => [i.id, i.label]), [
     ['settings', 'Settings'],
-    ['review', 'Plate reads to check'],
-    ['stuck', 'Tow notices not sent'],
     ['requests', 'Requests'],
     ['passes', 'Parking passes'],
     ['history', 'History'],
-    ['boots', 'Send a boot request'],
+    ['boots', 'Request enforcement'],
   ]);
   for (const i of items) {
     assert.doesNotMatch(`${i.id} ${i.label}`, /camera/i);
@@ -78,8 +76,9 @@ test('viewForSection on LotLogic\'s screen: old sections and deep links land on 
   assert.deepEqual(viewForSection('history', L), { view: 'history', sub: 'activity' });
   assert.deepEqual(viewForSection('traffic', L), { view: 'history', sub: 'visits' });
   assert.deepEqual(viewForSection('requests', L), { view: 'requests' });
-  assert.deepEqual(viewForSection('review', L), { view: 'review' });
-  assert.deepEqual(viewForSection('stuck', L), { view: 'stuck' });
+  // Plate reads to check and Tow notices not sent are off LotLogic's More: old links open Today.
+  assert.deepEqual(viewForSection('review', L), { view: 'today' });
+  assert.deepEqual(viewForSection('stuck', L), { view: 'today' });
   assert.deepEqual(viewForSection('boots', L), { view: 'boots' });
   // Settings has no camera setup here: a link to the old Cameras chip opens Settings.
   for (const s of ['all', 'qr', 'settings', 'cameras']) assert.deepEqual(viewForSection(s, L), { view: 'settings' }, s);
@@ -92,9 +91,10 @@ test('viewForSection on LotLogic\'s screen: old sections and deep links land on 
 
 test('allowedView on LotLogic\'s screen: Today, Vehicles and the More places; anything else is Today', () => {
   const L = { lotlogic: true, isOwner: true };
-  for (const v of ['today', 'vehicles', 'settings', 'review', 'stuck', 'requests', 'passes', 'boots']) {
+  for (const v of ['today', 'vehicles', 'settings', 'requests', 'passes', 'boots']) {
     assert.deepEqual(allowedView({ view: v }, L), { view: v }, v);
   }
+  for (const v of ['review', 'stuck']) assert.deepEqual(allowedView({ view: v }, L), { view: 'today' }, v);
   assert.deepEqual(allowedView({ view: 'history', sub: 'visits' }, L), { view: 'history', sub: 'visits' });
   assert.deepEqual(allowedView({ view: 'history', sub: 'nope' }, L), { view: 'history', sub: 'activity' });
   assert.deepEqual(allowedView({ view: 'requests', request: 'r1' }, L), { view: 'requests', request: 'r1' });

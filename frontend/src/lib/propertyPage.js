@@ -65,7 +65,7 @@ export const LOTLOGIC_TABS = Object.freeze(['today', 'vehicles']);
 
 /**
  * Places that are not tabs: each opens over the tabs with a way back. Parking
- * passes, History and Send a boot request are places on LotLogic's screen
+ * passes, History and Request enforcement are places on LotLogic's screen
  * only (on the simplified page the first two are tabs).
  */
 export const PLACE_TITLES = Object.freeze({
@@ -75,11 +75,14 @@ export const PLACE_TITLES = Object.freeze({
   settings: 'Settings',
   passes: 'Parking passes',
   history: 'History',
-  boots: 'Send a boot request',
+  boots: 'Request enforcement',
 });
 
-/** LotLogic's More, in order. Settings holds the rules and the QR codes, never camera setup. */
-export const LOTLOGIC_MORE = Object.freeze(['settings', 'review', 'stuck', 'requests', 'passes', 'history', 'boots']);
+/**
+ * LotLogic's More, in order. Settings holds the rules and the QR codes, never camera setup.
+ * Gabe, 2026-12-08: "take off plate read to checks and tow notices not sent".
+ */
+export const LOTLOGIC_MORE = Object.freeze(['settings', 'requests', 'passes', 'history', 'boots']);
 
 /** The views inside "On the property now": photo cards, the full list, and (tow company) the lot status. */
 export function nowViewsFor({ isPartner = false } = {}) {
@@ -117,12 +120,12 @@ export function moreItemsFor({ isPartner = false, isOwner = false, lotlogic = fa
 export function viewForSection(section, { lotlogic = false } = {}) {
   if (lotlogic) {
     switch (section) {
-      case 'now': case 'today': return { view: 'today' };
+      case 'now': case 'today': case 'review': case 'stuck': return { view: 'today' };
       case 'passes': case 'live': return { view: 'vehicles' };
       case 'log': return { view: 'passes' };
       case 'history': return { view: 'history', sub: 'activity' };
       case 'traffic': return { view: 'history', sub: 'visits' };
-      case 'requests': case 'review': case 'stuck': case 'boots': return { view: section };
+      case 'requests': case 'boots': return { view: section };
       case 'all': case 'qr': case 'cameras': case 'settings': return { view: 'settings' };
       default: return null;
     }
