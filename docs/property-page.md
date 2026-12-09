@@ -52,12 +52,10 @@ as the simplified page's, `MoreMenu`), in this order:
 | More item | What opens (a place with Back, its title takes the focus) |
 |---|---|
 | Settings | The parking rules form (with the read-only property type) and the two QR codes. **No camera setup.** |
-| Plate reads to check | The old Needs Review, one row per plate, Dismiss (count per plate in the menu) |
-| Tow notices not sent | The old Stuck Tows, one row per plate (count per plate in the menu) |
 | Requests | This property's requests, read-only (the composer is the office's) (count in the menu) |
 | Parking passes | The approval queue (titled "Approval queue") and, under it, the Plate list (+ Add, Approve, Remove). At a property without parking passes (`features.passes === false`) the upsell card, titled "Parking passes" (`UpsellPanel title`; elsewhere it keeps the chip's label) |
 | History | Activity, and Visits and busy hours |
-| Send a boot request | The Enforcement tab's sending side for this property alone (`BootRequestsSection properties={[property]} cameraFree remember={false}`: it picks the one property, no picker; a car card's photo button reads "Open the photo of PLATE full screen") |
+| Request enforcement | The Enforcement tab's sending side for this property alone (`BootRequestsSection properties={[property]} cameraFree remember={false}`: it picks the one property, no picker; a car card's photo button reads "Open the photo of PLATE full screen") |
 
 Why the boot request place reuses `BootRequestsSection` rather than a link to Enforcement: a
 one-property list is picked for you and shown by name, it keeps the admin on the property, and a link
@@ -88,7 +86,7 @@ Who may do what, checked against the backend (lotlogic-backend `origin/main`; a 
 | Hold a car, Request a tow (Today, beside Not registered, the car panel) | `POST /apartment/requests` would accept it | **Hidden**: they open the Requests composer, which renders for the property's admin and manager only (`RequestsSection`), so the button would open nothing; same as the simplified page |
 | Boot request: Approve boot / Deny | `boot_approvals.py`: `_is_office` is false for a platform admin, `can_decide` false, decide answers 404 | **Never shown**: the card says "Waiting on the office to answer." |
 | Boot request photos | `assert_boot_sender` lets a platform admin through | Shown in the viewer ("Seen …") |
-| Send a boot request | `/boot-approvals*` sender routes, a platform admin is a sender everywhere | More › Send a boot request |
+| Send a boot request | `/boot-approvals*` sender routes, a platform admin is a sender everywhere | More › Request enforcement |
 
 Reads: Today and On Property read the cars and the boot requests through one loader the page holds (`useOfficeDay`), and Today the pauses itself, so the page's
 own feeds do not (`pagePolls(pp, { lotlogic: true })`: the passes only on History, the open requests
@@ -102,15 +100,15 @@ tab in its own key, `lotlogic_pp_office_tab`. A deep link's `?section=` still wo
 | Simplified page (admin) | LotLogic's screen |
 |---|---|
 | Header, enforcement status, Check a plate | The office's header (name, address · Towing by, status on Today); Check a plate is a Today action |
-| Needs attention | Today's *Needs an answer* (boot requests, registrations), the tiles, the open requests line; plate reads and tow notices are counted in More |
+| Needs attention | Today's *Needs an answer* (boot requests, registrations), the tiles, the open requests line; plate reads to check and tow notices not sent are not on LotLogic's screen (Gabe, 2026-12-08); `?section=review` / `stuck` open Today |
 | On the property now › Cards | Today › On the property now |
 | On the property now › List (the Passes rows) | On Property (the shared clock, the car panel). The Passes rows remain only at Stevenson's |
 | Parking passes tab (queue + Plate list) | More › Parking passes |
 | History tab | More › History |
-| More › Requests / Plate reads to check / Tow notices not sent | More, same names |
+| More › Requests | More, same name. Plate reads to check and Tow notices not sent are off LotLogic's More (Gabe, 2026-12-08) |
 | Settings (rules, QR codes, camera setup) | More › Settings, **without camera setup** |
 | + Parking pass | More › Parking passes › Plate list › + Add |
-| (Enforcement tab, any property) | More › Send a boot request, for this property |
+| (Enforcement tab, any property) | More › Request enforcement, for this property |
 
 ### Camera setup: where it can still be reached
 

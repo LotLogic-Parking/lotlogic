@@ -2,8 +2,7 @@
  * LotLogic's own screen at an apartment (Gabe, 2026-11-30: "I want the office redesign for our side as
  * well" → "Office screen is our page"): a platform admin, not in "View as Partner", lands on the same
  * Today | Vehicles the leasing office sees, with LotLogic's places behind More beside the switch:
- * Settings, Plate reads to check, Tow notices not sent, Requests, Parking passes, History and Send a boot
- * request. No cameras anywhere on it (Gabe, 2026-11-30: "dont want cameras on there"). Boot requests are
+ * Settings, Requests, Parking passes, History and Request enforcement. No cameras anywhere on it (Gabe, 2026-11-30: "dont want cameras on there"). Boot requests are
  * answered by the property office only, so LotLogic's Today shows them waiting on the office.
  * docs/property-page.md and docs/office-screen.md say who gets what.
  *
@@ -44,15 +43,13 @@ const more = (page: Page) => screen(page).locator('.ot-head').getByRole('button'
 const menu = (page: Page) => page.getByTestId('pp-more-menu');
 const switchTo = (page: Page, id: 'today' | 'vehicles') => page.locator(`#pp-tab-${id}`);
 
-/** The seven places, in More's order: [menu label, panel id]. */
+/** The five places, in More's order: [menu label, panel id]. */
 const PLACES = [
   ['Settings', 'settings'],
-  ['Plate reads to check', 'review'],
-  ['Tow notices not sent', 'stuck'],
   ['Requests', 'requests'],
   ['Parking passes', 'passes'],
   ['History', 'history'],
-  ['Send a boot request', 'boots'],
+  ['Request enforcement', 'boots'],
 ] as const;
 
 // Every car says Resident or Visitor since the day timeline (spec 2026-12-02, the owner's rule):
@@ -221,7 +218,7 @@ test.describe('LotLogic\'s screen at an apartment @desktop-only', () => {
       expectClean(world);
     });
 
-    test('Send a boot request: a car seen here has no camera word in any name, and the Enforcement tab\'s remembered property stays', async ({ page }) => {
+    test('Request enforcement: a car seen here has no camera word in any name, and the Enforcement tab\'s remembered property stays', async ({ page }) => {
       const world = createWorld('admin');
       const at = (minAgo: number) => new Date(world.now.getTime() - minAgo * 60_000).toISOString();
       world.overrides.push({
@@ -235,7 +232,7 @@ test.describe('LotLogic\'s screen at an apartment @desktop-only', () => {
       // The Enforcement tab's sender last had another property picked.
       await page.addInitScript(() => { localStorage.setItem('lotlogic_boot_request_property', 'enforcement-pick'); });
       await openAsAdmin(page, MAYFIELD, '', world);
-      await openPlace(page, 'Send a boot request', 'boots');
+      await openPlace(page, 'Request enforcement', 'boots');
       const place = page.getByTestId('pp-panel-boots');
       const car = place.getByTestId('br-candidate');
       await expect(car).toHaveCount(1, { timeout: 30_000 });
@@ -243,7 +240,7 @@ test.describe('LotLogic\'s screen at an apartment @desktop-only', () => {
       const names = async () => page.evaluate(() => [...document.querySelectorAll('#main-content [aria-label], #main-content [title], #main-content [alt], body > [role="dialog"] [aria-label]')]
         .flatMap((el) => ['aria-label', 'title', 'alt'].map((a) => el.getAttribute(a) ?? '')).filter(Boolean));
       expect((await names()).filter((n) => /camera/i.test(n))).toEqual([]);
-      await expectWords(page, world, 'More › Send a boot request, with a car');
+      await expectWords(page, world, 'More › Request enforcement, with a car');
       // The car's sheet says the same.
       await car.locator('.oc-body--btn').click();
       const sheet = page.getByTestId('br-sheet');
@@ -303,37 +300,16 @@ test.describe('LotLogic\'s screen at an apartment @desktop-only', () => {
       expectClean(world);
     });
 
-    test('plate reads and tow notices are counted per plate, the same in More and in the list', async ({ page }) => {
-      const world = createWorld('admin');
-      const at = (minAgo: number) => new Date(world.now.getTime() - minAgo * 60_000).toISOString();
-      const reads = [
-        ...Array.from({ length: 12 }, (_, i) => ({ plate: `RVW${1000 + i}`, ago: 5 + i * 7 })),
-        { plate: 'RVW1000', ago: 200 }, { plate: 'RVW1000', ago: 300 },
-      ].map((r, i) => ({
-        id: `00000000-0000-4000-8099-${String(i + 1).padStart(12, '0')}`, property_id: MAYFIELD.id, plate_text: r.plate, normalized_plate: r.plate,
-        confidence: 0.41, image_url: null, event_type: 'entry', camera_id: null, created_at: at(r.ago), visitor_pass_id: null, resident_plate_id: null,
-        match_status: 'low_confidence', match_reason: null, matched_at: null, session_id: null, plate_sessions: null, alpr_cameras: null,
-      }));
-      world.tables.plate_events.push(...reads);
-      world.tables.alpr_violations = [
-        ...Array.from({ length: 27 }, (_, i) => ({ plate: `STK${2000 + i}`, ago: 30 + i * 11 })),
-        { plate: 'STK2000', ago: 900 }, { plate: 'STK2001', ago: 950 },
-      ].map((v, i) => ({
-        id: `00000000-0000-4000-8098-${String(i + 1).padStart(12, '0')}`, property_id: MAYFIELD.id, plate_text: v.plate, status: 'dispatch_failed',
-        created_at: at(v.ago), dispatch_attempts: 3, last_dispatch_error: 'timeout', plate_events: null,
-      }));
-      await openAsAdmin(page, MAYFIELD, '', world);
-      await settle(page, world);
-      await more(page).click();
-      await expect(menu(page).getByRole('button', { name: /^Plate reads to check/ })).toHaveText('Plate reads to check · 12');
-      await expect(menu(page).getByRole('button', { name: /^Tow notices not sent/ })).toHaveText('Tow notices not sent · 27');
-      await menu(page).getByRole('button', { name: /^Plate reads to check/ }).click();
-      const listed = async (id: string) => page.getByTestId(id).locator('[data-plate]').count();
-      expect(await listed('pp-panel-review')).toBe(12);
-      await openPlace(page, 'Tow notices not sent', 'stuck');
-      expect(await listed('pp-panel-stuck')).toBe(27);
-      await expectWords(page, world, 'More › Tow notices not sent');
-      expectClean(world);
+    test('Plate reads to check and Tow notices not sent are off More, and their old links open Today', async ({ page }) => {
+      // Gabe, 2026-12-08: "take off plate read to checks" "and tow notices not sent".
+      for (const section of ['review', 'stuck']) {
+        const world = await openAsAdmin(page, MAYFIELD, `&section=${section}`);
+        await expect(page.getByTestId(`pp-panel-${section}`)).toHaveCount(0);
+        await expect(switchTo(page, 'today')).toHaveAttribute('aria-pressed', 'true');
+        await more(page).click();
+        await expect(menu(page)).not.toContainText(/Plate reads to check|Tow notices not sent/);
+        expectClean(world);
+      }
     });
 
     test('the keyboard: More is a disclosure, a place takes the focus, Back returns it to the switch', async ({ page }) => {
