@@ -157,3 +157,34 @@ html.theme-blue .success-ref {
   font-size: 18px;
 }
 html.theme-blue .pending-badge { border-radius: 999px; border-color: var(--blue); color: var(--blue); background: var(--paper-2); }
+
+/* ── the parking-problem report and its receipt ── */
+html.theme-blue .flow-h1 {
+  font-family: 'Space Grotesk', 'Inter', system-ui, sans-serif;
+  font-variation-settings: normal;
+  font-style: normal;
+  font-weight: 700;
+  letter-spacing: -.02em;
+  color: var(--ink);
+}
+html.theme-blue .flow .intro,
+html.theme-blue .flow .hint { font-family: 'Inter', system-ui, sans-serif; }
+html.theme-blue .problem-text {
+  background: #FFFFFF;
+  border: 1.5px solid #B9BEC8;
+  border-radius: 10px;
+  font-family: 'Inter', system-ui, sans-serif;
+}
+html.theme-blue .problem-text:hover { border-color: #8A909C; }
+html.theme-blue .problem-text:focus {
+  background: #FFFFFF;
+  border-color: var(--blue);
+  outline: 3px solid rgba(31,95,224,.25);
+  outline-offset: 0;
+}
+html.theme-blue .field.has-error .problem-text,
+html.theme-blue .problem-text[aria-invalid="true"] { border-color: var(--status-no); }
+html.theme-blue .problem-sent .receipt-icon { background: var(--blue); border: 0; color: #FFFFFF; border-radius: 999px; }
+html.theme-blue .problem-sent .receipt-icon svg { stroke: #FFFFFF; }
+html.theme-blue .text-btn,
+html.theme-blue .text-link { color: var(--blue); font-family: 'Inter', system-ui, sans-serif; }
