@@ -70,6 +70,37 @@ export const STRINGS = {
       liveSub: 'Register a car for a long-term parking pass',
       visitTitle: "I'm visiting",
       visitSub: 'Get a short-term parking pass, up to 72 hours',
+      problemTitle: 'Report a parking problem',
+      problemSub: 'Someone in your assigned spot, a handicap space, a blocked lane',
+    },
+
+    // "Report a parking problem" (2026-12-09): the property's own flag,
+    // properties.service_requests_enabled, shows it. One page, then a receipt.
+    problem: {
+      title: 'Report a parking problem',
+      intro: "Tell us what's wrong and where. The people who manage parking here will read it and follow up with you.",
+      link: 'Live here and need help with parking? Report a problem →',
+      nameLabel: 'Your name',
+      unitLabel: 'Your unit',
+      phoneLabel: 'Phone number',
+      emailLabel: 'Email',
+      contactHint: 'A phone number or an email, so we can reach you.',
+      descriptionLabel: "What's the problem?",
+      descriptionHint: 'For example: a white sedan is parked in my assigned spot 14; a car with no placard is in the handicap space by building B.',
+      send: 'Send report',
+      sending: 'Sending…',
+      errors: {
+        name: 'Enter your name',
+        unit: 'Enter your unit number',
+        contact: 'Enter a phone number or an email',
+        email: 'Enter an email address like name@example.com',
+        description: 'Tell us what the problem is',
+      },
+      sentTitle: 'Report sent',
+      sentBody: 'Thanks. The people who manage parking here have your report and will follow up.',
+      sentRef: (ref) => `Reference ${ref}`,
+      another: 'Report another problem',
+      tooMany: 'A lot of reports have come in from this property in the last hour. Please try again shortly.',
     },
 
     // S0: /apt/<group> (Task F6, spec 9) — the person picks the address

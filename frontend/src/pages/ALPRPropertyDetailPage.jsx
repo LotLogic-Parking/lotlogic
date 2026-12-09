@@ -415,6 +415,8 @@ export function ALPRPropertyDetailPage({
   // The app's Requests badge (App.jsx: a tow company's open tows and photos
   // across every property, …). The phone bar hides the app's, so it shows it.
   requestsBadge = 0,
+  // The app's Parking problems badge (App.jsx), for the same bar.
+  problemsBadge = 0,
   // App.jsx's re-count of that badge, called when this property's Requests
   // list changes what it counts (as the app's own Requests page does).
   onBadgeChange = null,
@@ -1839,7 +1841,7 @@ export function ALPRPropertyDetailPage({
           canGoBack={!!onBack}
           appTabs={onNavigate ? appTabsList : []}
           current={pp.view === 'requests' ? 'requests' : 'properties'}
-          badges={{ requests: requestsBadge }}
+          badges={{ requests: requestsBadge, problems: problemsBadge }}
           onGo={navGo}
         />
       </div>

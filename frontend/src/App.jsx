@@ -19,6 +19,7 @@ import { VerifyBanner } from './ui/VerifyBanner.jsx';
 import { VerifyEmailSheet } from './pages/property/VerifyEmailSheet.jsx';
 import { pendingMembershipState } from './lib/membership.js';
 import { badgeCount, countActionable, pendingPropertiesFrom } from './lib/partnerRequests.js';
+import { listPath, openCountFrom, problemsEnabledFrom } from './lib/serviceRequests.js';
 import { parseSlackRedirect, cleanSlackRedirectUrl } from './pages/account/slackSection.js';
 import { EarningsPage } from './pages/EarningsPage.jsx';
 import { InvoicesPage } from './pages/InvoicesPage.jsx';
@@ -44,6 +45,7 @@ const AdminPropertiesPage = lazyPage(() => import('./pages/admin/AdminProperties
 const MoneyPage        = lazyPage(() => import('./pages/MoneyPage.jsx'));
 const EnforcementPage  = lazyPage(() => import('./pages/EnforcementPage.jsx'));
 const PartnerRequestsPage = lazyPage(() => import('./pages/PartnerRequestsPage.jsx'));
+const ServiceRequestsPage = lazyPage(() => import('./pages/ServiceRequestsPage.jsx'));
 
 // The public (no-session) routes `vercel.json` rewrites into this bundle, and
 // the page each one renders. `join` is Task 25's SignupPage; `request-action`
@@ -167,6 +169,10 @@ export function App() {
   // The token in a `/r/<token>` link (spec §5.8) — path only, query ignored
   // (the two email buttons are two different tokens at the same exact path).
   const [requestActionToken] = useState(() => readActionToken(window.location.pathname));
+  // Parking problems (see the badge poll below): its open count, and whether
+  // the server says this login covers a property that takes reports.
+  const [problemsBadge, setProblemsBadge] = useState(0);
+  const [problemsEnabled, setProblemsEnabled] = useState(false);
   // Then take that 48 h bearer token out of the address bar (`/r/<token>` →
   // `/r`) so it is not left in history, screenshots or error reports; the
   // page POSTs from this state, never from the url.
@@ -419,8 +425,16 @@ export function App() {
       ] : []),
     ]
     : [];
+  // Parking problems: the reports sent from an apartment's QR page. The
+  // office, a platform admin, the enforcement company and LotLogic's agents
+  // read them; the backend scopes the list. The tab shows only when the
+  // server says the login covers a property that takes reports (or has open
+  // ones): properties.service_requests_enabled is per property, so every
+  // other office and tow company sees no empty tab.
+  const problemsAllowed = problemsEnabled;
+  const problemsTab = problemsAllowed ? [{ id: 'problems', label: 'Parking problems' }] : [];
   const navTabs = (() => {
-    if (agentMode) return [{ id: 'enforcement', label: 'Enforcement' }, { id: 'account', label: 'Account' }];
+    if (agentMode) return [{ id: 'enforcement', label: 'Enforcement' }, ...problemsTab, { id: 'account', label: 'Account' }];
     const base = navTabsFor(isOwner ? 'owner' : 'partner', properties, { partnerRequestsReady, memberRole: truck ? 'driver' : null, managerOnly: isOwner && !isPlatformAdmin && !(properties || []).some(isClassicOffice), platformAdmin: adminTable });
     const account = base.filter(t => t.id === 'account');
     // One property: the tab opens it on Today (spec 2026-11-16 Part 1), so
@@ -429,7 +443,7 @@ export function App() {
     // tab reading "Today" stayed lit on Vehicles (review 2026-11-17).
     const rest = base.filter(t => t.id !== 'account')
       .map(t => (officeSingle && t.id === 'lots' ? { ...t, label: 'Home' } : t));
-    return [...rest, ...navExtras, ...account];
+    return [...rest, ...navExtras, ...problemsTab, ...account];
   })();
   // Overview has no nav button (it is reached from the cards) but is a real
   // owner tab, so it stays valid. Not for a platform admin: the Properties
@@ -774,6 +788,27 @@ export function App() {
     return () => { cancelled = true; clearInterval(t); };
   }, [owner, isOperator, badgeNonce]);
 
+  // Parking problems badge: the server's `open_count`, read every 60 s and
+  // when the window regains focus. The Parking problems page hands its own
+  // count back after every read and write. A failed read (the route not
+  // deployed yet) keeps the badge at what it was, 0 at first, with no toast.
+  useEffect(() => {
+    if (!owner) { setProblemsBadge(0); setProblemsEnabled(false); return undefined; }
+    let cancelled = false;
+    async function refreshProblemsBadge() {
+      if (document.visibilityState === 'hidden') return;
+      const body = await apiFetch(listPath('open')).catch(() => undefined);
+      if (!cancelled && body !== undefined) {
+        setProblemsBadge(openCountFrom(body));
+        setProblemsEnabled(problemsEnabledFrom(body));
+      }
+    }
+    refreshProblemsBadge();
+    const t = setInterval(refreshProblemsBadge, 60_000);
+    window.addEventListener('focus', refreshProblemsBadge);
+    return () => { cancelled = true; clearInterval(t); window.removeEventListener('focus', refreshProblemsBadge); };
+  }, [owner, viewAs]);
+
   // Load data on mount if session was restored
   useEffect(() => { if (owner) loadData(owner); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -1021,7 +1056,8 @@ export function App() {
   const NavIconAdmin = () => React.createElement('svg', {width:22,height:22,viewBox:'0 0 24 24',fill:'none',stroke:'currentColor',strokeWidth:1.8,strokeLinecap:'round',strokeLinejoin:'round'}, React.createElement('path', {d:'M12 2l7 4v6c0 4.4-3 7.5-7 9-4-1.5-7-4.6-7-9V6z'}));
   const NavIconLookup = () => React.createElement('svg', {width:22,height:22,viewBox:'0 0 24 24',fill:'none',stroke:'currentColor',strokeWidth:1.8,strokeLinecap:'round',strokeLinejoin:'round'}, React.createElement('circle', {cx:'11',cy:'11',r:'7'}), React.createElement('line', {x1:'21',y1:'21',x2:'16.65',y2:'16.65'}));
   const NavIconEnforce = () => React.createElement('svg', {width:22,height:22,viewBox:'0 0 24 24',fill:'none',stroke:'currentColor',strokeWidth:1.8,strokeLinecap:'round',strokeLinejoin:'round'}, React.createElement('circle', {cx:'12',cy:'12',r:'8'}), React.createElement('circle', {cx:'12',cy:'12',r:'3'}), React.createElement('path', {d:'M12 4v5M12 15v5M4 12h5M15 12h5'}));
-  const navIcons = { enforcement: NavIconEnforce, overview: NavIconOverview, jobs: NavIconJobs, lots: NavIconLots, earnings: NavIconEarnings, money: NavIconEarnings, invoices: NavIconInvoices, activity: NavIconActivity, account: NavIconAccount, analytics: NavIconAnalytics, towactivity: NavIconTow, admin: NavIconAdmin, lookup: NavIconLookup, requests: NavIconRequests };
+  const NavIconProblems = () => React.createElement('svg', {width:22,height:22,viewBox:'0 0 24 24',fill:'none',stroke:'currentColor',strokeWidth:1.8,strokeLinecap:'round',strokeLinejoin:'round'}, React.createElement('path', {d:'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z'}), React.createElement('line', {x1:'12',y1:'7',x2:'12',y2:'11'}), React.createElement('line', {x1:'12',y1:'14',x2:'12.01',y2:'14'}));
+  const navIcons = { enforcement: NavIconEnforce, overview: NavIconOverview, jobs: NavIconJobs, lots: NavIconLots, earnings: NavIconEarnings, money: NavIconEarnings, invoices: NavIconInvoices, activity: NavIconActivity, account: NavIconAccount, analytics: NavIconAnalytics, towactivity: NavIconTow, admin: NavIconAdmin, lookup: NavIconLookup, requests: NavIconRequests, problems: NavIconProblems };
   // Tab roles (kept intentionally narrow so each surface has one meaning):
   //   Jobs     → every violation needing action (enforcement + ALPR unified)
   //   Lots     → register + manage properties (plates, passes, cameras, plate detections)
@@ -1031,7 +1067,7 @@ export function App() {
   // (spec §5.4).
   const navTabsWithBadges = navTabs.map(t => ({
     ...t,
-    badge: t.id === 'requests' ? requestsBadge : 0,
+    badge: t.id === 'requests' ? requestsBadge : t.id === 'problems' ? problemsBadge : 0,
   }));
 
   const lastRefreshLabel = lastRefresh ? (
@@ -1214,6 +1250,7 @@ export function App() {
             // The app's own Requests badge: a property page's phone bar hides
             // the app's bar, so it carries the same count on its Requests.
             requestsBadge={requestsBadge}
+            problemsBadge={problemsBadge}
             onBadgeChange={bumpRequestsBadge}
             onNavigate={(id) => { clearDeepLink(); setTab(id); }}
             initialSelectedId={deepLink.property || ((isOwner && !isPlatformAdmin && (properties || []).length === 1 && !isClassicOffice(properties[0])) ? properties[0].id : undefined)}
@@ -1238,6 +1275,7 @@ export function App() {
             onBadgeChange={bumpRequestsBadge}
             noPropertyNote={noPropertyNote}
           />}
+          {tab === 'problems' && problemsAllowed && <ServiceRequestsPage onCountChange={setProblemsBadge} />}
           {tab === 'lookup' && isOperator && <PlateLookupPage user={effectiveUser} plate={deepLink.plate} property={deepLink.property} noPropertyNote={noPropertyNote} />}
           {tab === 'activity' && isOperator && !truck && <OperatorActivityPage violations={effectiveViolations} lots={effectiveLots} />}
           {tab === 'account' && <AccountPage user={effectiveUser} isImpersonating={!!viewAs} onLogout={logout} autoRefresh={autoRefresh} setAutoRefresh={setAutoRefresh} refreshInterval={refreshInterval} setRefreshInterval={setRefreshInterval} showFees={showMoney} isPlatformAdmin={isPlatformAdmin} properties={isOwner ? properties : []} onPropertyAdded={refreshProperties} office={officeMode} theme={theme} onToggleTheme={toggleTheme} />}

@@ -66,7 +66,11 @@ let qrCodeId = (pathParts.length >= 2 ? pathParts[pathParts.length - 1] : null)
 const BASE_COLUMNS = 'id,name,address,property_type,policy_phone';
 const RULE_COLUMNS = 'max_vehicles_per_unit,require_vehicle_registration,require_lease';
 const INSURANCE_COLUMNS = 'require_insurance';
+// "Report a parking problem" (2026-12-09) came last: a database without its
+// grant drops only that choice.
+const PROBLEM_COLUMNS = 'service_requests_enabled';
 const COLUMN_TIERS = [
+  `${BASE_COLUMNS},${RULE_COLUMNS},${INSURANCE_COLUMNS},${PROBLEM_COLUMNS}`,
   `${BASE_COLUMNS},${RULE_COLUMNS},${INSURANCE_COLUMNS}`,
   `${BASE_COLUMNS},${RULE_COLUMNS}`,
   BASE_COLUMNS,
@@ -224,9 +228,11 @@ async function loadPropertyRow() {
     } catch (err) {
       // Timeout / network is not a column problem; and the last tier has nothing narrower.
       if (!err || !err.status || i === COLUMN_TIERS.length - 1) throw err;
-      console.warn(i === 0
-        ? 'property column require_insurance unreadable — no insurance card:'
-        : 'property rule columns unreadable — no cap line and no registration card:', err.message);
+      console.warn([
+        'property column service_requests_enabled unreadable — no parking problem report:',
+        'property column require_insurance unreadable — no insurance card:',
+        'property rule columns unreadable — no cap line and no registration card:',
+      ][i], err.message);
     }
   }
 }
@@ -241,6 +247,10 @@ const officeTel = () => {
   return phoneToE164(property.policy_phone) || String(property.policy_phone).replace(/[^\d+]/g, '');
 };
 const telLink = () => `<a class="tel-link" href="tel:${esc(officeTel())}">${esc(officePhone())}</a>`;
+
+// The property offers "Report a parking problem" (properties.service_requests_enabled).
+const problemsOn = () => !!(property && property.property_type === 'apartment' && property.service_requests_enabled === true);
+const isSimpleScreen = (key) => key === 'landing' || key === 'guest' || key === 'problem';
 
 // ── navigation: one history entry per screen ────────────────────────────────
 function historyApi() {
@@ -279,6 +289,10 @@ function showFirstScreen() {
     show(entry.apt, { mode: 'none', initial: true });
     return;
   }
+  if (problemsOn() && new URLSearchParams(window.location.search).get('role') === 'problem') {
+    show('problem', { mode: 'replace', initial: true });
+    return;
+  }
   const role = initialScreenForRole(window.location.search);
   if (role === 'resident') show(flowEntryStep(), { mode: 'replace', initial: true });
   else if (role === 'guest') show('guest', { mode: 'replace', initial: true });
@@ -304,8 +318,8 @@ function flowEntryStep() {
  * 'none' (the browser already moved: Back/Forward or a reload).
  */
 function show(target, { mode = 'push', initial = false, focusId = null } = {}) {
-  let key = target;
-  if (key !== 'landing' && key !== 'guest') {
+  let key = target === 'problem' && !problemsOn() ? 'landing' : target;
+  if (!isSimpleScreen(key)) {
     ensureFlow();
     key = resolveStep(key, flow);
     if (flow.step !== key) {
@@ -324,7 +338,7 @@ function goBack() {
     h.back();
     return;
   }
-  const prev = screen === 'guest' || screen === 'landing' ? 'landing' : prevStep(screen, flow);
+  const prev = isSimpleScreen(screen) ? 'landing' : prevStep(screen, flow);
   show(prev, { mode: 'replace' });
 }
 
@@ -357,6 +371,7 @@ function render(key, { initial = false, focusId = null } = {}) {
   // (The unit tests' stub document has no documentElement.)
   const root = document.documentElement;
   if (root && root.classList) root.classList.toggle('theme-blue', key === 'guest');
+  if (key === 'problem') { renderProblem(); if (!initial) moveFocus(focusId); return; }
   const step = parseStep(key);
   if (key === 'landing') renderLanding();
   else if (key === 'guest') showGuestForm();
@@ -751,9 +766,16 @@ function renderLanding() {
       <span><span class="choice-title">${esc(S.landing.visitTitle)}</span><span class="sub">${esc(S.landing.visitSub)}</span></span>
       <span class="arrow" aria-hidden="true">→</span>
     </button>
+    ${problemsOn() ? `
+    <button type="button" class="choice-btn" id="chooseProblem">
+      <span><span class="choice-title">${esc(S.landing.problemTitle)}</span><span class="sub">${esc(S.landing.problemSub)}</span></span>
+      <span class="arrow" aria-hidden="true">→</span>
+    </button>` : ''}
   `;
   document.getElementById('chooseResident').addEventListener('click', () => show(flowEntryStep(), { mode: 'push' }));
   document.getElementById('chooseGuest').addEventListener('click', () => show('guest', { mode: 'push' }));
+  const problemBtn = document.getElementById('chooseProblem');
+  if (problemBtn) problemBtn.addEventListener('click', () => show('problem', { mode: 'push' }));
   setTitle(S.titleSuffix);
 }
 
@@ -1464,6 +1486,7 @@ function showGuestForm() {
       Parking registration<br>
       <strong>${escapeHtml(property.name)}</strong>
     </div>
+    ${problemsOn() ? `<p class="problem-link"><a class="text-link" href="#" id="problemLink">${esc(S.problem.link)}</a></p>` : ''}
     <form id="guestForm">
       <label for="g_name">Full name</label>
       <input type="text" id="g_name" placeholder="Jane Smith" required maxlength="80" autocomplete="name" autocapitalize="words">
@@ -1514,6 +1537,8 @@ function showGuestForm() {
   `;
 
   document.getElementById('guestForm').addEventListener('submit', handleGuestSubmit);
+  const problemLink = document.getElementById('problemLink');
+  if (problemLink) problemLink.addEventListener('click', (e) => { e.preventDefault(); show('problem', { mode: 'push' }); });
   document.getElementById('backLink').addEventListener('click', goBack);
   // The make, model and color are checked here with the long-term form's words;
   // an error clears as soon as the field is fixed. This form keeps no answers.
@@ -1677,6 +1702,140 @@ function showSuccess(opts) {
     </div>
   `;
 }
+
+// ── "Report a parking problem" (2026-12-09) ─────────────────────────────────
+// One page: name, unit, a phone or an email, and what is wrong. It goes to
+// POST /service-requests/submit, and the property's office, its enforcement
+// agents and LotLogic read it in their inbox. Nothing is kept on the phone;
+// the receipt replaces the form in place, as the short-term form's does.
+let problemKey = null;
+let problemSending = false;
+
+function renderProblem() {
+  problemKey = newIdempotencyKey();
+  const P = S.problem;
+  app.innerHTML = `
+    ${topBar()}
+    <form id="problemForm" class="flow" data-step="problem" novalidate>
+      <h1 class="flow-h1" id="stepTitle" tabindex="-1">${esc(P.title)}</h1>
+      <p class="intro">${esc(P.intro)}</p>
+      ${textField({ id: 'p_name', label: P.nameLabel, value: '', attrs: 'type="text" autocomplete="name" autocapitalize="words" spellcheck="false" maxlength="80"' })}
+      ${textField({ id: 'p_unit', label: P.unitLabel, value: '', inputClass: 'input-unit', attrs: 'type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="20"' })}
+      ${textField({ id: 'p_phone', label: P.phoneLabel, hint: P.contactHint, value: '', attrs: 'type="tel" autocomplete="tel" inputmode="tel" maxlength="40"' })}
+      ${textField({ id: 'p_email', label: P.emailLabel, value: '', attrs: 'type="email" autocomplete="email" inputmode="email" autocapitalize="off" spellcheck="false" maxlength="254"' })}
+      <div class="field" id="wrap-p_description">
+        <label for="p_description">${esc(P.descriptionLabel)}</label>
+        <p class="hint" id="p_description-hint">${esc(P.descriptionHint)}</p>
+        <p class="field-error" id="p_description-error" hidden></p>
+        <textarea id="p_description" name="p_description" class="problem-text" maxlength="2000" rows="5" aria-describedby="p_description-hint"></textarea>
+      </div>
+      <div class="actions">
+        <button type="submit" class="submit-btn" id="continueBtn">${esc(P.send)}</button>
+        <button type="button" class="back-link" id="backLink">${esc(S.back)}</button>
+      </div>
+      <div id="problemError" role="alert"></div>
+    </form>`;
+  document.getElementById('problemForm').addEventListener('submit', onProblemSubmit);
+  document.getElementById('backLink').addEventListener('click', goBack);
+  setTitle(P.title);
+}
+
+const problemValue = (id) => {
+  const el = document.getElementById(id);
+  return el ? String(el.value || '').trim() : '';
+};
+
+function problemErrors(v) {
+  const E = S.problem.errors;
+  const out = [];
+  if (!v.name) out.push(['p_name', E.name]);
+  if (!v.unit) out.push(['p_unit', E.unit]);
+  if (!v.phone && !v.email) out.push(['p_phone', E.contact]);
+  if (v.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.email)) out.push(['p_email', E.email]);
+  if (!v.description) out.push(['p_description', E.description]);
+  return out;
+}
+
+function setProblemFieldError(id, message) {
+  const el = document.getElementById(`${id}-error`);
+  const wrap = document.getElementById(`wrap-${id}`);
+  const input = document.getElementById(id);
+  if (!el) return;
+  el.textContent = message || '';
+  el.hidden = !message;
+  if (wrap) wrap.classList.toggle('has-error', !!message);
+  if (input) {
+    if (message) input.setAttribute('aria-invalid', 'true');
+    else input.removeAttribute('aria-invalid');
+  }
+}
+
+async function onProblemSubmit(e) {
+  e.preventDefault();
+  if (problemSending) return;
+  const v = {
+    name: problemValue('p_name'),
+    unit: problemValue('p_unit'),
+    phone: problemValue('p_phone'),
+    email: problemValue('p_email'),
+    description: problemValue('p_description'),
+  };
+  for (const id of ['p_name', 'p_unit', 'p_phone', 'p_email', 'p_description']) setProblemFieldError(id, null);
+  const errorBox = document.getElementById('problemError');
+  errorBox.innerHTML = '';
+  const problems = problemErrors(v);
+  if (problems.length) {
+    for (const [id, message] of problems) setProblemFieldError(id, message);
+    const first = document.getElementById(problems[0][0]);
+    if (first) first.focus();
+    return;
+  }
+  const btn = document.getElementById('continueBtn');
+  problemSending = true;
+  btn.disabled = true;
+  btn.textContent = S.problem.sending;
+  try {
+    const recaptchaToken = await getRecaptchaToken('service_request').catch(() => null);
+    if (!recaptchaToken) throw new Error('Please retry — automated-access check failed.');
+    const result = await backendRegister('/service-requests/submit', {
+      property_id: property.id,
+      name: v.name,
+      unit: v.unit,
+      phone: v.phone || null,
+      email: v.email || null,
+      description: v.description,
+      submission_idempotency_key: problemKey,
+      recaptcha_token: recaptchaToken,
+    }, 15000);
+    showProblemSent(result && result.reference_id);
+  } catch (err) {
+    const message = err && err.status === 429 ? S.problem.tooMany : friendlyErrorMessage(err);
+    errorBox.innerHTML = `<div class="error">${esc(message)}</div>`;
+    btn.disabled = false;
+    btn.textContent = S.problem.send;
+  } finally {
+    problemSending = false;
+  }
+}
+
+function showProblemSent(ref) {
+  const P = S.problem;
+  app.innerHTML = `
+    ${topBar()}
+    <div class="flow problem-sent">
+      <section class="receipt" aria-labelledby="stepTitle">
+        <span class="receipt-icon">${ICONS.check}</span>
+        <h1 class="flow-h1" id="stepTitle" tabindex="-1">${esc(P.sentTitle)}</h1>
+        <p class="receipt-protected">${esc(P.sentBody)}</p>
+        ${ref ? `<p class="receipt-time">${esc(P.sentRef(String(ref).toUpperCase()))}</p>` : ''}
+      </section>
+      <p class="received-links"><button type="button" class="text-btn" id="anotherBtn">${esc(P.another)}</button></p>
+    </div>`;
+  document.getElementById('anotherBtn').addEventListener('click', () => show('problem', { mode: 'replace' }));
+  setTitle(P.sentTitle);
+  moveFocus(null);
+}
+
 
 // ── page-wide listeners ─────────────────────────────────────────────────────
 if (typeof window.addEventListener === 'function') {

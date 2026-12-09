@@ -34,6 +34,7 @@ export function isPortalOnly(property) {
 export const KNOWN_TAB_IDS = [
   'overview', 'lots', 'requests', 'analytics', 'towactivity',
   'earnings', 'invoices', 'admin', 'lookup', 'activity', 'account', 'money',
+  'problems', // Parking problems (App.jsx adds it to the nav)
 ];
 
 export function isKnownTab(id) {

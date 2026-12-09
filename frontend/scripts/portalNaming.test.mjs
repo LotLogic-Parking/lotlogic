@@ -92,6 +92,10 @@ const TARGET_FILES = [
   // The office's full control over a pass (owner, 2026-12-03): the pure half.
   // Its sheets are src/pages/office/passes/ (under src/pages/office below).
   'src/lib/officePasses.js',
+  // Parking problems (the inbox of reports from an apartment's QR page): the
+  // page every covering login reads and its pure half.
+  'src/pages/ServiceRequestsPage.jsx',
+  'src/lib/serviceRequests.js',
 ];
 
 // The office-dashboard exception (owner, 2026-12-02; CLAUDE.md "User-facing
