@@ -613,3 +613,23 @@ input[type=file]::file-selector-button {
 .pick-btn { min-height: 72px; }
 .pick-btn .sub { font-size: 16px; }
 .pick-office { font-size: 16px; line-height: 1.5; color: var(--ink-2); margin: 20px 0 0; }
+
+/* ── "Report a parking problem" (2026-12-09) ────────────────────────────── */
+.problem-text {
+  width: 100%;
+  min-height: 140px;
+  padding: 12px 14px;
+  background: var(--paper-2);
+  border: 1.5px solid var(--ink);
+  border-radius: 0;
+  color: var(--ink);
+  font-size: 16px;
+  font-family: inherit;
+  line-height: 1.45;
+  resize: vertical;
+}
+.problem-text:focus { outline: 2px solid var(--ink); outline-offset: 2px; background: var(--paper-3); }
+.field.has-error .problem-text, .problem-text[aria-invalid="true"] { border-color: var(--status-no); }
+.problem-link { margin: 0 0 18px; }
+.problem-link a { font-weight: 700; }
+.problem-sent { margin-top: 8px; }

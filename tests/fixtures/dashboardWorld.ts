@@ -1221,6 +1221,9 @@ const API_ROUTES: ApiRoute[] = [
     return { status: 200, contentType: 'image/svg+xml', body: photoSvg(m[2] === 'camera' ? 'entry' : 'vehicle', `${r.plate}${m[2]}`) };
   }],
 
+  // ── parking problems (GET /service-requests): the inbox every login reads; none in the mock world ──
+  ['GET', /^\/service-requests$/, 'serviceRequests.list', () => ok({ requests: [], open_count: 0 })],
+
   // ── enforcement pauses (routers/enforcement_pauses.py, contract C) ──
   ['GET', /^\/apartment\/pauses$/, 'pauses.all', ({ world }) => {
     const ids = new Set((world.authMe.is_platform_admin ? world.allProperties : world.properties).map((p) => p.id));

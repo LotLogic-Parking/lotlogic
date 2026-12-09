@@ -1129,6 +1129,9 @@ export async function mockBackend(page: Page, world: PassesWorld, opts: MockOpti
     }
     // The tow company's Requests badge (App.jsx), polled every 60 s whatever the page.
     if (get && p === '/apartment/requests') { note(req, who); return json(route, { items: [], next_cursor: null }); }
+    // The Parking problems badge (App.jsx), polled every 60 s whatever the page. None here, and the
+    // tab stays hidden (no `enabled`).
+    if (get && p === '/service-requests') { note(req, who); return json(route, { requests: [], open_count: 0 }); }
     if (get && p === '/partner/properties') { note(req, who); return json(route, { items: [] }); }
     // The simplified property page's header and "Needs attention" (2026-11-30, docs/property-page.md):
     // the enforcement status reads the pauses (the property's own for an admin, the company-wide

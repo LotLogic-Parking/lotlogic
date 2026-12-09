@@ -111,7 +111,8 @@ follows the R5 mockup the owner approved (spec
   lands on Today.
 - **Account** shows the badge "Leasing office", the team, Dark mode, Change
   password and Sign out.
-- Bottom nav: **Home** (one property) or **Properties**, and **Account**. The
+- Bottom nav: **Home** (one property) or **Properties**, **Parking problems** (since 2026-12-09, only
+  where a property takes reports, see below), and **Account**. The
   header has no "View as Partner" and, with one property, no account name
   (the property card names it).
 - No fee or amount appears anywhere on these screens.
@@ -424,3 +425,22 @@ the actions, open requests), then the day. The one search, "Find a plate, unit o
 (`src/pages/office/FindBar.jsx`), filters the day below, lists every matching parking pass in any state
 (each opens in Registrations with **Manage**), and answers for a plate (it replaced "Check a plate", with
 Request a tow and Give a parking pass beside "Not registered"). On Property keeps its own search.
+
+## 2026-12-09: Parking problems
+
+People at an apartment can report a parking problem from the property's QR page ("someone is parked
+in my spot"). The backend (`/service-requests`) stores each report and decides who reads it: the
+property's office, LotLogic's platform admins, and the enforcement company and LotLogic's agents
+covering the property. Nobody is dispatched by a report; a person reads it and decides.
+
+- Reports are switched on per property (`properties.service_requests_enabled`, first Norman Lofts).
+  A login gets a **Parking problems** bottom-nav tab (tab id `problems`, deep link `/app?tab=problems`)
+  only when the list route says `enabled` (it covers such a property) or there are open reports; every
+  other office and tow company sees no tab. The open count is its badge, read every minute and when
+  the window regains focus. The tow company's phone bar on a property page carries it too.
+- The page (`src/pages/ServiceRequestsPage.jsx`, pure half `src/lib/serviceRequests.js`): Open |
+  Handled, newest first, each report as a card: its property (when the list spans several), "Unit 204
+  · name", the phone (tap to call) and email, the description with its line breaks, how long ago and
+  when, the reference, and **Mark handled** / **Reopen**; a handled one says who handled it and when.
+- The route may not be deployed yet: a failed read is an empty inbox, with no toast, and a later
+  failure keeps the last list.

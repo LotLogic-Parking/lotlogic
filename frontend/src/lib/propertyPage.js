@@ -530,6 +530,7 @@ export function buildHistory({ events = null, permits = null, requests = null, n
  *               join requests, so it opens the list that count is of. Otherwise this
  *               property's Requests (More › Requests holds it for both roles either way).
  *   Boots       the app's Enforcement tab, only for the logins that have it
+ *   Parking problems  the app's Parking problems tab (with its badge), for the logins that have it
  *   Account     the app's Account tab
  * `current` is the page's place ('requests' on this property's Requests); Requests is lit
  * there only when it is the item that opens it.
@@ -541,6 +542,7 @@ export function bottomNavItems({ canGoBack = false, appTabs = [], current = null
   if (canGoBack) items.push({ id: 'properties', label: 'Properties', to: { back: true } });
   items.push({ id: 'requests', label: 'Requests', to: appRequests ? { nav: 'requests' } : { view: 'requests' } });
   if (tabs.has('enforcement')) items.push({ id: 'boots', label: 'Boots', to: { nav: 'enforcement' } });
+  if (tabs.has('problems')) items.push({ id: 'problems', label: 'Parking problems', to: { nav: 'problems' } });
   if (tabs.has('account')) items.push({ id: 'account', label: 'Account', to: { nav: 'account' } });
   const lit = !current || (current === 'requests' && appRequests) ? 'properties' : current;
   return items.map(i => ({ ...i, current: i.id === lit }));

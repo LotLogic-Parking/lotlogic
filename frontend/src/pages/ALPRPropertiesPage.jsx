@@ -33,6 +33,8 @@ export function ALPRPropertiesPage({
   // The app's Requests badge (App.jsx), for the property page's phone bar,
   // and the way to have App re-count it after a change on the property page.
   requestsBadge = 0,
+  // The app's Parking problems badge, for the same bar.
+  problemsBadge = 0,
   onBadgeChange = null,
   initialSelectedId = null,
   initialSection = null,
@@ -238,6 +240,7 @@ export function ALPRPropertiesPage({
     appTabs={appTabs}
     onNavigate={onNavigate}
     requestsBadge={requestsBadge}
+    problemsBadge={problemsBadge}
     onBadgeChange={onBadgeChange}
     impersonating={impersonating}
   /></React.Suspense></ErrorBoundary>;
