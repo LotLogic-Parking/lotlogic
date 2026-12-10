@@ -3,8 +3,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   STATUS_FILTERS, ageLabel, applyChange, emptyLine, handledLine, listFrom, listPath,
-  mailtoHref, newestFirst, openCountFrom, problemsEnabledFrom, spansProperties, telHref, whoLine,
+  mailtoHref, newestFirst, openCountFrom, photoPath, problemsEnabledFrom, spansProperties, telHref, whoLine,
 } from '../src/lib/serviceRequests.js';
+import { STRINGS } from '../src/shared/aptFlow.js';
 import { bottomNavItems } from '../src/lib/propertyPage.js';
 import { KNOWN_TAB_IDS } from '../src/lib/features.js';
 
@@ -85,4 +86,22 @@ test('problemsEnabledFrom: the server flag, or open reports; never a failed read
   assert.equal(problemsEnabledFrom({ requests: [], open_count: 0, enabled: false }), false);
   assert.equal(problemsEnabledFrom({ requests: [], open_count: 0 }), false);
   assert.equal(problemsEnabledFrom(undefined), false);
+});
+
+test('photoPath: the scoped proxy only when the report has a photo', () => {
+  assert.equal(photoPath(req('a b', { has_photo: true })), '/service-requests/a%20b/photo');
+  assert.equal(photoPath(req('a', { has_photo: false })), null);
+  assert.equal(photoPath(req('a')), null);              // a report from before photos
+  assert.equal(photoPath(null), null);
+});
+
+test('the report form asks for a photo of the car, in the naming rule', () => {
+  const P = STRINGS.en.problem;
+  assert.equal(P.photoLabel, 'Photo of the car');
+  assert.match(P.photoHint, /license plate/);
+  for (const k of ['photo', 'photoType', 'photoSize', 'photoUpload']) assert.ok(P.errors[k], k);
+  assert.match(P.notResident, /parking pass/);
+  assert.match(P.contactHint, /parking pass/);
+  const all = [P.photoLabel, P.photoHint, P.uploading, P.notResident, P.contactHint, ...Object.values(P.errors)].join(' ');
+  assert.doesNotMatch(all, /\b(resident|visitor|permanent|temporary|guest|driver)s?\b/i);
 });

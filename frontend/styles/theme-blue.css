@@ -184,6 +184,9 @@ html.theme-blue .problem-text:focus {
 }
 html.theme-blue .field.has-error .problem-text,
 html.theme-blue .problem-text[aria-invalid="true"] { border-color: var(--status-no); }
+html.theme-blue .problem-photo-preview { border-radius: 10px; }
+html.theme-blue .field.has-error .problem-photo,
+html.theme-blue .problem-photo[aria-invalid="true"] { border-color: var(--status-no); }
 html.theme-blue .problem-sent .receipt-icon { background: var(--blue); border: 0; color: #FFFFFF; border-radius: 999px; }
 html.theme-blue .problem-sent .receipt-icon svg { stroke: #FFFFFF; }
 html.theme-blue .text-btn,
