@@ -1720,9 +1720,16 @@ function showSuccess(opts) {
 // the receipt replaces the form in place, as the short-term form's does.
 let problemKey = null;
 let problemSending = false;
+let problemPhoto = null; // { file, key } once the chosen photo is uploaded
+
+const problemPhotoFile = () => {
+  const input = document.getElementById('p_photo');
+  return (input && input.files && input.files[0]) || null;
+};
 
 function renderProblem() {
   problemKey = newIdempotencyKey();
+  problemPhoto = null;
   const P = S.problem;
   app.innerHTML = `
     ${blueTopHtml()}
@@ -1739,6 +1746,13 @@ function renderProblem() {
         <p class="field-error" id="p_description-error" hidden></p>
         <textarea id="p_description" name="p_description" class="problem-text" maxlength="2000" rows="5" aria-describedby="p_description-hint"></textarea>
       </div>
+      <div class="field" id="wrap-p_photo">
+        <label for="p_photo">${esc(P.photoLabel)}</label>
+        <p class="hint" id="p_photo-hint">${esc(P.photoHint)}</p>
+        <p class="field-error" id="p_photo-error" hidden></p>
+        <input type="file" id="p_photo" name="p_photo" class="problem-photo" accept="image/*" aria-required="true" aria-describedby="p_photo-hint">
+        <img id="p_photo-preview" class="problem-photo-preview" alt="" hidden>
+      </div>
       <div class="actions">
         <button type="submit" class="submit-btn" id="continueBtn">${esc(P.send)}</button>
         <button type="button" class="back-link" id="backLink">${esc(S.back)}</button>
@@ -1747,7 +1761,46 @@ function renderProblem() {
     </form>`;
   document.getElementById('problemForm').addEventListener('submit', onProblemSubmit);
   document.getElementById('backLink').addEventListener('click', goBack);
+  document.getElementById('p_photo').addEventListener('change', onProblemPhotoChange);
   setTitle(P.title);
+}
+
+// The photo is uploaded on Send, not on choose: a person who picks a photo and
+// walks away leaves nothing in storage. Choosing one shows it, so they can see
+// it is the right car.
+function onProblemPhotoChange() {
+  const input = document.getElementById('p_photo');
+  const img = document.getElementById('p_photo-preview');
+  const file = input.files && input.files[0];
+  if (img.src && img.src.startsWith('blob:')) { try { URL.revokeObjectURL(img.src); } catch { /* gone */ } }
+  setProblemFieldError('p_photo', null);
+  if (!file) { img.hidden = true; img.removeAttribute('src'); return; }
+  const problem = problemPhotoError(file);
+  if (problem) { setProblemFieldError('p_photo', problem); img.hidden = true; img.removeAttribute('src'); return; }
+  img.src = URL.createObjectURL(file);
+  img.setAttribute('data-object-url', '1');
+  img.hidden = false;
+}
+
+const PROBLEM_PHOTO_TYPES = { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp', 'image/heic': '.heic', 'image/heif': '.heic' };
+const PROBLEM_PHOTO_MAX = 10 * 1024 * 1024;
+
+function problemPhotoError(file) {
+  const E = S.problem.errors;
+  if (!file) return E.photo;
+  if (!PROBLEM_PHOTO_TYPES[String(file.type || '').toLowerCase()]) return E.photoType;
+  if (file.size > PROBLEM_PHOTO_MAX) return E.photoSize;
+  return null;
+}
+
+// The backend names the stored file from its extension and takes only image
+// extensions for a report, so the file is re-named from its type (a phone's
+// "image" with no extension would otherwise be refused). HEIF goes up as HEIC.
+function problemPhotoForUpload(file) {
+  const type = String(file.type || '').toLowerCase();
+  const ext = PROBLEM_PHOTO_TYPES[type];
+  const sendType = type === 'image/heif' ? 'image/heic' : type;
+  try { return new File([file], `car${ext}`, { type: sendType }); } catch { return file; }
 }
 
 const problemValue = (id) => {
@@ -1763,6 +1816,8 @@ function problemErrors(v) {
   if (!v.phone && !v.email) out.push(['p_phone', E.contact]);
   if (v.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.email)) out.push(['p_email', E.email]);
   if (!v.description) out.push(['p_description', E.description]);
+  const photoProblem = problemPhotoError(v.photo);
+  if (photoProblem) out.push(['p_photo', photoProblem]);
   return out;
 }
 
@@ -1789,8 +1844,9 @@ async function onProblemSubmit(e) {
     phone: problemValue('p_phone'),
     email: problemValue('p_email'),
     description: problemValue('p_description'),
+    photo: problemPhotoFile(),
   };
-  for (const id of ['p_name', 'p_unit', 'p_phone', 'p_email', 'p_description']) setProblemFieldError(id, null);
+  for (const id of ['p_name', 'p_unit', 'p_phone', 'p_email', 'p_description', 'p_photo']) setProblemFieldError(id, null);
   const errorBox = document.getElementById('problemError');
   errorBox.innerHTML = '';
   const problems = problemErrors(v);
@@ -1803,8 +1859,28 @@ async function onProblemSubmit(e) {
   const btn = document.getElementById('continueBtn');
   problemSending = true;
   btn.disabled = true;
-  btn.textContent = S.problem.sending;
   try {
+    // Upload the photo once per chosen file: a retry after a failed send reuses its key.
+    if (!problemPhoto || problemPhoto.file !== v.photo) {
+      btn.textContent = S.problem.uploading;
+      let key;
+      try {
+        key = await uploadFile(problemPhotoForUpload(v.photo), 'problem', 60000);
+      } catch (upErr) {
+        const E = S.problem.errors;
+        const msg = upErr && upErr.status === 413 ? E.photoSize
+          : upErr && upErr.status === 400 && /file type/i.test(upErr.message || '') ? E.photoType
+          : upErr && upErr.status ? friendlyErrorMessage(upErr) : E.photoUpload;
+        setProblemFieldError('p_photo', msg);
+        const input = document.getElementById('p_photo');
+        if (input) input.focus();
+        btn.disabled = false;
+        btn.textContent = S.problem.send;
+        return;
+      }
+      problemPhoto = { file: v.photo, key };
+    }
+    btn.textContent = S.problem.sending;
     const recaptchaToken = await getRecaptchaToken('service_request').catch(() => null);
     if (!recaptchaToken) throw new Error('Please retry — automated-access check failed.');
     const result = await backendRegister('/service-requests/submit', {
@@ -1814,6 +1890,7 @@ async function onProblemSubmit(e) {
       phone: v.phone || null,
       email: v.email || null,
       description: v.description,
+      photo_key: problemPhoto.key,
       submission_idempotency_key: problemKey,
       recaptcha_token: recaptchaToken,
     }, 15000);

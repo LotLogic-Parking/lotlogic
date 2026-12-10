@@ -2,8 +2,9 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { apiFetch } from '../lib/api.js';
 import {
   STATUS_FILTERS, ageLabel, applyChange, emptyLine, handledLine, listFrom, listPath,
-  mailtoHref, newestFirst, spansProperties, telHref, whenLabel, whoLine,
+  mailtoHref, newestFirst, photoPath, spansProperties, telHref, whenLabel, whoLine,
 } from '../lib/serviceRequests.js';
+import { fetchDocBlob, useInView, useObjectUrl } from './permits/docs.js';
 import { SkeletonCards } from '../ui/Skeletons.jsx';
 import { useToast } from '../ui/Toast.jsx';
 
@@ -187,6 +188,7 @@ function ReportCard({ request: r, now, showProperty, busy, onHandle, onReopen })
           {r.description}
         </p>
       )}
+      <ReportPhoto request={r} />
       <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 10 }}>
         {[whenLabel(r.created_at), r.reference_id].filter(Boolean).join(' · ')}
       </div>
@@ -199,6 +201,58 @@ function ReportCard({ request: r, now, showProperty, busy, onHandle, onReopen })
           : <button type="button" style={PRIMARY} disabled={busy} onClick={onHandle}>{busy ? 'Saving…' : 'Mark handled'}</button>}
       </div>
     </article>
+  );
+}
+
+// The photo of the car, fetched with the session's token once the card nears
+// the screen (an <img src> cannot carry it). Tap opens it full size; a file the
+// browser cannot draw (HEIC on Chrome) offers Download instead.
+function ReportPhoto({ request }) {
+  const ref = useRef(null);
+  const seen = useInView(ref);
+  const path = photoPath(request);
+  const [state, setState] = useState({ status: 'idle', blob: null });
+  const [broken, setBroken] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    if (!path || !seen) return undefined;
+    let live = true;
+    setState({ status: 'loading', blob: null });
+    setBroken(false);
+    fetchDocBlob(path).then(
+      blob => { if (live) setState({ status: 'ready', blob }); },
+      () => { if (live) setState({ status: 'error', blob: null }); },
+    );
+    return () => { live = false; };
+  }, [path, seen, attempt]);
+  const url = useObjectUrl(state.status === 'ready' ? state.blob : null);
+  if (!path) return null;
+  const label = `Photo of the car${request.reference_id ? ` · ${request.reference_id}` : ''}`;
+  const box = { display: 'block', marginTop: 10, borderRadius: 10, overflow: 'hidden', border: '1px solid var(--border)', background: 'var(--bg-inset)' };
+  return (
+    <div ref={ref}>
+      {state.status === 'ready' && url && !broken && (
+        <a href={url} target="_blank" rel="noopener noreferrer" style={box} aria-label={`${label}, open full size`}>
+          <img src={url} alt={label} onError={() => setBroken(true)}
+            style={{ display: 'block', width: '100%', maxHeight: 320, objectFit: 'cover' }} />
+        </a>
+      )}
+      {state.status === 'ready' && url && broken && (
+        <a href={url} download={`car-${request.reference_id || 'photo'}`} style={{ ...LINK, display: 'inline-block', marginTop: 10, fontSize: 13 }}>
+          Download photo of the car
+        </a>
+      )}
+      {(state.status === 'idle' || state.status === 'loading') && (
+        <div style={{ ...box, height: 160 }} aria-label="Loading photo of the car" role="img" />
+      )}
+      {state.status === 'error' && (
+        <div style={{ marginTop: 10, fontSize: 12, color: 'var(--text-muted)' }}>
+          Couldn’t load the photo.{' '}
+          <button type="button" onClick={() => setAttempt(n => n + 1)}
+            style={{ ...BTN, minHeight: 32, padding: '4px 10px', fontSize: 12 }}>Try again</button>
+        </div>
+      )}
+    </div>
   );
 }
 

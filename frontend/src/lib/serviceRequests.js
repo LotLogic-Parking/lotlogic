@@ -136,3 +136,12 @@ export function emptyLine(filter) {
     ? 'No handled reports yet.'
     : 'No open parking problems. New reports from the property’s QR page show up here.';
 }
+
+/**
+ * The scoped photo proxy for a report's car photo (`GET /service-requests/{id}/photo`),
+ * or null when the report has none (one sent before photos were required).
+ */
+export function photoPath(request) {
+  if (!request || !request.id || request.has_photo !== true) return null;
+  return `/service-requests/${encodeURIComponent(request.id)}/photo`;
+}
