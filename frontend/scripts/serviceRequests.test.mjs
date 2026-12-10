@@ -100,6 +100,8 @@ test('the report form asks for a photo of the car, in the naming rule', () => {
   assert.equal(P.photoLabel, 'Photo of the car');
   assert.match(P.photoHint, /license plate/);
   for (const k of ['photo', 'photoType', 'photoSize', 'photoUpload']) assert.ok(P.errors[k], k);
-  const all = [P.photoLabel, P.photoHint, P.uploading, ...Object.values(P.errors)].join(' ');
+  assert.match(P.notResident, /parking pass/);
+  assert.match(P.contactHint, /parking pass/);
+  const all = [P.photoLabel, P.photoHint, P.uploading, P.notResident, P.contactHint, ...Object.values(P.errors)].join(' ');
   assert.doesNotMatch(all, /\b(resident|visitor|permanent|temporary|guest|driver)s?\b/i);
 });

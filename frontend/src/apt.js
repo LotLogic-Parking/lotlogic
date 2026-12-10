@@ -1896,7 +1896,9 @@ async function onProblemSubmit(e) {
     }, 15000);
     showProblemSent(result && result.reference_id);
   } catch (err) {
-    const message = err && err.status === 429 ? S.problem.tooMany : friendlyErrorMessage(err);
+    const message = err && err.status === 429 ? S.problem.tooMany
+      : err && err.status === 403 ? S.problem.notResident
+      : friendlyErrorMessage(err);
     errorBox.innerHTML = `<div class="error">${esc(message)}</div>`;
     btn.disabled = false;
     btn.textContent = S.problem.send;

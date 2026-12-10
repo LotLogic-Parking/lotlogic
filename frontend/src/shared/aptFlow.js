@@ -84,7 +84,7 @@ export const STRINGS = {
       unitLabel: 'Your unit',
       phoneLabel: 'Phone number',
       emailLabel: 'Email',
-      contactHint: 'A phone number or an email, so we can reach you.',
+      contactHint: 'A phone number or an email, so we can reach you. Use the name, phone or email on your parking pass.',
       descriptionLabel: "What's the problem?",
       descriptionHint: 'For example: a white sedan is parked in my assigned spot 14; a car with no placard is in the handicap space by building B.',
       photoLabel: 'Photo of the car',
@@ -107,6 +107,7 @@ export const STRINGS = {
       sentBody: 'Thanks. The people who manage parking here have your report and will follow up.',
       sentRef: (ref) => `Reference ${ref}`,
       another: 'Report another problem',
+      notResident: "We couldn't match you to anyone who lives here. Use the name, phone number or email on your parking pass, or contact the leasing office.",
       tooMany: 'A lot of reports have come in from this property in the last hour. Please try again shortly.',
     },
 
