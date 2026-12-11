@@ -373,3 +373,4 @@ API, the HQ tab) — not in this document and not in chat.
 - The boot payments log starts 2026-11-15 (PAYMENTS_LOG_START); earlier payments were tests.
 - Tow-company and leasing-office screens never show fees or revenue.
 - Two kinds of boot (`boots.model`): `motor` (motor + cam lock, LTE commands) and `boot_00` (combination lock + sensor puck: GPS, accelerometer tamper, microphone; never sent LOCK/UNLOCK). Read `docs/boot-00-sensor-puck.md` before touching either; its combination is only ever shown to the boot's agents and, once released, the motorist.
+- A third kind, `keyed`: an ordinary numbered boot and its key, what LotLogic fields today. No electronics; the portal records the evidence trail (three placement photos, cash with the motorist's signed release). Read `docs/keyed-boots.md`.
