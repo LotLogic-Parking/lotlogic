@@ -13,22 +13,28 @@ export function cleanCombo(v: unknown): string {
   return c;
 }
 
-/** Routes that move a motor lock. A boot_00 has none, so each is refused with what to do instead. */
+/** Routes that move a motor lock. A boot_00 or a keyed boot has none, so each is refused with what to do instead. */
 const MOTOR_ONLY: Record<string, string> = {
   open: "This boot has a combination lock. Open it by hand with the combination; there's nothing to send.",
   store: "This boot has a combination lock. Close it by hand; there's nothing to send.",
   "setup-wifi": "This boot has no setup Wi-Fi.",
 };
-export function refuseMotorOnly(route: string): never {
+const KEYED_ONLY: Record<string, string> = {
+  open: "This boot opens with its key; there's nothing to send.",
+  store: "This boot locks with its key; there's nothing to send.",
+  "setup-wifi": "This boot has no setup Wi-Fi.",
+};
+export function refuseMotorOnly(route: string, model: string | null = MODEL.BOOT_00): never {
+  if (model === MODEL.KEYED) throw new HttpError(409, "key_lock", KEYED_ONLY[route] ?? "This boot opens with its key.");
   throw new HttpError(409, "combination_lock", MOTOR_ONLY[route] ?? "This boot has a combination lock.");
 }
 
-/** Marking a boot_00 removed: only once it is released (paid, waived or emergency). */
+/** Marking a boot removed by hand (boot_00, keyed): only once it is released (paid, cash, waived or emergency). */
 export function removeCheck<T extends { status: string; plate_text: string }>(dep: T | null): asserts dep is T {
   if (!dep) throw new HttpError(409, "not_on_car", "This boot isn't on a car.");
   if (dep.status !== "release_authorized") {
     throw new HttpError(402, "not_released",
-      `This boot on ${dep.plate_text} hasn't been paid. The motorist pays by scanning the QR code, or dispatch can waive the fee.`);
+      `This boot on ${dep.plate_text} hasn't been paid. The motorist pays by scanning the QR code or in cash, or dispatch can waive the fee.`);
   }
 }
 
@@ -42,11 +48,12 @@ export type NewBoot = { label: string; model: string; combo: string | null };
 /** POST /boot-add's body, checked: a name, a model, and, for a boot_00, the combination if it is known yet.
  *  A puck can go on any boot, so its combination is optional here: dispatch sets it (POST /set-combo) whenever the
  *  puck goes on a boot. It may also be placed with none: then, once paid, an agent removes it (the pay page says so).
- *  A motor boot has none. */
+ *  A motor boot and a keyed boot have none. */
 export function newBoot(body: Record<string, unknown>): NewBoot {
   const label = typeof body.label === "string" ? body.label.trim().slice(0, 60) : "";
   if (label.length < 2) throw new HttpError(400, "label_required", "Name the boot, e.g. Boot 07.");
-  const model = body.model === MODEL.MOTOR ? MODEL.MOTOR : body.model === undefined || body.model === MODEL.BOOT_00 ? MODEL.BOOT_00 : null;
+  const model = body.model === MODEL.MOTOR || body.model === MODEL.KEYED ? body.model
+    : body.model === undefined || body.model === MODEL.BOOT_00 ? MODEL.BOOT_00 : null;
   if (!model) throw new HttpError(400, "bad_model", "Pick the kind of boot.");
   const given = body.combo !== undefined && body.combo !== null && body.combo !== "";
   return { label, model, combo: model === MODEL.BOOT_00 && given ? cleanCombo(body.combo) : null };

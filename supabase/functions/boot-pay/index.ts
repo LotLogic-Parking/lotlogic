@@ -7,6 +7,8 @@
 // A boot_00 (combination lock, boots.model) has nothing to unlock: once released, GET gives the motorist the
 // combination (`combo_code`) and stamps boot_deployments.combo_shown_at, so the lock is re-set before the next car.
 // One placed with no combination on file gets `agent_removes: true` and instructions saying an agent is on the way.
+// So does every keyed boot (an ordinary boot and its key: `lock: "key"`). A motorist who paid the agent in cash sees
+// the placement released (release_reason "cash"); checkout is refused once it is released.
 // Processing: the webhook is the main path. If a webhook is late or lost, the page's status poll asks Square for the
 // order directly (at most every 15 s per deployment), so a paid motorist is never stuck waiting on a webhook.
 // Refunds are issued in the Square dashboard; the refund.* webhooks record them. A refund never re-locks a boot.
@@ -16,7 +18,7 @@
 //   SQUARE_WEBHOOK_SIGNATURE_KEY
 //   SQUARE_WEBHOOK_URL  the exact notification URL registered in Square (default: <SUPABASE_URL>/functions/v1/boot-pay/square-webhook)
 //   BOOT_PAY_PAGE_URL   where Square sends the payer back, e.g. https://pay.lotlogic.example/boot
-import { admin, CORS, hmac, HttpError, isPuck, json } from "../_shared/boot.ts";
+import { admin, CORS, hmac, HttpError, isKeyed, isPuck, json } from "../_shared/boot.ts";
 import type { SupabaseClient } from "npm:@supabase/supabase-js@2.45.4";
 
 const PROD_REF = "nzdkoouoaedbbccraoti";
@@ -78,11 +80,14 @@ async function view(db: SupabaseClient, code: string | null) {
   }
   const lastReport = boot.last_report_at ? new Date(boot.last_report_at).getTime() : null;
   const puck = isPuck(boot);
+  const keyed = isKeyed(boot);
+  const hand = puck || keyed;                    // nothing to unlock by command
   const combo = puck && dep.status === "release_authorized" ? await revealCombo(db, boot.id, dep) : null;
   return {
     ok: true,
     status: dep.status,                          // locking | active | release_authorized | unlocked
-    lock: puck ? "combination" : "motor",        // combination: no unlock to wait for; use combo_code
+    // combination: no unlock to wait for; use combo_code. key: an agent opens it with its key and takes it off.
+    lock: keyed ? "key" : puck ? "combination" : "motor",
     paid: !!dep.paid_at,
     release_reason: dep.release_reason,
     plate: maskPlate(dep.plate_text),
@@ -99,11 +104,12 @@ async function view(db: SupabaseClient, code: string | null) {
       ? Math.max(0, Math.round((lastReport + boot.poll_s * 1000 - Date.now()) / 1000))
       : boot.poll_s,
     return_instructions: dep.status === "unlocked" || dep.status === "release_authorized"
-      ? (!puck ? boot.return_instructions : dep.status === "unlocked" ? PUCK_REMOVED : combo ? PUCK_RETURN : PUCK_AGENT_REMOVES)
+      ? (!hand ? boot.return_instructions : dep.status === "unlocked" ? PUCK_REMOVED : combo ? PUCK_RETURN : PUCK_AGENT_REMOVES)
       : null,
     combo_code: combo,                           // boot_00, released only
-    // boot_00 placed with no combination on file: nothing to open it with, so an agent comes to take it off.
-    agent_removes: puck && dep.status === "release_authorized" && !combo,
+    // keyed, or boot_00 placed with no combination on file: nothing for the motorist to open it with, so an agent
+    // comes to take it off.
+    agent_removes: hand && dep.status === "release_authorized" && !combo,
   };
 }
 

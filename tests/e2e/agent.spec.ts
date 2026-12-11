@@ -74,8 +74,8 @@ function world() {
   };
   const pending = (b: Boot) => b.cmds.find((c) => ['queued', 'delivered'].includes(c.status));
   const row = (b: Boot) => ({
-    id: b.id, label: b.label, qr_code: b.qr_code, state: b.state, battery_pct: b.battery_pct, low_battery: b.battery_pct < 25,
-    online: true, last_report_at: b.last_report_at, fault: b.state === 3, tamper: false, stored_at: b.stored_at ?? null,
+    id: b.id, label: b.label, qr_code: b.qr_code, model: b.model ?? 'motor', state: b.state, battery_pct: b.battery_pct,
+    low_battery: b.battery_pct != null && b.battery_pct < 25, online: b.model !== 'keyed', last_report_at: b.last_report_at, fault: b.state === 3, tamper: false, stored_at: b.stored_at ?? null,
     deployment_id: onCar(b) ? b.dep!.id : null, deployment_status: onCar(b) ? b.dep!.status : null, plate_text: onCar(b) ? b.dep!.plate_text : null,
     pending_cmd: pending(b)?.cmd ?? null, pending_status: pending(b)?.status ?? null, pending_purpose: pending(b)?.purpose ?? null,
   });
@@ -99,14 +99,33 @@ function world() {
       settle(b);
       return ok({
         me,
-        boot: { id: b.id, label: b.label, qr_code: b.qr_code, state: b.state, battery_pct: b.battery_pct, last_report_at: b.last_report_at, stored_at: b.stored_at ?? null, poll_s: 60 },
+        boot: { id: b.id, label: b.label, qr_code: b.qr_code, model: b.model ?? 'motor', state: b.state, battery_pct: b.battery_pct, last_report_at: b.last_report_at, stored_at: b.stored_at ?? null, poll_s: 60 },
         deployment: b.dep, emergency_reasons: REASONS,
         commands: b.cmds.slice(0, 8).map(({ t, effect, ...c }) => c),
       });
     }
-    if (route === 'photo-url') return ok({ upload_url: `https://storage.test/put/${b.id}/${body.kind}`, photo_path: `boot-photos/ll/${b.id}/${body.kind === 'signature' ? 'sig' : 'lock'}-1.${body.kind === 'signature' ? 'png' : 'jpg'}` });
+    if (route === 'photo-url') {
+      // boot-portal UPLOAD_KIND: the kind asked for -> the stored file's prefix
+      const prefix = ({ signature: 'sig', motorist: 'msig', plate: 'plate', scene: 'scene', emergency: 'emergency' } as Record<string, string>)[body.kind] ?? 'lock';
+      const ext = prefix === 'sig' || prefix === 'msig' ? 'png' : 'jpg';
+      return ok({ upload_url: `https://storage.test/put/${b.id}/${body.kind}`, photo_path: `boot-photos/ll/${b.id}/${prefix}-1.${ext}` });
+    }
     if (route === 'open') { const id = queue(b, 1, 'fit', () => { b.state = 1; }); return ok({ command_id: id, online: true, message: 'Opening. The boot picks it up on its next check-in (usually under a minute).' }); }
     if (route === 'store') { const id = queue(b, 2, 'store', () => { b.state = 0; b.stored_at = new Date().toISOString(); }); return ok({ command_id: id, online: true, message: 'Closing for storage. Keep hands clear of the jaws.' }); }
+    if (route === 'lock' && b.model === 'keyed') {
+      // keyed: on the car once signed, no command (boot-portal byHand)
+      b.dep = { id: 'dkey', status: 'active', plate_text: body.plate_text, plate_state: body.plate_state, property: 'Mayfield Memorial Apartments', fee_cents: 25000,
+        applied_at: new Date().toISOString(), lock_confirmed_at: new Date().toISOString(), driver_signed_name: body.signed_name, photo_url: IMG,
+        plate_photo_url: IMG, scene_photo_url: IMG, signature_url: IMG };
+      return ok({ deployment_id: 'dkey', command_id: null, online: false, message: 'Signed. The boot is on the car.' });
+    }
+    if (route === 'cash') {
+      const now = new Date().toISOString();
+      Object.assign(b.dep!, { status: 'release_authorized', release_reason: 'cash', paid_at: now, paid_amount_cents: body.amount_cents, released_at: now,
+        cash_received_by: ME.name, motorist_release_name: body.motorist_name, motorist_release_at: now, motorist_signature_url: IMG });
+      return ok({ command_id: null, online: false, message: 'Released. Take the boot off with its key, then mark it removed.' });
+    }
+    if (route === 'removed') { Object.assign(b.dep!, { status: 'unlocked', unlocked_at: new Date().toISOString() }); return ok({ message: 'Marked removed. The boot is ready for the next car.' }); }
     if (route === 'lock') {
       if (![1, 2].includes(b.state)) return no(409, 'boot_not_open', "The boot doesn't report open yet. Open it first, fit it on the wheel, then lock it.");
       b.dep = { id: 'dnew', status: 'locking', plate_text: body.plate_text, plate_state: body.plate_state, property: 'Mayfield Memorial Apartments', fee_cents: 25000,
@@ -288,11 +307,17 @@ test.describe('Enforcement tab for a LotLogic agent @desktop-only', () => {
     await shot(page, '13-place-2-vehicle');
     await page.getByRole('button', { name: 'Continue' }).click();
 
-    // 3. Boot: the boot is closed, so a photo alone is not enough
+    // 3. Boot: the boot is closed, so the three photos alone are not enough
     await expect(page.getByTestId('place-step-3')).toBeVisible();
-    await expect(missing).toHaveText('Still needed: open the boot, photo of the boot');
-    await page.getByTestId('place-photo').setInputFiles({ name: 'boot.jpg', mimeType: 'image/jpeg', buffer: Buffer.from([0xff, 0xd8, 0xff, 0xd9]) });
-    await expect(page.getByText('Boot on wheel ✓')).toBeVisible();
+    await expect(missing).toHaveText('Still needed: open the boot, photo of the plate, photo of the boot, wide photo of the car');
+    const jpg = { mimeType: 'image/jpeg', buffer: Buffer.from([0xff, 0xd8, 0xff, 0xd9]) };
+    await page.getByTestId('place-photo-plate').setInputFiles({ name: 'plate.jpg', ...jpg });
+    await expect(page.getByText('Plate close-up ✓')).toBeVisible();
+    await page.getByTestId('place-photo-lock').setInputFiles({ name: 'boot.jpg', ...jpg });
+    await expect(page.getByText('Boot on the wheel ✓')).toBeVisible();
+    await page.getByTestId('place-photo-scene').setInputFiles({ name: 'scene.jpg', ...jpg });
+    await expect(page.getByText('Car where it is parked ✓')).toBeVisible();
+    await expect(missing).toHaveText('Still needed: open the boot');
     await shot(page, '14-place-3-closed');
     await page.getByRole('button', { name: 'Open Boot 01 bench' }).click();
     await expect(page.getByTestId('opening')).toBeVisible();
@@ -343,6 +368,7 @@ test.describe('Enforcement tab for a LotLogic agent @desktop-only', () => {
     const lock = w.calls.filter((c) => c.route === 'lock').at(-1)!;
     expect(lock.body).toMatchObject({
       boot_id: 'b1', plate_text: 'KMD4822', plate_state: 'NC', property_id: 'p1', photo_path: 'boot-photos/ll/b1/lock-1.jpg',
+      plate_photo_path: 'boot-photos/ll/b1/plate-1.jpg', scene_photo_path: 'boot-photos/ll/b1/scene-1.jpg',
       signature_path: 'boot-photos/ll/b1/sig-1.png', signed_name: 'Dana M. Reyes', vehicle_make: 'Nissan', vehicle_model: 'Altima',
       vehicle_color: 'Black', notes: 'Location: Building C, row 2',
     });
@@ -350,6 +376,75 @@ test.describe('Enforcement tab for a LotLogic agent @desktop-only', () => {
     await shot(page, '21-place-locked');
     await page.getByRole('button', { name: 'Open Boot 01 bench' }).click();
     await expect(row(page, 'Boot 01 bench').getByTestId('boot-detail')).toContainText('Waiting for payment');
+  });
+
+  test('a keyed boot: three photos and sign, then the motorist pays cash and signs the release, then mark removed', async ({ page }) => {
+    const { w, install } = world();
+    w.boots.push({ id: 'b7', label: 'Boot 7', qr_code: 'N3K8P2WD', model: 'keyed', state: null as any, battery_pct: null as any, last_report_at: null, dep: null, cmds: [] });
+    await install(page); await signIn(page);
+    const r7 = row(page, 'Boot 7');
+    await expect(r7).toContainText('Key lock');
+    await expect(r7).not.toContainText('checked in');
+    await expect(r7).not.toContainText('Offline');
+    await openRow(page, 'Boot 7');
+    await expect(r7.getByTestId('boot-actions').getByRole('button')).toHaveText(['Place on a car']);
+    await expect(r7.getByTestId('boot-detail')).not.toContainText('Battery');
+
+    // place: no "open the boot", three photos, "Sign and place"
+    await r7.getByRole('button', { name: 'Place on a car' }).click();
+    await page.getByLabel('Property').selectOption('p1');
+    await page.getByRole('button', { name: 'Continue' }).click();
+    await page.getByLabel('Plate').fill('ZRT5512');
+    await page.getByRole('button', { name: 'Continue' }).click();
+    const missing = page.getByTestId('place-missing');
+    await expect(page.getByText('Boot 7 locks with its key')).toBeVisible();
+    await expect(missing).toHaveText('Still needed: photo of the plate, photo of the boot, wide photo of the car');
+    const jpg = { mimeType: 'image/jpeg', buffer: Buffer.from([0xff, 0xd8, 0xff, 0xd9]) };
+    for (const k of ['plate', 'lock', 'scene']) await page.getByTestId(`place-photo-${k}`).setInputFiles({ name: `${k}.jpg`, ...jpg });
+    await expect(missing).toHaveText('');
+    await shot(page, '30-keyed-photos');
+    await page.getByRole('button', { name: 'Continue' }).click();
+    await drawSignature(page);
+    await page.getByRole('button', { name: 'Sign and place' }).click();
+    await expect(page.getByTestId('place-done')).toContainText('or pays you in cash');
+    expect(w.calls.filter((c) => c.route === 'lock').at(-1)!.body).toMatchObject({
+      boot_id: 'b7', plate_text: 'ZRT5512', photo_path: 'boot-photos/ll/b7/lock-1.jpg',
+      plate_photo_path: 'boot-photos/ll/b7/plate-1.jpg', scene_photo_path: 'boot-photos/ll/b7/scene-1.jpg',
+    });
+    await page.getByRole('button', { name: 'Open Boot 7' }).click();
+
+    // on the car: take cash, or waive (dispatch), or emergency
+    const d = r7.getByTestId('boot-detail');
+    await expect(d).toContainText('or pays you in cash (Take cash)');
+    await expect(d.getByTestId('boot-actions').getByRole('button')).toHaveText(['Take cash', 'Release without payment', 'Emergency release']);
+    await expect(d.getByAltText('Plate ZRT5512')).toBeVisible();
+    await expect(d.getByAltText('ZRT5512 where it was parked')).toBeVisible();
+
+    // cash: the motorist reads and signs; a short amount is refused before anything is sent
+    await d.getByRole('button', { name: 'Take cash' }).click();
+    const form = d.getByTestId('cash-form');
+    await expect(form.getByLabel('Cash you took')).toHaveValue('250.00');
+    await form.getByLabel("Motorist's full name").fill('Jane Doe');
+    await expect(form.getByTestId('motorist-release')).toContainText('I, Jane Doe, paid $250.00 in cash to Dana Reyes of LotLogic on ');
+    await expect(form.getByTestId('motorist-release')).toContainText('removed from the vehicle with plate ZRT5512');
+    await form.getByLabel('Cash you took').fill('200');
+    await expect(form).toContainText('Still needed: the full fee ($250.00), the motorist\'s signature');
+    await form.getByLabel('Cash you took').fill('250');
+    await drawSignature(page);
+    await shot(page, '31-keyed-cash-signed');
+    await form.getByRole('button', { name: 'Record cash and release' }).click();
+    await expect(d.getByTestId('notice').first()).toContainText('Paid $250.00 cash at');
+    expect(w.calls.filter((c) => c.route === 'cash').at(-1)!.body).toMatchObject({
+      boot_id: 'b7', amount_cents: 25000, motorist_name: 'Jane Doe', signature_path: 'boot-photos/ll/b7/msig-1.png',
+    });
+    await expect(d.getByTestId('notice').first()).toContainText('to Dana Reyes');
+    await expect(d.getByAltText('Release signed by Jane Doe')).toBeVisible();
+
+    // off the car
+    await d.getByRole('button', { name: 'Mark removed' }).click();
+    await expect(d.getByTestId('toast')).toHaveText('Marked removed. The boot is ready for the next car.');
+    await expect(d.getByTestId('boot-actions').getByRole('button')).toHaveText(['Place on a car']);
+    await shot(page, '32-keyed-removed');
   });
 
   test('release without payment: a driver sees the server refuse it', async ({ page }) => {

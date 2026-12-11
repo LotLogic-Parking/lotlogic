@@ -20,6 +20,15 @@ Deno.test("motor-only routes are refused for a boot_00", () => {
   for (const r of ["open", "store", "setup-wifi"]) assertEquals(code(() => refuseMotorOnly(r)), "combination_lock");
 });
 
+Deno.test("motor-only routes are refused for a keyed boot, saying to use its key", () => {
+  for (const r of ["open", "store", "setup-wifi"]) assertEquals(code(() => refuseMotorOnly(r, "keyed")), "key_lock");
+  assertEquals(assertThrows(() => refuseMotorOnly("open", "keyed"), HttpError).message, "This boot opens with its key; there's nothing to send.");
+});
+
+Deno.test("newBoot: a keyed boot has no combination", () => {
+  assertEquals(newBoot({ label: "Boot 12", model: "keyed", combo: "482" }), { label: "Boot 12", model: "keyed", combo: null });
+});
+
 Deno.test("removal only after release", () => {
   assertEquals(code(() => removeCheck(null)), "not_on_car");
   assertEquals(code(() => removeCheck({ status: "active", plate_text: "ABC123" })), "not_released");
