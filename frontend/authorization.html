@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <!-- Front-end error reporting. Inert until a DSN is set in the file itself. -->
+  <script src="/error-reporting.js" defer></script>
+  <title>LotLogic enforcement authorization</title>
+  <!-- The page the QR code on every booter's ID badge opens: proof that LotLogic
+       is authorized to enforce at the property the booter is on. src/authorization.js
+       shows a searchable list of every property under contract, read from
+       GET /authorization/* on the backend (routers/authorizations.py). -->
+  <link rel="icon" href="/lotlogic-mark.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=DM+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles/brand.css">
+  <link rel="stylesheet" href="/styles/authorization.css">
+</head>
+<body>
+  <main class="az-card">
+    <header class="az-head">
+      <img src="/lotlogic-mark.svg" alt="" width="44" height="33">
+      <div>
+        <div class="az-brand">LotLogic Parking</div>
+        <h1 class="az-title">Enforcement authorization</h1>
+      </div>
+    </header>
+    <div id="app" aria-live="polite">
+      <div class="az-muted">Loading…</div>
+    </div>
+  </main>
+  <script type="module" src="/authorization.js"></script>
+</body>
+</html>
