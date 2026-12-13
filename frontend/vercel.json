@@ -15,6 +15,8 @@
     { "source": "/register/:path*", "destination": "/resident.html" },
     { "source": "/apt/:path*", "destination": "/apt.html" },
     { "source": "/set-password", "destination": "/set-password.html" },
+    { "source": "/authorization", "destination": "/authorization.html" },
+    { "source": "/authorization/:path*", "destination": "/authorization.html" },
     { "source": "/admin", "destination": "/admin.html" },
     { "source": "/join", "destination": "/dashboard.html" },
     { "source": "/join/:path*", "destination": "/dashboard.html" },
