@@ -45,6 +45,7 @@ export function canSeeEnforcement(owner, viewAs = null) {
 // What the boot reports (boot-report: 0 locked, 1 and 2 open, 3 stuck).
 export function stateLabel(state, model) {
   if (model === 'boot_00') return 'Combination lock';
+  if (model === 'keyed') return 'Key lock';
   if (state === 0) return 'Locked';
   if (state === 1 || state === 2) return 'Open';
   if (state === 3) return 'Stuck';
@@ -76,7 +77,7 @@ export function bootFlags(b) {
   if (b?.tamper) out.push({ key: 'tamper', label: 'Tamper', tone: 'bad' });
   if (b?.lock_refused_battery) out.push({ key: 'refused', label: 'Lock refused: battery', tone: 'bad' });
   if (b?.low_battery) out.push({ key: 'battery', label: 'Low battery', tone: 'warn' });
-  if (b && b.online === false) out.push({ key: 'offline', label: 'Offline', tone: 'warn' });
+  if (b && b.online === false && b.model !== 'keyed') out.push({ key: 'offline', label: 'Offline', tone: 'warn' }); // a keyed boot never connects
   return out;
 }
 
@@ -243,6 +244,11 @@ export function paymentFlags(row) {
   const f = [];
   const p = row?.placement;
   if (row?.not_in_square) f.push({ key: 'nosquare', label: 'Marked paid, not found in Square', tone: 'bad' });
+  if (row?.cash) f.push({ key: 'cash', label: `Cash${p?.cash_received_by ? ` to ${p.cash_received_by}` : ''}`, tone: 'muted' });
+  // Paid the agent in cash, and a card checkout started earlier went through too: refund one.
+  if (row?.square && p?.release_reason === 'cash' && row.square.status === 'COMPLETED') {
+    f.push({ key: 'twice', label: 'Paid in cash and by card: refund one', tone: 'bad' });
+  }
   if (row?.kind === 'other') f.push({ key: 'other', label: 'Not a boot payment', tone: 'muted' });
   if (p && !p.gps) f.push({ key: 'nogps', label: 'No GPS', tone: 'warn' });
   if (p?.gps && p.geo && !p.geo.at_property) f.push({ key: 'off', label: 'Off property', tone: 'warn' });

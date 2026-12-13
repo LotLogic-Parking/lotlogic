@@ -8,12 +8,17 @@
 //   GET  /boot-portal/boots                                     -> boots I can use, with live status
 //   GET  /boot-portal/boot?id=                                  -> one boot: status, open deployment, recent commands/events
 //   GET  /boot-portal/properties                                -> properties I can boot at
-//   POST /boot-portal/photo-url    {boot_id, content_type, kind?} -> signed upload URL (kind: lock | signature | emergency)
+//   POST /boot-portal/photo-url    {boot_id, content_type, kind?} -> signed upload URL
+//                                   (kind: lock | plate | scene | signature | motorist | emergency)
 //   POST /boot-portal/open         {boot_id}                    -> placing step 1: open a free boot to fit it (UNLOCK, purpose fit)
-//   POST /boot-portal/lock         {boot_id, plate_text, plate_state?, property_id?, photo_path, signature_path, signed_name,
-//                                   vehicle_*?, lat?, lon?, accuracy_m?, notes?}  -> placing step 2 (LOCK, purpose place).
-//                                   Refused unless the boot reports open.
+//   POST /boot-portal/lock         {boot_id, plate_text, plate_state?, property_id?, photo_path, plate_photo_path,
+//                                   scene_photo_path, signature_path, signed_name, vehicle_*?, lat?, lon?, accuracy_m?, notes?}
+//                                   -> placing step 2 (LOCK, purpose place). Refused unless the boot reports open.
+//                                   Three photos: the boot on the wheel, the plate close up, the car where it is parked.
 //   POST /boot-portal/unlock       {boot_id, waive?, note?}     -> release a paid boot; waive = admin/dispatch releases without payment
+//   POST /boot-portal/cash         {boot_id, amount_cents, motorist_name, signature_path, lat?, lon?, accuracy_m?}
+//                                   -> any agent on the boot: the motorist paid them in cash and signed the release
+//                                   (cash.ts) on their phone; releases the placement (release_reason cash)
 //   POST /boot-portal/store        {boot_id}                    -> removing step 2: close an empty boot for storage (LOCK, purpose store)
 //   POST /boot-portal/emergency    {boot_id, reason, explanation, photo_path?, lat?, lon?, accuracy_m?}
 //                                   -> any signed-in user: unlock now, paid or not; logged permanently for review
@@ -33,8 +38,10 @@
 //   POST /boot-portal/boot-add     {label, model?: boot_00|motor, combo}  -> LotLogic admins: add a boot to LotLogic's
 //                                   fleet (boot_provision); returns its QR code and the one-time PROV line to flash
 //   POST /boot-portal/set-combo    {boot_id, combo}             -> dispatch/admin: change a boot_00's combination, boot off a car
-//   POST /boot-portal/removed      {boot_id}                    -> the agent took the released boot off the car
+//   POST /boot-portal/removed      {boot_id, lat?, lon?, accuracy_m?}  -> the agent took the released boot off the car
 // GET /boot also gives a boot_00's combination and its recent audio clips (no links: play goes through /audio-url).
+// keyed (boots.model): an ordinary numbered boot and its key. No electronics, so it is handled like a boot_00 with no
+// combination (byHand): placed active at once, released with no command, taken off by an agent who marks it removed.
 // Sensor puck audio (audio.ts): admins and dispatchers see every boot's clips, a driver only their boots' clips.
 //   GET  /boot-portal/audio        ?boot_id=&since=&until=&trigger=&limit=  -> clips newest first, with boot, plate and
 //                                   place (nearest GPS fix), and the clips still uploading per boot
@@ -49,8 +56,9 @@
 // Deploy with verify_jwt = false.
 import bcrypt from "npm:bcryptjs@2.4.3";
 import type { SupabaseClient } from "npm:@supabase/supabase-js@2.45.4";
-import { admin, AUDIO_BUCKET, bytesToHex, CMD, CORS, HttpError, isPuck, json, loadSecret, wifiPassword, wifiSsid } from "../_shared/boot.ts";
-import { cleanCombo, comboChangeCheck, newBoot, placeCheck, refuseMotorOnly, removeCheck } from "./puck.ts";
+import { admin, AUDIO_BUCKET, byHand, bytesToHex, CMD, CORS, HttpError, isKeyed, isPuck, json, loadSecret, wifiPassword, wifiSsid } from "../_shared/boot.ts";
+import { cleanCombo, comboChangeCheck, newBoot, refuseMotorOnly, removeCheck } from "./puck.ts";
+import { cashBody, motoristReleaseText } from "./cash.ts";
 import { adminEmails, adminFromAuthMe, DEFAULT_DASHBOARD_API, looksLikeJwt, memberFromAuthMe } from "./admin.ts";
 import { addAgent, isLotLogicAgent, listAgents, removeAgent, resendAgent, supabaseStore, type TeamCall } from "./agents.ts";
 import { joinSquare, logSince, matchProperty, placementPoint, squareDashboardUrl, squareFeeCents, type PropertyPoint, type SquarePayment } from "./payments.ts";
@@ -101,6 +109,7 @@ Deno.serve(async (req) => {
       if (route === "open") return json(await openBoot(db, me, body));
       if (route === "lock") return json(await lock(db, me, body));
       if (route === "unlock") return json(await unlock(db, me, body));
+      if (route === "cash") return json(await cash(db, me, body));
       if (route === "store") return json(await store(db, me, body));
       if (route === "emergency") return json(await emergency(db, me, body, req));
       if (route === "cancel") return json(await cancel(db, me, body));
@@ -273,8 +282,14 @@ async function bootDetail(db: SupabaseClient, me: Me, id: string | null) {
   const { data: cmds } = await db.from("boot_commands")
     .select("id, cmd, status, source, purpose, created_at, delivered_at, completed_at, device_result, attempts, note")
     .eq("boot_id", b.id).order("created_at", { ascending: false }).limit(8);
-  const photo_url = await signedRead(db, dep?.lock_photo_url);
-  const signature_url = await signedRead(db, dep?.driver_signature_path);
+  const [photo_url, plate_photo_url, scene_photo_url, signature_url, motorist_signature_url] = await Promise.all([
+    signedRead(db, dep?.lock_photo_url), signedRead(db, dep?.plate_photo_path), signedRead(db, dep?.scene_photo_path),
+    signedRead(db, dep?.driver_signature_path), signedRead(db, dep?.motorist_release_signature_path),
+  ]);
+  let cash_received_by_name: string | null = null;
+  if (dep?.cash_received_by) {
+    cash_received_by_name = (await db.from("partner_members").select("name").eq("id", dep.cash_received_by).maybeSingle()).data?.name ?? null;
+  }
   let property: string | null = null;
   if (dep?.property_id) property = (await db.from("properties").select("name").eq("id", dep.property_id).maybeSingle()).data?.name ?? null;
   const point = dep ? placementPoint(dep) : null;
@@ -296,7 +311,10 @@ async function bootDetail(db: SupabaseClient, me: Me, id: string | null) {
       paid_at: dep.paid_at, paid_amount_cents: dep.paid_amount_cents, release_reason: dep.release_reason,
       released_at: dep.released_at, unlocked_at: dep.unlocked_at, cancelled_at: dep.cancelled_at, notes: dep.notes, photo_url,
       driver_signed_name: dep.driver_signed_name, driver_signed_at: dep.driver_signed_at, driver_attestation: dep.driver_attestation,
-      signature_url,
+      signature_url, plate_photo_url, scene_photo_url,
+      cash_received_by: cash_received_by_name, motorist_release_name: dep.motorist_release_name ?? null,
+      motorist_release_at: dep.motorist_release_at ?? null, motorist_release_text: dep.motorist_release_text ?? null,
+      motorist_signature_url,
       emergency_unlocked_at: dep.emergency_unlocked_at, emergency_reason: dep.emergency_reason,
       emergency_reason_label: dep.emergency_reason ? EMERGENCY_REASONS[dep.emergency_reason] ?? dep.emergency_reason : null,
       emergency_explanation: dep.emergency_explanation, combo_shown_at: dep.combo_shown_at ?? null,
@@ -450,13 +468,19 @@ async function listProperties(db: SupabaseClient, me: Me) {
 }
 
 // ---------------------------------------------------------------- photo
+// The kind asked for -> the file-name prefix checkUpload later insists on. sig: the agent's signature;
+// msig: the motorist's (cash release).
+type UploadKind = "lock" | "plate" | "scene" | "sig" | "msig" | "emergency";
+const UPLOAD_KIND: Record<string, UploadKind> = {
+  lock: "lock", plate: "plate", scene: "scene", signature: "sig", motorist: "msig", emergency: "emergency",
+};
 async function photoUrl(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
   const b = await myBoot(db, me, body.boot_id);
   const type = str(body.content_type, 40) ?? "image/jpeg";
   const ext = ({ "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/heic": "heic", "image/heif": "heif" } as Record<string, string>)[type];
   if (!ext) throw new HttpError(400, "bad_photo_type", "Use a JPEG, PNG, WebP or HEIC photo.");
-  const kind = body.kind === "signature" ? "sig" : body.kind === "emergency" ? "emergency" : "lock";
-  if (kind === "sig" && type !== "image/png") throw new HttpError(400, "bad_signature_type", "The signature must be a PNG.");
+  const kind = UPLOAD_KIND[typeof body.kind === "string" ? body.kind : ""] ?? "lock";
+  if ((kind === "sig" || kind === "msig") && type !== "image/png") throw new HttpError(400, "bad_signature_type", "The signature must be a PNG.");
   const path = `${b.partner_id}/${b.id}/${kind}-${new Date().toISOString().replace(/[:.]/g, "-")}-${crypto.randomUUID().slice(0, 8)}.${ext}`;
   const { data, error } = await db.storage.from(PHOTO_BUCKET).createSignedUploadUrl(path);
   if (error || !data) throw new HttpError(500, "photo_upload_unavailable", "Couldn't start the photo upload. Try again.");
@@ -478,7 +502,7 @@ async function pendingCommand(db: SupabaseClient, bootId: string) {
   return data;
 }
 /** The uploaded file exists and belongs to this boot, with the expected kind prefix. */
-async function checkUpload(db: SupabaseClient, partnerId: string, bootId: string, path: string | null, kind: "lock" | "sig" | "emergency") {
+async function checkUpload(db: SupabaseClient, partnerId: string, bootId: string, path: string | null, kind: UploadKind) {
   const prefix = `${PHOTO_BUCKET}/${partnerId}/${bootId}/`;
   if (!path || !path.startsWith(prefix)) return false;
   const name = path.slice(prefix.length);
@@ -491,13 +515,13 @@ function attestation(name: string, bootLabel: string, plate: string, state: stri
     timeZone: ATTEST_TZ, year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit",
   });
   return `I, ${name}, placed boot “${bootLabel}” on the vehicle with plate ${plate}${state ? ` (${state})` : ""} on ${when}. ` +
-    "The plate, photo and location I submitted are accurate.";
+    "The plate, photos and location I submitted are accurate.";
 }
 
 // ---------------------------------------------------------------- placing 1: open a free boot so it can be fitted
 async function openBoot(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
   const b = await myBoot(db, me, body.boot_id);
-  if (isPuck(b)) refuseMotorOnly("open");
+  if (byHand(b)) refuseMotorOnly("open", b.model);
   const open = await openDeployment(db, b.id);
   if (open) throw new HttpError(409, "boot_in_use", `This boot is on ${open.plate_text}. Use Release or Emergency unlock.`);
   const pending = await pendingCommand(db, b.id);
@@ -520,27 +544,31 @@ async function lock(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
   const plate = str(body.plate_text, 12)?.toUpperCase().replace(/[^A-Z0-9]/g, "");
   const plateState = str(body.plate_state, 4)?.toUpperCase() ?? null;
   const photo = str(body.photo_path, 300);
+  const platePhoto = str(body.plate_photo_path, 300);
+  const scenePhoto = str(body.scene_photo_path, 300);
   const sig = str(body.signature_path, 300);
   const signedName = str(body.signed_name, 80);
   if (!plate) throw new HttpError(400, "plate_required", "Enter the plate.");
   if (!signedName || signedName.length < 2) throw new HttpError(400, "name_required", "Type your name to sign.");
-  if (!await checkUpload(db, b.partner_id, b.id, photo, "lock")) {
-    throw new HttpError(400, "photo_required", "Take a photo of the boot on the wheel first (or it didn't finish uploading).");
-  }
-  if (!await checkUpload(db, b.partner_id, b.id, sig, "sig")) throw new HttpError(400, "signature_required", "Sign in the box first.");
+  // The evidence trail: the boot on the wheel, the plate close up, and the car where it is parked.
+  const [hasBoot, hasPlate, hasScene, hasSig] = await Promise.all([
+    checkUpload(db, b.partner_id, b.id, photo, "lock"), checkUpload(db, b.partner_id, b.id, platePhoto, "plate"),
+    checkUpload(db, b.partner_id, b.id, scenePhoto, "scene"), checkUpload(db, b.partner_id, b.id, sig, "sig"),
+  ]);
+  if (!hasBoot) throw new HttpError(400, "photo_required", "Take a photo of the boot on the wheel first (or it didn't finish uploading).");
+  if (!hasPlate) throw new HttpError(400, "plate_photo_required", "Take a close-up of the plate first (or it didn't finish uploading).");
+  if (!hasScene) throw new HttpError(400, "scene_photo_required", "Take a wide photo of the car where it's parked first (or it didn't finish uploading).");
+  if (!hasSig) throw new HttpError(400, "signature_required", "Sign in the box first.");
   // Battery % comes from the boot (pack chemistry differs between builds), so gate on % not volts.
   if (b.battery_pct != null && b.battery_pct < 25) {
     throw new HttpError(409, "low_battery", "This boot's battery is too low to lock (under 25 %). Charge it or use another boot.");
   }
   const open = await openDeployment(db, b.id);
   if (open) throw new HttpError(409, "boot_in_use", `This boot is already on ${open.plate_text}.`);
-  const puck = isPuck(b);
-  // boot_00: the agent closes the combination lock by hand, so there is no open state to wait for, but there must
-  // be a combination the motorist can be given once they pay.
-  if (puck) {
-    const { data: combo } = await db.from("boot_secrets").select("combo_code").eq("boot_id", b.id).maybeSingle();
-    placeCheck(combo);
-  } else if (!OPEN_STATES.includes(b.state)) {
+  const puck = byHand(b);
+  // boot_00 / keyed: the agent closes the lock by hand, so there is no open state to wait for. Without a combination
+  // (always, for a keyed boot) the pay page tells the paid motorist an agent is coming to remove the boot.
+  if (!puck && !OPEN_STATES.includes(b.state)) {
     throw new HttpError(409, "boot_not_open", "The boot doesn't report open yet. Open it first, fit it on the wheel, then lock it.");
   }
   const pending = await pendingCommand(db, b.id);
@@ -578,7 +606,7 @@ async function lock(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
     ...(puck ? { status: "active", lock_confirmed_at: signedAt.toISOString() } : {}),
     boot_id: b.id, partner_id: b.partner_id, property_id: propertyId, plate_text: plate, plate_state: plateState,
     vehicle_make: str(body.vehicle_make, 40), vehicle_model: str(body.vehicle_model, 40), vehicle_color: str(body.vehicle_color, 30),
-    lock_photo_url: photo, lock_lat: num(body.lat), lock_lon: num(body.lon), lock_accuracy_m: num(body.accuracy_m),
+    lock_photo_url: photo, plate_photo_path: platePhoto, scene_photo_path: scenePhoto, lock_lat: num(body.lat), lock_lon: num(body.lon), lock_accuracy_m: num(body.accuracy_m),
     applied_by: me.member_id, fee_cents: fee, notes: [str(body.notes, 1000), geoNote].filter(Boolean).join("\n") || null,
     driver_signature_path: sig, driver_signed_name: signedName, driver_signed_at: signedAt.toISOString(), driver_attestation: attest,
   }).select("id").single();
@@ -589,12 +617,17 @@ async function lock(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
   await db.from("boot_events").insert({
     boot_id: b.id, deployment_id: dep.id, source: "server", transport: "web", action: "driver_signed", actor_member_id: me.member_id,
     lat: num(body.lat), lon: num(body.lon), gps_accuracy_m: num(body.accuracy_m), photo_url: photo,
-    details: { signed_name: signedName, attestation: attest, signature_path: sig, ...by(me) },
+    details: {
+      signed_name: signedName, attestation: attest, signature_path: sig, plate_photo_path: platePhoto,
+      scene_photo_path: scenePhoto, ...by(me),
+    },
   });
   if (puck) {
     return {
       ok: true, deployment_id: dep.id, command_id: null, online: isOnline(b), attestation: attest,
-      message: "Signed. The boot is on the car. The motorist pays by scanning the QR code and is then given the combination.",
+      message: isKeyed(b)
+        ? "Signed. The boot is on the car. The motorist pays by scanning the QR code or in cash; then an agent takes it off."
+        : "Signed. The boot is on the car. The motorist pays by scanning the QR code and is then given the combination.",
     };
   }
   const { data: cmdId, error: qErr } = await db.rpc("boot_queue_command", {
@@ -634,6 +667,17 @@ async function unlock(db: SupabaseClient, me: Me, body: Record<string, unknown>)
     });
     source = "waiver";
   }
+  return releaseTail(db, me, b, dep.id, source === "waiver" ? "fee waived" : "release", source);
+}
+
+/** After a release (paid, waived, cash): nothing to send to a boot taken off by hand; UNLOCK for a motor boot. */
+async function releaseTail(
+  db: SupabaseClient, me: Me, b: { id: string; model?: string | null; last_report_at: string | null; poll_s: number },
+  depId: string, note: string, source: "portal" | "waiver",
+) {
+  if (isKeyed(b)) {
+    return { ok: true, command_id: null, online: false, message: "Released. Take the boot off with its key, then mark it removed." };
+  }
   if (isPuck(b)) {
     return {
       ok: true, command_id: null, online: isOnline(b),
@@ -641,17 +685,64 @@ async function unlock(db: SupabaseClient, me: Me, body: Record<string, unknown>)
     };
   }
   const { data: cmdId, error } = await db.rpc("boot_queue_command", {
-    p_boot_id: b.id, p_deployment_id: dep.id, p_cmd: CMD.UNLOCK, p_source: source, p_member: me.member_id,
-    p_ttl_s: null, p_note: source === "waiver" ? "fee waived" : "release", p_purpose: "release",
+    p_boot_id: b.id, p_deployment_id: depId, p_cmd: CMD.UNLOCK, p_source: source, p_member: me.member_id,
+    p_ttl_s: null, p_note: note, p_purpose: "release",
   });
   if (error) throw error;
   return { ok: true, command_id: cmdId, online: isOnline(b), message: "Release sent. The boot opens on its next check-in." };
 }
 
+// ---------------------------------------------------------------- removing 1b: the motorist paid the agent in cash
+// Any agent who can see the boot may take cash. The motorist signs the release (cash.ts) on the agent's phone first;
+// the record is who took how much, where and when, and the signature. Shares are split as boot_mark_paid splits a
+// card payment. A Square checkout the motorist had started stays open in Square: if it is paid as well, the payments
+// log shows both on the same placement, to be refunded.
+async function cash(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
+  // The cash is recorded against the agent who holds it (boot_deployments.cash_received_by).
+  if (!me.member_id) throw new HttpError(403, "agent_only", "Cash is recorded against the agent who took it. Sign in as that agent.");
+  const b = await myBoot(db, me, body.boot_id);
+  const dep = await openDeployment(db, b.id);
+  if (!dep) throw new HttpError(409, "not_on_car", "This boot isn't on a car.");
+  if (dep.status === "release_authorized") {
+    throw new HttpError(409, "already_released", `This boot on ${dep.plate_text} is already released (${dep.release_reason}). Don't take cash for it.`);
+  }
+  if (dep.paid_at) throw new HttpError(409, "already_paid", "The motorist already paid by card. Don't take cash for it.");
+  const c = cashBody(body, dep.fee_cents);
+  if (!await checkUpload(db, b.partner_id, b.id, c.signaturePath, "msig")) {
+    throw new HttpError(400, "motorist_signature_required", "Have the motorist sign first (or the signature didn't finish uploading).");
+  }
+  const at = new Date();
+  const text = motoristReleaseText({ name: c.name, amountCents: c.amountCents, plate: dep.plate_text, bootLabel: b.label, agent: me.name, at });
+  const { data: partner } = await db.from("enforcement_partners").select("revenue_share").eq("id", dep.partner_id).maybeSingle();
+  // numeric arrives as a string; null means the default, as in boot_mark_paid's COALESCE(revenue_share, 0.25).
+  const rate = partner?.revenue_share == null ? 0.25 : Number(partner.revenue_share);
+  const lotlogicShare = Math.round(c.amountCents * rate);
+  const lat = num(body.lat), lon = num(body.lon), acc = num(body.accuracy_m);
+  const { data: done, error } = await db.from("boot_deployments").update({
+    status: "release_authorized", release_reason: "cash", released_at: at.toISOString(), released_by: me.member_id,
+    paid_at: at.toISOString(), paid_amount_cents: c.amountCents,
+    lotlogic_share_cents: lotlogicShare, partner_share_cents: c.amountCents - lotlogicShare,
+    cash_received_by: me.member_id, cash_lat: lat, cash_lon: lon, cash_accuracy_m: acc,
+    motorist_release_name: c.name, motorist_release_signature_path: c.signaturePath, motorist_release_text: text,
+    motorist_release_at: at.toISOString(), motorist_release_via: "agent",
+  }).eq("id", dep.id).in("status", ["locking", "active"]).is("paid_at", null).select("id").maybeSingle();
+  if (error) throw error;
+  if (!done) throw new HttpError(409, "changed", "This placement changed while you were on it (it may have just been paid). Reload before taking cash.");
+  await db.from("boot_events").insert({
+    boot_id: b.id, deployment_id: dep.id, source: "server", transport: "web", action: "paid_cash", actor_member_id: me.member_id,
+    lat, lon, gps_accuracy_m: acc,
+    details: {
+      amount_cents: c.amountCents, fee_cents: dep.fee_cents, motorist_name: c.name, signature_path: c.signaturePath,
+      release_text: text, name: me.name, role: me.role, ...by(me),
+    },
+  });
+  return { ...(await releaseTail(db, me, b, dep.id, "paid in cash", "portal")), release_text: text };
+}
+
 // ---------------------------------------------------------------- removing 2: close an empty boot for storage
 async function store(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
   const b = await myBoot(db, me, body.boot_id);
-  if (isPuck(b)) refuseMotorOnly("store");
+  if (byHand(b)) refuseMotorOnly("store", b.model);
   const open = await openDeployment(db, b.id);
   if (open) throw new HttpError(409, "boot_in_use", `This boot is still on ${open.plate_text}. Release it first.`);
   if (b.state === 0) throw new HttpError(409, "already_closed", "The boot already reports closed.");
@@ -693,8 +784,10 @@ async function emergency(db: SupabaseClient, me: Me, body: Record<string, unknow
   const lat = num(body.lat), lon = num(body.lon), acc = num(body.accuracy_m);
   const now = new Date().toISOString();
   const dep = await openDeployment(db, b.id);
-  const puck = isPuck(b);
-  if (puck && !dep) throw new HttpError(409, "not_on_car", "This boot isn't on a car. Its combination is on this page.");
+  const puck = byHand(b);
+  if (puck && !dep) {
+    throw new HttpError(409, "not_on_car", isKeyed(b) ? "This boot isn't on a car. Open it with its key." : "This boot isn't on a car. Its combination is on this page.");
+  }
 
   if (dep) {
     const patch: Record<string, unknown> = {
@@ -730,7 +823,9 @@ async function emergency(db: SupabaseClient, me: Me, body: Record<string, unknow
   console.warn("boot emergency unlock", b.id, me.member_id, reason);
   return {
     ok: true, command_id: cmdId, online: isOnline(b),
-    message: puck
+    message: isKeyed(b)
+      ? "Emergency release recorded. Open the boot with its key, then mark it removed."
+      : puck
       ? "Emergency release recorded. Open the lock with the combination on this page, then mark the boot removed."
       : "Emergency unlock sent and recorded. The boot opens on its next check-in.",
   };
@@ -747,6 +842,13 @@ async function addBoot(db: SupabaseClient, me: Me, body: Record<string, unknown>
   });
   if (error) throw error;
   const row = Array.isArray(data) ? data[0] : data;
+  // A keyed boot has nothing to flash: it gets a QR code to print and stick on it, and no setup line.
+  if (nb.model === "keyed") {
+    return {
+      ok: true, boot_id: row.boot_id, qr_code: row.qr_code, prov_line: null, model: nb.model,
+      message: `${nb.label} added. Print its QR code and stick it on the boot.`,
+    };
+  }
   // The PROV line holds the boot's secret: shown this once, to flash into the puck. It is never shown again.
   return {
     ok: true, boot_id: row.boot_id, qr_code: row.qr_code, prov_line: row.prov_line, model: nb.model,
@@ -772,9 +874,10 @@ async function setCombo(db: SupabaseClient, me: Me, body: Record<string, unknown
 
 async function removed(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
   const b = await myBoot(db, me, body.boot_id);
-  if (!isPuck(b)) throw new HttpError(409, "not_combination", "This boot opens by command. Use Release.");
+  if (!byHand(b)) throw new HttpError(409, "not_combination", "This boot opens by command. Use Release.");
   const dep = await openDeployment(db, b.id);
   removeCheck(dep);
+  const lat = num(body.lat), lon = num(body.lon), acc = num(body.accuracy_m);
   const now = new Date().toISOString();
   const { data: done, error } = await db.from("boot_deployments")
     .update({ status: "unlocked", unlocked_at: now, unlock_transport: "manual" })
@@ -784,9 +887,12 @@ async function removed(db: SupabaseClient, me: Me, body: Record<string, unknown>
   await db.from("boots").update({ stored_at: now }).eq("id", b.id);
   await db.from("boot_events").insert({
     boot_id: b.id, deployment_id: dep.id, source: "server", transport: "web", action: "removed", actor_member_id: me.member_id,
-    details: { ...by(me) },
+    lat, lon, gps_accuracy_m: acc, details: { name: me.name, ...by(me) },
   });
-  return { ok: true, message: "Marked removed. Scramble the dial; the boot is ready for the next car." };
+  return {
+    ok: true,
+    message: isKeyed(b) ? "Marked removed. The boot is ready for the next car." : "Marked removed. Scramble the dial; the boot is ready for the next car.",
+  };
 }
 
 // ---------------------------------------------------------------- cancel a lock that hasn't reached the boot
@@ -816,7 +922,7 @@ async function cancel(db: SupabaseClient, me: Me, body: Record<string, unknown>)
 async function setupWifi(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
   if (!canManage(me)) throw new HttpError(403, "dispatch_only", "Only dispatch or an admin can open a boot's setup Wi-Fi.");
   const b = await myBoot(db, me, body.boot_id);
-  if (isPuck(b)) refuseMotorOnly("setup-wifi");
+  if (byHand(b)) refuseMotorOnly("setup-wifi", b.model);
   const { data: open } = await db.from("boot_deployments").select("id, plate_text").eq("boot_id", b.id)
     .in("status", ["locking", "active", "release_authorized"]).maybeSingle();
   if (open) throw new HttpError(409, "boot_in_use", `This boot is on ${open.plate_text}. Setup Wi-Fi only opens on a free boot.`);
@@ -879,7 +985,7 @@ async function payments(db: SupabaseClient, me: Me, url: URL) {
   const asked = Number(url.searchParams.get("days"));
   const days = asked > 0 ? Math.min(730, asked) : null;
   const since = logSince(Date.now(), days); // never before the log start: earlier payments were tests
-  const [deps, props, boots, partners, refunds, square] = await Promise.all([
+  const [deps, props, boots, partners, refunds, square, members] = await Promise.all([
     db.from("boot_deployments").select("*").gte("created_at", new Date(Date.parse(since) - 30 * 86400_000).toISOString())
       .order("created_at", { ascending: false }).limit(2000),
     propertyPoints(db),
@@ -887,8 +993,10 @@ async function payments(db: SupabaseClient, me: Me, url: URL) {
     db.from("enforcement_partners").select("id, company_name"),
     db.from("boot_refunds").select("deployment_id, square_refund_id, amount_cents, status, reason, created_at"),
     listSquarePayments(since),
+    db.from("partner_members").select("id, name"),
   ]);
   if (deps.error) throw deps.error;
+  const memberBy = new Map((members.data ?? []).map((m) => [m.id, m.name]));
   const bootBy = new Map((boots.data ?? []).map((b) => [b.id, b]));
   const partnerBy = new Map((partners.data ?? []).map((p) => [p.id, p.company_name]));
   const propBy = new Map(props.map((p) => [p.id, p.name]));
@@ -913,6 +1021,8 @@ async function payments(db: SupabaseClient, me: Me, url: URL) {
       refunded_amount_cents: d.refunded_amount_cents, refunds: refundsBy.get(d.id as string) ?? [],
       payer_phone: d.payer_phone, payer_email: d.payer_email, partner_paid_out_at: d.partner_paid_out_at,
       square_payment_id: d.square_payment_id, square_order_id: d.square_order_id,
+      cash_received_by: typeof d.cash_received_by === "string" ? memberBy.get(d.cash_received_by) ?? null : null,
+      motorist_release_name: d.motorist_release_name ?? null,
     };
   };
 
@@ -945,8 +1055,11 @@ async function payments(db: SupabaseClient, me: Me, url: URL) {
   }
   // Placements marked paid in this period that Square did not list. Only a claim when Square answered;
   // deployments are read 30 days further back than Square so a late payment still joins.
+  // Cash taken by an agent is never in Square: it is listed as cash, not as missing.
   for (const d of paidNotInSquare) {
-    if (typeof d.paid_at === "string" && d.paid_at >= since) rows.push({ kind: "boot", square: null, placement: placement(d), not_in_square: square.ok });
+    if (typeof d.paid_at !== "string" || d.paid_at < since) continue;
+    const isCash = d.release_reason === "cash";
+    rows.push({ kind: "boot", square: null, placement: placement(d), cash: isCash, not_in_square: !isCash && square.ok });
   }
   return { ok: true, days, since, square_ok: square.ok, square_error: square.error ?? null, rows };
 }

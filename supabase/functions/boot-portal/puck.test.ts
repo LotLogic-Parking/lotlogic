@@ -1,6 +1,6 @@
 import { assertEquals, assertThrows } from "https://deno.land/std@0.224.0/assert/mod.ts";
 import { HttpError } from "../_shared/boot.ts";
-import { cleanCombo, comboChangeCheck, newBoot, placeCheck, refuseMotorOnly, removeCheck } from "./puck.ts";
+import { cleanCombo, comboChangeCheck, newBoot, refuseMotorOnly, removeCheck } from "./puck.ts";
 
 const code = (f: () => unknown) => {
   try { f(); } catch (e) { return (e as HttpError).code; }
@@ -20,10 +20,13 @@ Deno.test("motor-only routes are refused for a boot_00", () => {
   for (const r of ["open", "store", "setup-wifi"]) assertEquals(code(() => refuseMotorOnly(r)), "combination_lock");
 });
 
-Deno.test("placing needs a combination on file", () => {
-  assertEquals(code(() => placeCheck(null)), "combo_required");
-  assertEquals(code(() => placeCheck({ combo_code: null })), "combo_required");
-  assertEquals(code(() => placeCheck({ combo_code: "482" })), null);
+Deno.test("motor-only routes are refused for a keyed boot, saying to use its key", () => {
+  for (const r of ["open", "store", "setup-wifi"]) assertEquals(code(() => refuseMotorOnly(r, "keyed")), "key_lock");
+  assertEquals(assertThrows(() => refuseMotorOnly("open", "keyed"), HttpError).message, "This boot opens with its key; there's nothing to send.");
+});
+
+Deno.test("newBoot: a keyed boot has no combination", () => {
+  assertEquals(newBoot({ label: "Boot 12", model: "keyed", combo: "482" }), { label: "Boot 12", model: "keyed", combo: null });
 });
 
 Deno.test("removal only after release", () => {
@@ -49,5 +52,5 @@ Deno.test("newBoot: a boot_00 needs its 3-digit combination; a motor boot has no
 });
 
 Deno.test("refusals carry a status for the screen", () => {
-  assertEquals(assertThrows(() => placeCheck(null), HttpError).status, 409);
+  assertEquals(assertThrows(() => comboChangeCheck({ plate_text: "ABC123" }), HttpError).status, 409);
 });

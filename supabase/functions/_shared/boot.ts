@@ -19,9 +19,14 @@ export const EVENT_ACTION: Record<number, string> = {
 };
 
 /** boots.model. motor: the motor + cam lock, moved by LTE command. boot_00: passive boot on a combination lock
- *  with a sensor puck (GPS, LTE-M, accelerometer tamper, microphone); it never takes LOCK or UNLOCK. */
-export const MODEL = { MOTOR: "motor", BOOT_00: "boot_00" } as const;
-export const isPuck = (b: { model?: string | null } | null | undefined) => b?.model === MODEL.BOOT_00;
+ *  with a sensor puck (GPS, LTE-M, accelerometer tamper, microphone); it never takes LOCK or UNLOCK.
+ *  keyed: an ordinary numbered boot opened with its key; no electronics, never reports, never takes a command. */
+export const MODEL = { MOTOR: "motor", BOOT_00: "boot_00", KEYED: "keyed" } as const;
+type Modelled = { model?: string | null } | null | undefined;
+export const isPuck = (b: Modelled) => b?.model === MODEL.BOOT_00;
+export const isKeyed = (b: Modelled) => b?.model === MODEL.KEYED;
+/** Fitted and taken off by an agent's hands (boot_00, keyed): no command is ever queued for it. */
+export const byHand = (b: Modelled) => isPuck(b) || isKeyed(b);
 
 /** Private bucket for the clips a sensor puck uploads (boot-report/audio.ts): <boot>/<clip>.wav. */
 export const AUDIO_BUCKET = "boot-audio";
