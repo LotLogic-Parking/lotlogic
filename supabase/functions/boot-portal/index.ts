@@ -1,28 +1,28 @@
 // boot-portal: the agent / dispatch boot portal API. Public endpoint, own auth. LotLogic fields keyed boots only:
-// ordinary numbered boots opened with their key, with no electronics (docs/keyed-boots.md). Nothing here ever talks to a
-// boot: placing, releasing and removing a boot are records of what the agent did, with the evidence trail.
+// ordinary numbered boots opened with their key, with no electronics (docs/keyed-boots.md). Boots are not registered or
+// assigned: the record is the placement (boot_deployments) and its evidence trail. Nothing here ever talks to a boot.
 // Agents sign in with their LotLogic email + password (partner_members.password_hash, bcrypt). Sessions are random
 // bearer tokens stored hashed in boot_portal_sessions (12 h).
 //
 //   POST /boot-portal/login        {email, password}            -> {token, me}
 //   POST /boot-portal/logout
 //   GET  /boot-portal/me
-//   GET  /boot-portal/boots                                     -> boots I can use, and the car each is on
-//   GET  /boot-portal/boot?id=                                  -> one boot and its latest placement, with the evidence
+//   GET  /boot-portal/placements                                -> boots on cars now, and those taken off in the last 24 h
+//   GET  /boot-portal/placement?id=                             -> one placement, with the evidence
 //   GET  /boot-portal/properties                                -> properties I can boot at
-//   POST /boot-portal/photo-url    {boot_id, content_type, kind?} -> signed upload URL (kind: lock | signature | motorist | emergency)
-//   POST /boot-portal/lock         {boot_id, plate_text, plate_state?, property_id?, photo_path, signature_path, signed_name,
-//                                   vehicle_*?, lat?, lon?, accuracy_m?, notes?}  -> place the boot: one wide photo of the
-//                                   boot on the car, the plate typed in, the agent's signed attestation. On the car at once.
-//   POST /boot-portal/unlock       {boot_id, waive: true, note}  -> admin/dispatch: release without payment
-//   POST /boot-portal/cash         {boot_id, amount_cents, motorist_name, signature_path, lat?, lon?, accuracy_m?}
-//                                   -> any agent on the boot: the motorist paid them in cash and signed the release
+//   POST /boot-portal/photo-url    {content_type, kind, deployment_id?} -> signed upload URL. kind lock | signature: for a
+//                                   new placement (no deployment_id); motorist | emergency: for an existing one
+//   POST /boot-portal/lock         {plate_text, plate_state?, property_id?, boot_number?, photo_path, signature_path,
+//                                   signed_name, vehicle_*?, lat?, lon?, accuracy_m?, notes?}  -> place a boot: one wide
+//                                   photo of the boot on the car, the plate typed in, the agent's signed attestation, and
+//                                   the number on the boot if they typed it. One open placement per plate.
+//   POST /boot-portal/unlock       {deployment_id, waive: true, note}  -> admin/dispatch: release without payment
+//   POST /boot-portal/cash         {deployment_id, amount_cents, motorist_name, signature_path, lat?, lon?, accuracy_m?}
+//                                   -> any agent of the company: the motorist paid them in cash and signed the release
 //                                   (_shared/release.ts) on their phone; releases the placement (release_reason cash)
-//   POST /boot-portal/emergency    {boot_id, reason, explanation, photo_path?, lat?, lon?, accuracy_m?}
+//   POST /boot-portal/emergency    {deployment_id, reason, explanation, photo_path?, lat?, lon?, accuracy_m?}
 //                                   -> any signed-in user: release now, paid or not; logged permanently for review
-//   POST /boot-portal/removed      {boot_id, lat?, lon?, accuracy_m?}  -> the agent took the released boot off the car
-//   POST /boot-portal/boot-add     {label}                      -> LotLogic admins: add a keyed boot (boot_provision);
-//                                                                  returns its QR code for the sticker
+//   POST /boot-portal/removed      {deployment_id, lat?, lon?, accuracy_m?}  -> the agent took the released boot off
 //   GET  /boot-portal/payments     LotLogic admins: every Square payment since PAYMENTS_LOG_START (2026-11-15) joined
 //                                   to its boot placement, plus cash taken by agents, with the placement GPS matched
 //                                   to the nearest property (payments.ts); ?days= narrows it to the last n days
@@ -34,7 +34,7 @@
 // A LotLogic agent (a portal member of the "LotLogic" company) boots at the properties assigned to them if a driver,
 // at any live property if a dispatcher: LotLogic owns no property, it boots at its customers'.
 // LotLogic admins (BOOT_ADMIN_EMAILS) can call every route with their main-dashboard session instead of a portal token:
-// the backend's /auth/me says who it is (admin.ts). An admin sees and acts on every partner's boots, as role admin. A
+// the backend's /auth/me says who it is (admin.ts). An admin sees and acts on every partner's placements, as role admin. A
 // team member signed in to the main dashboard (a LotLogic agent in the Enforcement tab) is the same member a portal
 // /login gives, with the same scope.
 // Deploy with verify_jwt = false.
@@ -42,7 +42,7 @@ import bcrypt from "npm:bcryptjs@2.4.3";
 import type { SupabaseClient } from "npm:@supabase/supabase-js@2.45.4";
 import { admin, bytesToHex, CORS, HttpError, json, PHOTO_BUCKET } from "../_shared/boot.ts";
 import { cashReleaseText } from "../_shared/release.ts";
-import { newBootLabel, removeCheck } from "./keyed.ts";
+import { attestation, bootNumber, OPEN, openCheck, removeCheck } from "./keyed.ts";
 import { cashBody } from "./cash.ts";
 import { adminEmails, adminFromAuthMe, DEFAULT_DASHBOARD_API, looksLikeJwt, memberFromAuthMe } from "./admin.ts";
 import { addAgent, isLotLogicAgent, listAgents, removeAgent, resendAgent, supabaseStore, type TeamCall } from "./agents.ts";
@@ -75,8 +75,8 @@ Deno.serve(async (req) => {
     if (req.method === "GET") {
       if (route === "me") return json({ ok: true, me });
       if (route === "agents") return json(await listAgents(supabaseStore(db), me));
-      if (route === "boots") return json(await listBoots(db, me));
-      if (route === "boot") return json(await bootDetail(db, me, url.searchParams.get("id")));
+      if (route === "placements") return json(await listPlacements(db, me));
+      if (route === "placement") return json(await placementDetail(db, me, url.searchParams.get("id")));
       if (route === "properties") return json(annotatePauses(await listProperties(db, me), await readPauses(db, new Date())));
       if (route === "payments") return json(await payments(db, me, url));
     }
@@ -91,7 +91,6 @@ Deno.serve(async (req) => {
       if (route === "unlock") return json(await unlock(db, me, body));
       if (route === "cash") return json(await cash(db, me, body));
       if (route === "emergency") return json(await emergency(db, me, body, req));
-      if (route === "boot-add") return json(await addBoot(db, me, body));
       if (route === "removed") return json(await removed(db, me, body));
       if (route === "agent-add") return json(await addAgent(supabaseStore(db), teamCall(dashToken), me, body));
       if (route === "agent-resend") return json(await resendAgent(supabaseStore(db), teamCall(dashToken), me, body));
@@ -206,56 +205,77 @@ async function requireSession(db: SupabaseClient, req: Request): Promise<{ me: M
 
 const canManage = (me: Me) => me.role === "admin" || me.role === "dispatcher";
 
-// ---------------------------------------------------------------- boots
-async function myBoot(db: SupabaseClient, me: Me, bootId: unknown) {
-  if (typeof bootId !== "string" || !UUID.test(bootId)) throw new HttpError(400, "boot_required");
-  const { data: b } = await db.from("boots").select("*").eq("id", bootId).maybeSingle();
-  if (!b || !b.active) throw new HttpError(404, "unknown_boot", "That boot isn't in your company.");
-  if (me.lotlogic) return b;
-  if (b.partner_id !== me.partner_id) throw new HttpError(404, "unknown_boot", "That boot isn't in your company.");
-  if (me.role === "driver" && b.assigned_member_id && b.assigned_member_id !== me.member_id) {
-    throw new HttpError(403, "not_your_boot", "That boot is assigned to someone else.");
-  }
-  return b;
+// ---------------------------------------------------------------- placements
+// A placement (boot_deployments row) is the record: boots themselves are not registered (docs/keyed-boots.md).
+const LIST_COLS = "id, status, plate_text, plate_state, boot_number, property_id, vehicle_make, vehicle_model, vehicle_color, " +
+  "applied_at, applied_by, created_at, fee_cents, paid_at, release_reason, released_at, unlocked_at, cancelled_at, partner_id";
+const vehicleOf = (d: Record<string, unknown>) => [d.vehicle_color, d.vehicle_make, d.vehicle_model].filter(Boolean).join(" ") || null;
+
+/** One placement the signed-in user may act on: their company's, or any for a LotLogic admin. */
+async function myPlacement(db: SupabaseClient, me: Me, id: unknown) {
+  if (typeof id !== "string" || !UUID.test(id)) throw new HttpError(400, "placement_required");
+  const { data: dep } = await db.from("boot_deployments").select("*").eq("id", id).maybeSingle();
+  if (!dep || (!me.lotlogic && dep.partner_id !== me.partner_id)) throw new HttpError(404, "unknown_placement", "That placement isn't in your company.");
+  return dep;
 }
 
-async function listBoots(db: SupabaseClient, me: Me) {
-  let bq = db.from("boot_health").select("id, label, qr_code, partner_id, deployment_id, deployment_status, plate_text, assigned_member_id, stored_at").order("label");
-  if (!me.lotlogic) bq = bq.eq("partner_id", me.partner_id);
-  const { data, error } = await bq;
+/** The company a new placement belongs to: the agent's, or LotLogic's for a LotLogic admin. */
+async function placingPartner(db: SupabaseClient, me: Me): Promise<string> {
+  if (!me.lotlogic && me.partner_id) return me.partner_id;
+  const id = await supabaseStore(db).lotlogicPartnerId();
+  if (!id) throw new HttpError(409, "no_lotlogic_company", "There is no active LotLogic company to boot for.");
+  return id;
+}
+
+/** On a car now, plus those taken off in the last 24 h. */
+async function listPlacements(db: SupabaseClient, me: Me) {
+  const since = new Date(Date.now() - 24 * 3600_000).toISOString();
+  let q = db.from("boot_deployments").select(LIST_COLS)
+    .or(`status.in.(${OPEN.join(",")}),updated_at.gte.${since}`).order("created_at", { ascending: false }).limit(300);
+  if (!me.lotlogic) q = q.eq("partner_id", me.partner_id);
+  const { data, error } = await q;
   if (error) throw error;
-  const rows = (data ?? []).filter((r) => me.role !== "driver" || !r.assigned_member_id || r.assigned_member_id === me.member_id);
+  // deno-lint-ignore no-explicit-any
+  const rows = (data ?? []) as Record<string, any>[];
+  const propIds = [...new Set(rows.map((r) => r.property_id).filter(Boolean))];
+  const memberIds = [...new Set(rows.map((r) => r.applied_by).filter(Boolean))];
+  const [props, members] = await Promise.all([
+    propIds.length ? db.from("properties").select("id, name").in("id", propIds) : Promise.resolve({ data: [] }),
+    memberIds.length ? db.from("partner_members").select("id, name").in("id", memberIds) : Promise.resolve({ data: [] }),
+  ]);
+  const propBy = new Map((props.data ?? []).map((p: { id: string; name: string }) => [p.id, p.name]));
+  const memberBy = new Map((members.data ?? []).map((m: { id: string; name: string }) => [m.id, m.name]));
   return {
     ok: true, me,
-    boots: rows.map((r) => ({
-      id: r.id, label: r.label, qr_code: r.qr_code, partner_id: r.partner_id,
-      deployment_id: r.deployment_id, deployment_status: r.deployment_status, plate_text: r.plate_text, stored_at: r.stored_at,
+    placements: rows.map((d) => ({
+      id: d.id, status: d.status, plate_text: d.plate_text, plate_state: d.plate_state, boot_number: d.boot_number,
+      property_id: d.property_id, property: d.property_id ? propBy.get(d.property_id) ?? null : null, vehicle: vehicleOf(d),
+      applied_at: d.applied_at ?? d.created_at, applied_by_name: d.applied_by ? memberBy.get(d.applied_by) ?? null : null,
+      fee_cents: d.fee_cents, paid_at: d.paid_at, release_reason: d.release_reason, released_at: d.released_at,
+      unlocked_at: d.unlocked_at, cancelled_at: d.cancelled_at,
     })),
   };
 }
 
-async function bootDetail(db: SupabaseClient, me: Me, id: string | null) {
-  const b = await myBoot(db, me, id);
-  const { data: dep } = await db.from("boot_deployments").select("*").eq("boot_id", b.id)
-    .order("created_at", { ascending: false }).limit(1).maybeSingle();
+async function placementDetail(db: SupabaseClient, me: Me, id: string | null) {
+  const dep = await myPlacement(db, me, id);
   const [photo_url, signature_url, motorist_signature_url] = await Promise.all([
-    signedRead(db, dep?.lock_photo_url), signedRead(db, dep?.driver_signature_path), signedRead(db, dep?.motorist_release_signature_path),
+    signedRead(db, dep.lock_photo_url), signedRead(db, dep.driver_signature_path), signedRead(db, dep.motorist_release_signature_path),
   ]);
   let cash_received_by_name: string | null = null;
-  if (dep?.cash_received_by) {
+  if (dep.cash_received_by) {
     cash_received_by_name = (await db.from("partner_members").select("name").eq("id", dep.cash_received_by).maybeSingle()).data?.name ?? null;
   }
   let property: string | null = null;
-  if (dep?.property_id) property = (await db.from("properties").select("name").eq("id", dep.property_id).maybeSingle()).data?.name ?? null;
-  const point = dep ? placementPoint(dep) : null;
+  if (dep.property_id) property = (await db.from("properties").select("name").eq("id", dep.property_id).maybeSingle()).data?.name ?? null;
+  const point = placementPoint(dep);
   const geo = point ? matchProperty(point.lat, point.lon, await propertyPoints(db)) : null;
   return {
     ok: true, me,
-    boot: { id: b.id, label: b.label, qr_code: b.qr_code, stored_at: b.stored_at },
-    deployment: dep ? {
-      id: dep.id, status: dep.status, plate_text: dep.plate_text, plate_state: dep.plate_state, property,
-      vehicle: [dep.vehicle_color, dep.vehicle_make, dep.vehicle_model].filter(Boolean).join(" ") || null,
-      fee_cents: dep.fee_cents, applied_at: dep.applied_at, lock_confirmed_at: dep.lock_confirmed_at,
+    placement: {
+      id: dep.id, status: dep.status, plate_text: dep.plate_text, plate_state: dep.plate_state, boot_number: dep.boot_number ?? null,
+      property, property_id: dep.property_id, vehicle: vehicleOf(dep),
+      fee_cents: dep.fee_cents, applied_at: dep.applied_at ?? dep.created_at, lock_confirmed_at: dep.lock_confirmed_at,
       paid_at: dep.paid_at, paid_amount_cents: dep.paid_amount_cents, release_reason: dep.release_reason,
       released_at: dep.released_at, unlocked_at: dep.unlocked_at, cancelled_at: dep.cancelled_at, notes: dep.notes, photo_url,
       driver_signed_name: dep.driver_signed_name, driver_signed_at: dep.driver_signed_at, driver_attestation: dep.driver_attestation,
@@ -267,7 +287,7 @@ async function bootDetail(db: SupabaseClient, me: Me, id: string | null) {
       emergency_explanation: dep.emergency_explanation,
       gps: point ? { ...point, accuracy_m: dep.lock_accuracy_m ?? null } : null,
       geo,
-    } : null,
+    },
     emergency_reasons: EMERGENCY_REASONS,
   };
 }
@@ -312,65 +332,58 @@ async function listProperties(db: SupabaseClient, me: Me) {
 
 // ---------------------------------------------------------------- photo
 // The kind asked for -> the file-name prefix checkUpload later insists on. lock: the wide photo of the boot on the car;
-// sig: the agent's signature; msig: the motorist's (cash release); emergency: an emergency release.
+// sig: the agent's signature (both before the placement exists, so under <partner>/placing/); msig: the motorist's
+// (cash release); emergency: an emergency release (both under <partner>/<placement id>/).
 type UploadKind = "lock" | "sig" | "msig" | "emergency";
 const UPLOAD_KIND: Record<string, UploadKind> = { lock: "lock", signature: "sig", motorist: "msig", emergency: "emergency" };
+const PLACING = "placing";
 async function photoUrl(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
-  const b = await myBoot(db, me, body.boot_id);
   const type = str(body.content_type, 40) ?? "image/jpeg";
   const ext = ({ "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/heic": "heic", "image/heif": "heif" } as Record<string, string>)[type];
   if (!ext) throw new HttpError(400, "bad_photo_type", "Use a JPEG, PNG, WebP or HEIC photo.");
   const kind = UPLOAD_KIND[typeof body.kind === "string" ? body.kind : ""] ?? "lock";
   if ((kind === "sig" || kind === "msig") && type !== "image/png") throw new HttpError(400, "bad_signature_type", "The signature must be a PNG.");
-  const path = `${b.partner_id}/${b.id}/${kind}-${new Date().toISOString().replace(/[:.]/g, "-")}-${crypto.randomUUID().slice(0, 8)}.${ext}`;
+  let folder: string;
+  if (kind === "lock" || kind === "sig") {
+    folder = `${await placingPartner(db, me)}/${PLACING}`;
+  } else {
+    const dep = await myPlacement(db, me, body.deployment_id);
+    folder = `${dep.partner_id}/${dep.id}`;
+  }
+  const path = `${folder}/${kind}-${new Date().toISOString().replace(/[:.]/g, "-")}-${crypto.randomUUID().slice(0, 8)}.${ext}`;
   const { data, error } = await db.storage.from(PHOTO_BUCKET).createSignedUploadUrl(path);
   if (error || !data) throw new HttpError(500, "photo_upload_unavailable", "Couldn't start the photo upload. Try again.");
   return { ok: true, upload_url: data.signedUrl, photo_path: `${PHOTO_BUCKET}/${path}` };
 }
 
-// ---------------------------------------------------------------- shared checks
-const ATTEST_TZ = "America/New_York"; // Charlotte
-
-async function openDeployment(db: SupabaseClient, bootId: string) {
-  const { data } = await db.from("boot_deployments").select("*").eq("boot_id", bootId)
-    .in("status", ["locking", "active", "release_authorized"]).maybeSingle();
-  return data;
-}
-/** The uploaded file exists and belongs to this boot, with the expected kind prefix. */
-async function checkUpload(db: SupabaseClient, partnerId: string, bootId: string, path: string | null, kind: UploadKind) {
-  const prefix = `${PHOTO_BUCKET}/${partnerId}/${bootId}/`;
+/** The uploaded file exists in the expected folder with the expected kind prefix. */
+async function checkUpload(db: SupabaseClient, folder: string, path: string | null, kind: UploadKind) {
+  const prefix = `${PHOTO_BUCKET}/${folder}/`;
   if (!path || !path.startsWith(prefix)) return false;
   const name = path.slice(prefix.length);
   if (!name.startsWith(`${kind}-`) || name.includes("/")) return false;
-  const { data: objs } = await db.storage.from(PHOTO_BUCKET).list(`${partnerId}/${bootId}`, { search: name });
+  const { data: objs } = await db.storage.from(PHOTO_BUCKET).list(folder, { search: name });
   return !!objs?.some((o) => o.name === name);
-}
-function attestation(name: string, bootLabel: string, plate: string, state: string | null, at: Date) {
-  const when = at.toLocaleString("en-US", {
-    timeZone: ATTEST_TZ, year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit",
-  });
-  return `I, ${name}, placed boot “${bootLabel}” on the vehicle with plate ${plate}${state ? ` (${state})` : ""} on ${when}. ` +
-    "The plate, photo and location I submitted are accurate.";
 }
 
 // ---------------------------------------------------------------- place a boot on a car
 async function lock(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
-  const b = await myBoot(db, me, body.boot_id);
+  const partnerId = await placingPartner(db, me);
   const plate = str(body.plate_text, 12)?.toUpperCase().replace(/[^A-Z0-9]/g, "");
   const plateState = str(body.plate_state, 4)?.toUpperCase() ?? null;
+  const number = bootNumber(body.boot_number);
   const photo = str(body.photo_path, 300);
   const sig = str(body.signature_path, 300);
   const signedName = str(body.signed_name, 80);
   if (!plate) throw new HttpError(400, "plate_required", "Type the plate.");
   if (!signedName || signedName.length < 2) throw new HttpError(400, "name_required", "Type your name to sign.");
   // The evidence trail: one wide photo with the boot on the wheel and the car in view, and the agent's signature.
-  const [hasPhoto, hasSig] = await Promise.all([
-    checkUpload(db, b.partner_id, b.id, photo, "lock"), checkUpload(db, b.partner_id, b.id, sig, "sig"),
-  ]);
+  const folder = `${partnerId}/${PLACING}`;
+  const [hasPhoto, hasSig] = await Promise.all([checkUpload(db, folder, photo, "lock"), checkUpload(db, folder, sig, "sig")]);
   if (!hasPhoto) throw new HttpError(400, "photo_required", "Take the wide photo of the boot on the car first (or it didn't finish uploading).");
   if (!hasSig) throw new HttpError(400, "signature_required", "Sign in the box first.");
-  const open = await openDeployment(db, b.id);
-  if (open) throw new HttpError(409, "boot_in_use", `This boot is already on ${open.plate_text}.`);
+  const { data: already } = await db.from("boot_deployments").select("id").eq("plate_text", plate).in("status", OPEN).limit(1).maybeSingle();
+  if (already) throw new HttpError(409, "already_booted", `${plate} already has a boot on it.`);
 
   let propertyId = str(body.property_id, 36);
   let geoNote: string | null = null;
@@ -394,43 +407,42 @@ async function lock(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
     now: new Date(), propertyId, lat: num(body.lat), lon: num(body.lon), plate,
     myProperties: async () => (await listProperties(db, me)).properties, points: () => propertyPoints(db),
   });
-  const { data: partner } = await db.from("enforcement_partners").select("boot_fee_cents").eq("id", b.partner_id).single();
+  const { data: partner } = await db.from("enforcement_partners").select("boot_fee_cents").eq("id", partnerId).single();
   const fee = partner?.boot_fee_cents ?? 0;
   if (fee <= 0) throw new HttpError(409, "no_boot_fee", "Your company has no boot fee set, so the motorist couldn't pay. Ask LotLogic to set it.");
 
   const signedAt = new Date();
-  const attest = attestation(signedName, b.label, plate, plateState, signedAt);
+  const attest = attestation(signedName, number, plate, plateState, signedAt);
   const { data: dep, error } = await db.from("boot_deployments").insert({
-    status: "active", lock_confirmed_at: signedAt.toISOString(),
-    boot_id: b.id, partner_id: b.partner_id, property_id: propertyId, plate_text: plate, plate_state: plateState,
+    status: "active", lock_confirmed_at: signedAt.toISOString(), applied_at: signedAt.toISOString(),
+    boot_id: null, boot_number: number, partner_id: partnerId, property_id: propertyId, plate_text: plate, plate_state: plateState,
     vehicle_make: str(body.vehicle_make, 40), vehicle_model: str(body.vehicle_model, 40), vehicle_color: str(body.vehicle_color, 30),
     lock_photo_url: photo, lock_lat: num(body.lat), lock_lon: num(body.lon), lock_accuracy_m: num(body.accuracy_m),
     applied_by: me.member_id, fee_cents: fee, notes: [str(body.notes, 1000), geoNote].filter(Boolean).join("\n") || null,
     driver_signature_path: sig, driver_signed_name: signedName, driver_signed_at: signedAt.toISOString(), driver_attestation: attest,
   }).select("id").single();
   if (error) {
-    if (error.code === "23505") throw new HttpError(409, "boot_in_use", "This boot is already on a car.");
+    if (error.code === "23505") throw new HttpError(409, "already_booted", `${plate} already has a boot on it.`);
     throw error;
   }
   await db.from("boot_events").insert({
-    boot_id: b.id, deployment_id: dep.id, source: "server", transport: "web", action: "driver_signed", actor_member_id: me.member_id,
+    boot_id: null, deployment_id: dep.id, source: "server", transport: "web", action: "driver_signed", actor_member_id: me.member_id,
     lat: num(body.lat), lon: num(body.lon), gps_accuracy_m: num(body.accuracy_m), photo_url: photo,
-    details: { signed_name: signedName, attestation: attest, signature_path: sig, ...by(me) },
+    details: { signed_name: signedName, attestation: attest, signature_path: sig, boot_number: number, ...by(me) },
   });
   return {
     ok: true, deployment_id: dep.id, attestation: attest,
-    message: "Signed. The boot is on the car. The motorist pays by scanning the QR code or in cash; then take it off and mark it removed.",
+    message: "Signed. The boot is on the car. The motorist pays by card on the pay page (scan the QR on the boot) or in cash; then take it off and mark it removed.",
   };
 }
 
 // ---------------------------------------------------------------- release without payment (admin / dispatch)
 async function unlock(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
-  const b = await myBoot(db, me, body.boot_id);
-  const dep = await openDeployment(db, b.id);
-  if (!dep) throw new HttpError(409, "not_on_car", "This boot isn't on a car.");
+  const dep = await myPlacement(db, me, body.deployment_id);
+  openCheck(dep);
   if (dep.status === "release_authorized") return { ok: true, message: "Already released. Take the boot off with its key, then mark it removed." };
   if (!body.waive) {
-    throw new HttpError(402, "not_paid", "This boot hasn't been paid. The motorist pays by scanning the QR code or in cash, or dispatch can waive the fee.");
+    throw new HttpError(402, "not_paid", "This boot hasn't been paid. The motorist pays by card on the pay page or in cash, or dispatch can waive the fee.");
   }
   if (!canManage(me)) throw new HttpError(403, "dispatch_only", "Only dispatch or an admin can waive the fee.");
   const note = str(body.note, 500);
@@ -441,33 +453,32 @@ async function unlock(db: SupabaseClient, me: Me, body: Record<string, unknown>)
   }).eq("id", dep.id).in("status", ["locking", "active"]);
   if (error) throw error;
   await db.from("boot_events").insert({
-    boot_id: b.id, deployment_id: dep.id, source: "server", action: "released", actor_member_id: me.member_id,
+    boot_id: dep.boot_id, deployment_id: dep.id, source: "server", action: "released", actor_member_id: me.member_id,
     details: { reason: "waived", note, role: me.role, ...by(me) },
   });
   return { ok: true, message: "Released. Take the boot off with its key, then mark it removed." };
 }
 
 // ---------------------------------------------------------------- the motorist paid the agent in cash
-// Any agent who can see the boot may take cash. The motorist signs the release (_shared/release.ts) on the agent's
-// phone first; the record is who took how much, where and when, and the signature. Shares are split as boot_mark_paid
-// splits a card payment. A Square checkout the motorist had started stays open in Square: if it is paid as well, the
-// payments log shows both on the same placement, to be refunded.
+// Any agent of the company may take cash. The motorist signs the release (_shared/release.ts) on the agent's phone
+// first; the record is who took how much, where and when, and the signature. Shares are split as boot_mark_paid splits
+// a card payment. A Square checkout the motorist had started stays open in Square: if it is paid as well, the payments
+// log shows both on the same placement, to be refunded.
 async function cash(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
   // The cash is recorded against the agent who holds it (boot_deployments.cash_received_by).
   if (!me.member_id) throw new HttpError(403, "agent_only", "Cash is recorded against the agent who took it. Sign in as that agent.");
-  const b = await myBoot(db, me, body.boot_id);
-  const dep = await openDeployment(db, b.id);
-  if (!dep) throw new HttpError(409, "not_on_car", "This boot isn't on a car.");
+  const dep = await myPlacement(db, me, body.deployment_id);
+  openCheck(dep);
   if (dep.status === "release_authorized") {
-    throw new HttpError(409, "already_released", `This boot on ${dep.plate_text} is already released (${dep.release_reason}). Don't take cash for it.`);
+    throw new HttpError(409, "already_released", `The boot on ${dep.plate_text} is already released (${dep.release_reason}). Don't take cash for it.`);
   }
   if (dep.paid_at) throw new HttpError(409, "already_paid", "The motorist already paid by card. Don't take cash for it.");
   const c = cashBody(body, dep.fee_cents);
-  if (!await checkUpload(db, b.partner_id, b.id, c.signaturePath, "msig")) {
+  if (!await checkUpload(db, `${dep.partner_id}/${dep.id}`, c.signaturePath, "msig")) {
     throw new HttpError(400, "motorist_signature_required", "Have the motorist sign first (or the signature didn't finish uploading).");
   }
   const at = new Date();
-  const text = cashReleaseText({ name: c.name, amountCents: c.amountCents, plate: dep.plate_text, bootLabel: b.label, agent: me.name, at });
+  const text = cashReleaseText({ name: c.name, amountCents: c.amountCents, plate: dep.plate_text, bootNumber: dep.boot_number, agent: me.name, at });
   const { data: partner } = await db.from("enforcement_partners").select("revenue_share").eq("id", dep.partner_id).maybeSingle();
   // numeric arrives as a string; null means the default, as in boot_mark_paid's COALESCE(revenue_share, 0.25).
   const rate = partner?.revenue_share == null ? 0.25 : Number(partner.revenue_share);
@@ -484,7 +495,7 @@ async function cash(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
   if (error) throw error;
   if (!done) throw new HttpError(409, "changed", "This placement changed while you were on it (it may have just been paid). Reload before taking cash.");
   await db.from("boot_events").insert({
-    boot_id: b.id, deployment_id: dep.id, source: "server", transport: "web", action: "paid_cash", actor_member_id: me.member_id,
+    boot_id: dep.boot_id, deployment_id: dep.id, source: "server", transport: "web", action: "paid_cash", actor_member_id: me.member_id,
     lat, lon, gps_accuracy_m: acc,
     details: {
       amount_cents: c.amountCents, fee_cents: dep.fee_cents, motorist_name: c.name, signature_path: c.signaturePath,
@@ -506,19 +517,20 @@ const EMERGENCY_REASONS: Record<string, string> = {
 const EMERGENCY_MIN_CHARS = 20;
 
 async function emergency(db: SupabaseClient, me: Me, body: Record<string, unknown>, req: Request) {
-  const b = await myBoot(db, me, body.boot_id);
+  const dep = await myPlacement(db, me, body.deployment_id);
   const reason = typeof body.reason === "string" && EMERGENCY_REASONS[body.reason] ? body.reason : null;
   const explanation = str(body.explanation, 2000);
   if (!reason) throw new HttpError(400, "reason_required", "Pick a reason.");
   if (!explanation || explanation.length < EMERGENCY_MIN_CHARS) {
     throw new HttpError(400, "explanation_required", `Explain what happened, who asked and why it couldn't wait (at least ${EMERGENCY_MIN_CHARS} characters).`);
   }
+  openCheck(dep);
   const photo = str(body.photo_path, 300);
-  if (photo && !await checkUpload(db, b.partner_id, b.id, photo, "emergency")) throw new HttpError(400, "photo_missing", "The photo didn't finish uploading. Take it again or leave it out.");
+  if (photo && !await checkUpload(db, `${dep.partner_id}/${dep.id}`, photo, "emergency")) {
+    throw new HttpError(400, "photo_missing", "The photo didn't finish uploading. Take it again or leave it out.");
+  }
   const lat = num(body.lat), lon = num(body.lon), acc = num(body.accuracy_m);
   const now = new Date().toISOString();
-  const dep = await openDeployment(db, b.id);
-  if (!dep) throw new HttpError(409, "not_on_car", "This boot isn't on a car.");
   const patch: Record<string, unknown> = {
     emergency_unlocked_at: now, emergency_unlocked_by: me.member_id, emergency_reason: reason,
     emergency_explanation: explanation, emergency_photo_path: photo, emergency_lat: lat, emergency_lon: lon,
@@ -529,7 +541,7 @@ async function emergency(db: SupabaseClient, me: Me, body: Record<string, unknow
   const { error } = await db.from("boot_deployments").update(patch).eq("id", dep.id);
   if (error) throw error;
   await db.from("boot_events").insert({
-    boot_id: b.id, deployment_id: dep.id, source: "server", transport: "web", action: "emergency_release",
+    boot_id: dep.boot_id, deployment_id: dep.id, source: "server", transport: "web", action: "emergency_release",
     actor_member_id: me.member_id, lat, lon, gps_accuracy_m: acc, photo_url: photo,
     details: {
       reason, reason_label: EMERGENCY_REASONS[reason], explanation, role: me.role, name: me.name,
@@ -538,30 +550,13 @@ async function emergency(db: SupabaseClient, me: Me, body: Record<string, unknow
       user_agent: (req.headers.get("user-agent") ?? "").slice(0, 300), ...by(me),
     },
   });
-  console.warn("boot emergency release", b.id, me.member_id, reason);
+  console.warn("boot emergency release", dep.id, me.member_id, reason);
   return { ok: true, message: "Emergency release recorded. Open the boot with its key, then mark it removed." };
 }
 
-// ---------------------------------------------------------------- add a keyed boot, take one off a car
-async function addBoot(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
-  if (!me.lotlogic) throw new HttpError(403, "not_allowed", "Adding boots is for LotLogic admins.");
-  const label = newBootLabel(body);
-  const partnerId = await supabaseStore(db).lotlogicPartnerId();
-  if (!partnerId) throw new HttpError(409, "no_lotlogic_company", "There is no active LotLogic company to add the boot to.");
-  const { data, error } = await db.rpc("boot_provision", {
-    p_label: label, p_partner_id: partnerId, p_ble_mac: null, p_model: "keyed", p_combo: null,
-  });
-  if (error) throw error;
-  const row = Array.isArray(data) ? data[0] : data;
-  return {
-    ok: true, boot_id: row.boot_id, qr_code: row.qr_code,
-    message: `${label} added. Print its QR sticker and put it on the boot.`,
-  };
-}
-
+// ---------------------------------------------------------------- take a boot off a car
 async function removed(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
-  const b = await myBoot(db, me, body.boot_id);
-  const dep = await openDeployment(db, b.id);
+  const dep = await myPlacement(db, me, body.deployment_id);
   removeCheck(dep);
   const lat = num(body.lat), lon = num(body.lon), acc = num(body.accuracy_m);
   const now = new Date().toISOString();
@@ -570,12 +565,11 @@ async function removed(db: SupabaseClient, me: Me, body: Record<string, unknown>
     .eq("id", dep.id).eq("status", "release_authorized").select("id").maybeSingle();
   if (error) throw error;
   if (!done) throw new HttpError(409, "changed", "This placement changed while you were on it. Reload and try again.");
-  await db.from("boots").update({ stored_at: now }).eq("id", b.id);
   await db.from("boot_events").insert({
-    boot_id: b.id, deployment_id: dep.id, source: "server", transport: "web", action: "removed", actor_member_id: me.member_id,
+    boot_id: dep.boot_id, deployment_id: dep.id, source: "server", transport: "web", action: "removed", actor_member_id: me.member_id,
     lat, lon, gps_accuracy_m: acc, details: { name: me.name, ...by(me) },
   });
-  return { ok: true, message: "Marked removed. The boot is ready for the next car." };
+  return { ok: true, message: "Marked removed." };
 }
 
 // ---------------------------------------------------------------- payments log (LotLogic admins)
@@ -615,11 +609,10 @@ async function payments(db: SupabaseClient, me: Me, url: URL) {
   const asked = Number(url.searchParams.get("days"));
   const days = asked > 0 ? Math.min(730, asked) : null;
   const since = logSince(Date.now(), days); // never before the log start: earlier payments were tests
-  const [deps, props, boots, partners, refunds, square, members] = await Promise.all([
+  const [deps, props, partners, refunds, square, members] = await Promise.all([
     db.from("boot_deployments").select("*").gte("created_at", new Date(Date.parse(since) - 30 * 86400_000).toISOString())
       .order("created_at", { ascending: false }).limit(2000),
     propertyPoints(db),
-    db.from("boots").select("id, label, qr_code"),
     db.from("enforcement_partners").select("id, company_name"),
     db.from("boot_refunds").select("deployment_id, square_refund_id, amount_cents, status, reason, created_at"),
     listSquarePayments(since),
@@ -627,7 +620,6 @@ async function payments(db: SupabaseClient, me: Me, url: URL) {
   ]);
   if (deps.error) throw deps.error;
   const memberBy = new Map((members.data ?? []).map((m) => [m.id, m.name]));
-  const bootBy = new Map((boots.data ?? []).map((b) => [b.id, b]));
   const partnerBy = new Map((partners.data ?? []).map((p) => [p.id, p.company_name]));
   const propBy = new Map(props.map((p) => [p.id, p.name]));
   const refundsBy = new Map<string, unknown[]>();
@@ -637,9 +629,8 @@ async function payments(db: SupabaseClient, me: Me, url: URL) {
     const point = placementPoint(d);
     const geo = point ? matchProperty(point.lat, point.lon, props) : null;
     const declared = typeof d.property_id === "string" ? propBy.get(d.property_id) ?? null : null;
-    const b = bootBy.get(d.boot_id as string);
     return {
-      id: d.id, status: d.status, boot: b?.label ?? null, boot_qr: b?.qr_code ?? null, company: partnerBy.get(d.partner_id as string) ?? null,
+      id: d.id, status: d.status, boot: d.boot_number ?? null, company: partnerBy.get(d.partner_id as string) ?? null,
       plate: d.plate_text, plate_state: d.plate_state,
       vehicle: [d.vehicle_color, d.vehicle_make, d.vehicle_model].filter(Boolean).join(" ") || null,
       property: declared, gps: point ? { ...point, accuracy_m: d.lock_accuracy_m ?? null } : null, geo,

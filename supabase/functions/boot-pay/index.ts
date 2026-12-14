@@ -1,13 +1,16 @@
 // boot-pay: the motorist side, behind the QR pay page (boot-release/index.html). Public (verify_jwt = false).
-// LotLogic fields keyed boots only: once paid, an agent comes and takes the boot off (docs/keyed-boots.md).
-//   GET  /boot-pay?code=XXXXXXXX                  what the pay page shows: plate (masked), property, fee, the release to
-//                                                 sign, and where the release stands
-//   POST /boot-pay  {code, action:"sign", name, signature}   the motorist signs the release of liability (_shared/
+// LotLogic fields keyed boots only: once paid, an agent comes and takes the boot off (docs/keyed-boots.md). Boots are
+// not registered: every boot carries the same QR to the pay page, and the motorist finds their car by its plate.
+//   GET  /boot-pay?plate=ABC1234                  the placement on that plate: the one on the car now, else one taken off
+//                                                 in the last 6 h. -> what the pay page shows, with `id`
+//   GET  /boot-pay?d=<placement id>               the same, by id: the page polls with it and Square sends the payer back
+//                                                 with it
+//   POST /boot-pay  {d, action:"sign", name, signature}   the motorist signs the release of liability (_shared/
 //                                                 release.ts cardReleaseText): signature = a PNG data URL from the pad
-//   POST /boot-pay  {code, action:"checkout", phone?, email?}   -> {checkout_url} (Square payment link). Refused until
+//   POST /boot-pay  {d, action:"checkout", phone?, email?}   -> {checkout_url} (Square payment link). Refused until
 //                                                 the release is signed on this page.
 //   POST /boot-pay/square-webhook                 Square payment.* and refund.* webhooks (signature checked)
-//   POST /boot-pay  {code, action:"dev_pay"}      test-only fake payment; refused on production
+//   POST /boot-pay  {d, action:"dev_pay"}         test-only fake payment; refused on production
 // Paying moves the placement to release_authorized; the page then says an agent is on the way. A motorist who paid the
 // agent in cash sees it released (release_reason "cash"); checkout is refused once it is released.
 // Processing: the webhook is the main path. If a webhook is late or lost, the page's status poll asks Square for the
@@ -35,7 +38,7 @@ Deno.serve(async (req) => {
   const url = new URL(req.url);
   try {
     if (url.pathname.endsWith("/square-webhook")) return await squareWebhook(db, req);
-    if (req.method === "GET") return json(await view(db, url.searchParams.get("code")));
+    if (req.method === "GET") return json(await view(db, await findPlacement(db, { d: url.searchParams.get("d"), plate: url.searchParams.get("plate") })));
     if (req.method !== "POST") throw new HttpError(405, "method_not_allowed");
     const body = await req.json().catch(() => ({}));
     if (body.action === "sign") return json(await sign(db, body, req));
@@ -49,15 +52,30 @@ Deno.serve(async (req) => {
   }
 });
 
-async function findByCode(db: SupabaseClient, code: unknown) {
-  if (typeof code !== "string" || !/^[2-9A-HJ-NP-Z]{8}$/i.test(code)) throw new HttpError(404, "unknown_boot");
-  const { data: boot } = await db.from("boots").select("id, label, qr_code, partner_id, active")
-    .eq("qr_code", code.toUpperCase()).maybeSingle();
-  if (!boot || !boot.active) throw new HttpError(404, "unknown_boot");
-  // The open placement, else the most recent one (so the page still shows "released" after the boot comes off).
-  const { data: deps } = await db.from("boot_deployments").select("*").eq("boot_id", boot.id)
-    .order("created_at", { ascending: false }).limit(1);
-  return { boot, dep: deps?.[0] ?? null };
+const OPEN = ["locking", "active", "release_authorized"];
+const RECENT_MS = 6 * 3600 * 1000;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const cleanPlate = (v: unknown) => (typeof v === "string" ? v.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 12) : "");
+const NOT_FOUND = "No boot is on a car with that plate. Check the plate, or call the number on the boot.";
+
+/** By id (?d= / body.d), or by plate (?plate=): the placement on the car now, else one taken off in the last 6 h. */
+// deno-lint-ignore no-explicit-any
+async function findPlacement(db: SupabaseClient, q: { d?: unknown; plate?: unknown }): Promise<Record<string, any>> {
+  const id = q.d;
+  if (typeof id === "string" && id) {
+    if (!UUID.test(id)) throw new HttpError(404, "not_found", NOT_FOUND);
+    const { data } = await db.from("boot_deployments").select("*").eq("id", id).maybeSingle();
+    if (!data || data.status === "cancelled") throw new HttpError(404, "not_found", NOT_FOUND);
+    return data;
+  }
+  const plate = cleanPlate(q.plate);
+  if (plate.length < 2) throw new HttpError(404, "not_found", NOT_FOUND);
+  const { data: open } = await db.from("boot_deployments").select("*").eq("plate_text", plate).in("status", OPEN).limit(1).maybeSingle();
+  if (open) return open;
+  const { data: recent } = await db.from("boot_deployments").select("*").eq("plate_text", plate).eq("status", "unlocked")
+    .gte("unlocked_at", new Date(Date.now() - RECENT_MS).toISOString()).order("unlocked_at", { ascending: false }).limit(1).maybeSingle();
+  if (recent) return recent;
+  throw new HttpError(404, "not_found", NOT_FOUND);
 }
 
 function maskPlate(p: string) {
@@ -67,30 +85,24 @@ function maskPlate(p: string) {
 const onCarUnpaid = (dep: Record<string, any> | null) => !!dep && ["locking", "active"].includes(dep.status) && !dep.paid_at;
 /** The release signed on this page for this placement (a cash release is signed on the agent's phone instead). */
 const signedHere = (dep: Record<string, any>) => dep.motorist_release_via === "pay_page" && !!dep.motorist_release_signature_path;
-const releaseFor = (boot: { label: string }, dep: Record<string, any>, name: string) =>
-  cardReleaseText({ name, feeCents: dep.fee_cents, plate: maskPlate(dep.plate_text), bootLabel: boot.label });
+const releaseFor = (dep: Record<string, any>, name: string) =>
+  cardReleaseText({ name, feeCents: dep.fee_cents, plate: maskPlate(dep.plate_text), bootNumber: dep.boot_number });
 
-async function view(db: SupabaseClient, code: string | null) {
-  const found = await findByCode(db, code);
-  const { boot } = found;
-  let { dep } = found;
-  if (dep && dep.square_order_id && onCarUnpaid(dep)) dep = (await syncPayment(db, dep)) ?? dep;
-  const { data: partner } = await db.from("enforcement_partners").select("company_name, phone").eq("id", boot.partner_id).single();
-  const staleClosed = dep && ["unlocked", "cancelled"].includes(dep.status)
-    && Date.now() - new Date(dep.updated_at).getTime() > 6 * 3600 * 1000;
-  if (!dep || staleClosed || dep.status === "cancelled") {
-    return { ok: true, status: "not_deployed", boot: { label: boot.label }, company: partner };
-  }
+async function view(db: SupabaseClient, found: Record<string, any>) {
+  let dep = found;
+  if (dep.square_order_id && onCarUnpaid(dep)) dep = (await syncPayment(db, dep)) ?? dep;
+  const { data: partner } = await db.from("enforcement_partners").select("company_name, phone").eq("id", dep.partner_id).single();
   let property: { name: string } | null = null;
   if (dep.property_id) {
     property = (await db.from("properties").select("name").eq("id", dep.property_id).maybeSingle()).data;
   }
   return {
     ok: true,
+    id: dep.id,
     status: dep.status,                          // active | release_authorized | unlocked
     paid: !!dep.paid_at,
     release_reason: dep.release_reason,          // paid (card) | cash | waived | emergency
-    boot: { label: boot.label },
+    boot_number: dep.boot_number ?? null,
     plate: maskPlate(dep.plate_text),
     vehicle: [dep.vehicle_color, dep.vehicle_make, dep.vehicle_model].filter(Boolean).join(" ") || null,
     property: property?.name ?? null,
@@ -104,7 +116,7 @@ async function view(db: SupabaseClient, code: string | null) {
     release: onCarUnpaid(dep) ? {
       signed: signedHere(dep),
       signed_name: signedHere(dep) ? dep.motorist_release_name : null,
-      text: signedHere(dep) ? dep.motorist_release_text : releaseFor(boot, dep, "{name}"),
+      text: signedHere(dep) ? dep.motorist_release_text : releaseFor(dep, "{name}"),
     } : null,
     message: dep.status === "unlocked" ? REMOVED : dep.status === "release_authorized" ? AGENT_COMING : null,
   };
@@ -115,7 +127,7 @@ const REMOVED = "The boot has been removed. You're free to go.";
 
 /** The motorist signs the release on this page: printed name and a drawn signature (PNG), before paying by card. */
 async function sign(db: SupabaseClient, body: Record<string, unknown>, req: Request) {
-  const { boot, dep } = await findByCode(db, body.code);
+  const dep = await findPlacement(db, body);
   if (!onCarUnpaid(dep)) throw new HttpError(409, "nothing_to_sign", "This boot has nothing left to pay.");
   const name = cleanName(body.name);
   if (!name) throw new HttpError(400, "name_required", "Print your full name.");
@@ -125,19 +137,19 @@ async function sign(db: SupabaseClient, body: Record<string, unknown>, req: Requ
   if (png.length > MAX_SIGNATURE_BYTES || png.length < 100 || PNG_MAGIC.some((x, i) => png[i] !== x)) {
     throw new HttpError(400, "bad_signature", "That signature didn't come through. Clear it and sign again.");
   }
-  const path = `${boot.partner_id}/${boot.id}/msig-pay-${new Date().toISOString().replace(/[:.]/g, "-")}-${crypto.randomUUID().slice(0, 8)}.png`;
+  const path = `${dep.partner_id}/${dep.id}/msig-pay-${new Date().toISOString().replace(/[:.]/g, "-")}-${crypto.randomUUID().slice(0, 8)}.png`;
   const up = await db.storage.from(PHOTO_BUCKET).upload(path, png, { contentType: "image/png", upsert: false });
   if (up.error) throw new HttpError(500, "signature_unavailable", "Couldn't save your signature. Try again.");
   const at = new Date().toISOString();
-  const text = releaseFor(boot, dep!, name);
+  const text = releaseFor(dep, name);
   const { data: done, error } = await db.from("boot_deployments").update({
     motorist_release_name: name, motorist_release_signature_path: `${PHOTO_BUCKET}/${path}`, motorist_release_text: text,
     motorist_release_at: at, motorist_release_via: "pay_page",
-  }).eq("id", dep!.id).in("status", ["locking", "active"]).is("paid_at", null).select("id").maybeSingle();
+  }).eq("id", dep.id).in("status", ["locking", "active"]).is("paid_at", null).select("id").maybeSingle();
   if (error) throw error;
   if (!done) throw new HttpError(409, "nothing_to_sign", "This boot has nothing left to pay.");
   await db.from("boot_events").insert({
-    boot_id: boot.id, deployment_id: dep!.id, source: "web", transport: "web", action: "release_signed",
+    boot_id: dep.boot_id, deployment_id: dep.id, source: "web", transport: "web", action: "release_signed",
     details: {
       via: "pay_page", name, release_text: text, signature_path: `${PHOTO_BUCKET}/${path}`,
       ip: (req.headers.get("x-forwarded-for") ?? "").split(",")[0].trim() || null,
@@ -201,8 +213,8 @@ async function syncPayment(db: SupabaseClient, dep: Record<string, any>) {
 }
 
 async function checkout(db: SupabaseClient, body: Record<string, unknown>) {
-  const { boot, dep } = await findByCode(db, body.code);
-  if (!dep || !["locking", "active"].includes(dep.status)) throw new HttpError(409, "nothing_to_pay");
+  const dep = await findPlacement(db, body);
+  if (!["locking", "active"].includes(dep.status)) throw new HttpError(409, "nothing_to_pay");
   if (dep.paid_at) throw new HttpError(409, "already_paid");
   if (!signedHere(dep)) throw new HttpError(409, "release_required", "Read and sign the release before paying.");
   if (dep.square_checkout_url) return { ok: true, checkout_url: dep.square_checkout_url };
@@ -218,12 +230,12 @@ async function checkout(db: SupabaseClient, body: Record<string, unknown>) {
     body: {
       idempotency_key: `boot-${dep.id}`,
       quick_pay: {
-        name: `Boot release ${boot.label} (${maskPlate(dep.plate_text)})`,
+        name: `Boot release (${maskPlate(dep.plate_text)})`,
         price_money: { amount: dep.fee_cents, currency: dep.currency },
         location_id: location,
       },
       checkout_options: {
-        redirect_url: pageUrl ? `${pageUrl}?c=${boot.qr_code}&paid=1` : undefined,
+        redirect_url: pageUrl ? `${pageUrl}?d=${dep.id}&paid=1` : undefined,
         accepted_payment_methods: { apple_pay: true, google_pay: true },
         allow_tipping: false,
         ask_for_shipping_address: false,
@@ -239,7 +251,7 @@ async function checkout(db: SupabaseClient, body: Record<string, unknown>) {
     payer_phone: phone, payer_email: email,
   }).eq("id", dep.id);
   await db.from("boot_events").insert({
-    boot_id: boot.id, deployment_id: dep.id, source: "web", transport: "web", action: "checkout_started",
+    boot_id: dep.boot_id, deployment_id: dep.id, source: "web", transport: "web", action: "checkout_started",
     details: { square_order_id: link.order_id },
   });
   return { ok: true, checkout_url: link.url };
@@ -291,8 +303,8 @@ function timingSafe(a: string, b: string) {
 
 async function devPay(db: SupabaseClient, body: Record<string, unknown>) {
   if (isProd() || Deno.env.get("BOOT_DEV_PAY") !== "1") throw new HttpError(403, "not_available");
-  const { dep } = await findByCode(db, body.code);
-  if (!dep || !["locking", "active"].includes(dep.status)) throw new HttpError(409, "nothing_to_pay");
+  const dep = await findPlacement(db, body);
+  if (!["locking", "active"].includes(dep.status)) throw new HttpError(409, "nothing_to_pay");
   const order = `dev-${dep.id}`;
   await db.from("boot_deployments").update({ square_order_id: order }).eq("id", dep.id);
   const { error } = await db.rpc("boot_mark_paid", {

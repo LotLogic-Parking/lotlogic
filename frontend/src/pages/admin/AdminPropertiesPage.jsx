@@ -123,7 +123,7 @@ function Needs({ row, onShowBoot }) {
               <p className="ap-need-title"><span className="pq-sr">{n.severity === 'red' ? 'Urgent: ' : 'Warning: '}</span>{n.title}</p>
               <p className="ap-need-detail">{[needDetail(n, row), n.at ? ago(n.at) : ''].filter(Boolean).join(' · ')}</p>
             </div>
-            {n.action?.type === 'boot' && <button type="button" className="pq-btn pq-btn--small" onClick={onShowBoot}>Show boot</button>}
+            {n.action?.type === 'placement' && <button type="button" className="pq-btn pq-btn--small" onClick={onShowBoot}>Show boot</button>}
           </li>
         ))}
       </ul>

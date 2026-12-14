@@ -464,9 +464,7 @@ test.describe('Enforcement pause @desktop-only', () => {
       async function toStepOne(page: Page, world: World) {
         await enter(page, server.origin, world);
         await expect(page.getByTestId('enforcement-page')).toBeVisible({ timeout: 30_000 });
-        const boot = page.getByTestId('boot-row').filter({ hasText: 'Boot 01' });
-        await boot.locator('.enf-boot-head').click();
-        await boot.getByRole('button', { name: 'Place on a car' }).click();
+        await page.getByTestId('boot-a-car').click();
         await expect(page.getByTestId('place-step-1')).toBeVisible();
         await page.getByLabel('Property').selectOption({ label: M.name });
       }

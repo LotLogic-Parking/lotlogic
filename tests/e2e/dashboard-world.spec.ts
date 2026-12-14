@@ -135,15 +135,15 @@ test.describe('Dashboard mock world: today\'s screens @desktop-only', () => {
         await expect(page.getByTestId('tile-boots')).toBeVisible({ timeout: 30_000 });
         await expect(page.getByRole('heading', { name: /^Needs you · \d+$/ })).toBeVisible();
         const needs = page.getByTestId('need');
-        await expect(needs.filter({ hasText: 'Boot 04' })).toHaveCount(1);              // stuck
+        await expect(needs.filter({ hasText: 'RHT3307 paid, boot still on the car' })).toHaveCount(1);   // stuck
         await expect(needs.filter({ hasText: 'Travel Plaza Gate South' })).toHaveCount(1); // a camera gone quiet
-        await expect(page.getByRole('tab', { name: 'Boots · 5' })).toBeVisible();
+        await expect(page.getByRole('tab', { name: 'Boots on cars · 2' })).toBeVisible();
         await expect(page.getByRole('tab', { name: 'Cameras · 5' })).toBeVisible();
         for (const p of Object.values(PROPERTIES)) await expect(page.getByText(p.name).first()).toBeAttached();
         await page.getByRole('tab', { name: 'Cameras · 5' }).click();
         await expect(page.getByText('Mayfield Entrance').first()).toBeVisible();
-        await page.getByRole('tab', { name: 'Boots · 5' }).click();
-        await expect(page.getByText('Boot 02').first()).toBeVisible();
+        await page.getByRole('tab', { name: 'Boots on cars · 2' }).click();
+        await expect(page.getByText('KMD4821').first()).toBeVisible();
         await before(page, world, 'before-admin-today');
         expectClean(world);
       });
@@ -157,7 +157,7 @@ test.describe('Dashboard mock world: today\'s screens @desktop-only', () => {
       const world = await enter(page, server.origin, 'agent');
       await expect(page.getByTestId('enforcement-page')).toBeVisible({ timeout: 30_000 });
       await expect(nav(page)).toHaveText(['Enforcement', 'Account']);
-      await expect(page.getByTestId('boot-row')).toHaveCount(2);                       // Dana holds Boot 01 and Boot 02
+      await expect(page.getByTestId('placement-row')).toHaveCount(3);                  // two boots on cars, one taken off today
       await expect(page.getByTestId('enf-properties')).toContainText(PROPERTIES.mayfield.name);
       await expect(page.getByTestId('enf-agents')).toHaveCount(0);
       await expect(page.getByTestId('enf-payments')).toHaveCount(0);

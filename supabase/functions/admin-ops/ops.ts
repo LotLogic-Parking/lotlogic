@@ -1,4 +1,4 @@
-// The rules behind the admin "Today" panel: which boots, cameras and requests need Victor or Gabe now.
+// The rules behind the admin "Today" panel: which boot placements, cameras and requests need Victor or Gabe now.
 // Pure: index.ts loads the rows, this file decides. ops.test.ts holds every rule.
 
 export const T = {
@@ -14,14 +14,12 @@ export const T = {
 
 const OPEN_DEPLOYMENT = ["locking", "active", "release_authorized"];
 
-// Keyed boots only: a number and a key, no electronics, so nothing here comes from the boot itself.
-export type BootRow = {
-  id: string; label: string; qr_code: string | null; partner_id: string; deployment_id: string | null;
-  deployment_status: string | null; plate_text: string | null; assigned_member_id: string | null; stored_at: string | null;
-};
+// Keyed boots only, and not registered (owner, 2026-12-14): the record is the placement, a boot_deployments row,
+// with the number painted on the boot if the agent typed it. Nothing here comes from a boot.
 export type DeploymentRow = {
-  id: string; boot_id: string; property_id: string | null; status: string; plate_text: string | null;
-  applied_at: string | null; lock_confirmed_at: string | null; paid_at: string | null; lock_lat: number | null; lock_lon: number | null;
+  id: string; partner_id: string | null; boot_number: string | null; property_id: string | null; status: string; plate_text: string | null;
+  applied_at: string | null; lock_confirmed_at: string | null; paid_at: string | null; released_at: string | null;
+  applied_by: string | null; lock_lat: number | null; lock_lon: number | null;
 };
 export type MemberRow = { id: string; partner_id: string; name: string | null; email: string | null; role: string; last_login_at: string | null };
 export type CameraRow = { id: string; name: string | null; property_id: string | null; last_seen_at: string | null; last_read_at: string | null };
@@ -29,11 +27,11 @@ export type PropertyRow = { id: string; name: string; property_type: string | nu
 export type BootText = { id: string; property_id: string | null; plate_text: string | null; dispatched_at: string | null };
 export type Registration = { property_id: string; created_at: string };
 export type RequestRow = { id: string; property_id: string; kind: string; plate_text: string | null; created_at: string; partner_ack_at: string | null };
-export type Emergency = { boot_id: string; server_ts: string; reason: string | null };
+export type Emergency = { deployment_id: string | null; plate_text: string | null; server_ts: string; reason: string | null };
 
 export type OpsInput = {
   now: number;
-  boots: BootRow[]; deployments: DeploymentRow[]; members: MemberRow[]; partners: Record<string, string>;
+  deployments: DeploymentRow[]; members: MemberRow[]; partners: Record<string, string>;
   cameras: CameraRow[]; properties: PropertyRow[];
   onSite: Record<string, number>; passes: Record<string, number>;
   bootTexts: BootText[]; registrations: Registration[]; requests: RequestRow[]; emergencies: Emergency[];
@@ -41,7 +39,7 @@ export type OpsInput = {
 
 export type Need = {
   key: string; severity: "red" | "amber"; title: string; detail: string; at: string | null;
-  action: { type: "boot" | "property"; id: string } | null;
+  action: { type: "placement" | "property"; id: string } | null;
 };
 
 const ms = (iso: string | null | undefined) => (iso ? new Date(iso).getTime() : NaN);
@@ -53,22 +51,15 @@ const latest = (...isos: (string | null | undefined)[]) =>
   isos.filter((s): s is string => !!s).sort((a, b) => ms(b) - ms(a))[0] ?? null;
 const plural = (n: number, one: string, many = one + "s") => `${n} ${n === 1 ? one : many}`;
 
-/** Where a boot is: on a car (an open deployment), in storage, with an agent, or unassigned. */
-export function bootWhere(b: BootRow): "car" | "storage" | "agent" | "unassigned" {
-  if (b.deployment_id && OPEN_DEPLOYMENT.includes(b.deployment_status ?? "")) return "car";
-  if (b.stored_at) return "storage";
-  return b.assigned_member_id ? "agent" : "unassigned";
-}
-
 /** Paid (release authorized) over PAID_NOT_REMOVED_MIN ago and no agent has marked the boot removed yet. One rule for dot and Needs you. */
 export function paidNotRemoved(d: DeploymentRow | undefined, now: number): boolean {
   return !!d?.paid_at && d.status === "release_authorized" && olderThan(d.paid_at, T.PAID_NOT_REMOVED_MIN, now);
 }
 
-/** d: the boot's open deployment, if any. */
-export function bootDot(b: BootRow, d: DeploymentRow | undefined, now: number): "red" | "grey" | "green" {
+/** A placement's dot: red when paid and still on the car past PAID_NOT_REMOVED_MIN, amber when released, grey otherwise. */
+export function placementDot(d: DeploymentRow, now: number): "red" | "amber" | "grey" {
   if (paidNotRemoved(d, now)) return "red";
-  return bootWhere(b) === "car" ? "grey" : "green";
+  return d.status === "release_authorized" ? "amber" : "grey";
 }
 
 export function cameraLast(c: CameraRow): string | null {
@@ -91,42 +82,38 @@ export function buildOps(inp: OpsInput) {
   const { now } = inp;
   const propName = new Map(inp.properties.map((p) => [p.id, p.name]));
   const memberById = new Map(inp.members.map((m) => [m.id, m]));
-  const depByBoot = new Map(inp.deployments.filter((d) => OPEN_DEPLOYMENT.includes(d.status)).map((d) => [d.boot_id, d]));
+  const open = inp.deployments.filter((d) => OPEN_DEPLOYMENT.includes(d.status));
+  const plateOf = new Map(inp.deployments.map((d) => [d.id, d.plate_text]));
   const needs: Need[] = [];
   const at = (p: string | null) => (p ? propName.get(p) ?? "a property" : "a property");
 
-  // ── boots
-  const boots = inp.boots.map((b) => {
-    const d = depByBoot.get(b.id);
-    const where = bootWhere(b);
-    const holder = b.assigned_member_id ? memberById.get(b.assigned_member_id) : undefined;
-    const onCarSince = d ? d.lock_confirmed_at ?? d.applied_at : null;
-    const position = where === "car" && d?.lock_lat != null && d?.lock_lon != null
-      ? { lat: d.lock_lat, lon: d.lock_lon, source: "lock", at: onCarSince }
-      : null;
-    const act = { type: "boot" as const, id: b.id };
-
-    if (d && paidNotRemoved(d, now)) {
-      needs.push({ key: `paid:${b.id}`, severity: "red", title: `${b.label} paid, still on the car`, detail: `${d.plate_text ?? b.plate_text ?? "The car"} at ${at(d.property_id)} paid ${Math.round((now - ms(d.paid_at)) / 60_000)} min ago; an agent has to take it off.`, at: d.paid_at, action: act });
+  // ── placements: every boot on a car now (keyed boots are not tracked between cars)
+  const placements = open.map((d) => {
+    const onCarSince = d.lock_confirmed_at ?? d.applied_at;
+    const plate = d.plate_text ?? "A car";
+    const act = { type: "placement" as const, id: d.id };
+    if (paidNotRemoved(d, now)) {
+      needs.push({ key: `paid:${d.id}`, severity: "red", title: `${plate} paid, boot still on the car`, detail: `At ${at(d.property_id)}, paid ${Math.round((now - ms(d.paid_at)) / 60_000)} min ago; an agent has to take it off.`, at: d.paid_at, action: act });
     }
-    if (d && !d.paid_at && onCarSince && olderThan(onCarSince, T.UNPAID_H * 60, now)) {
-      needs.push({ key: `unpaid:${b.id}`, severity: "amber", title: `${b.label} on ${d.plate_text ?? "a car"} for over a day`, detail: `At ${at(d.property_id)}, not paid.`, at: onCarSince, action: act });
+    if (!d.paid_at && d.status !== "release_authorized" && onCarSince && olderThan(onCarSince, T.UNPAID_H * 60, now)) {
+      needs.push({ key: `unpaid:${d.id}`, severity: "amber", title: `${plate} booted for over a day`, detail: `At ${at(d.property_id)}, not paid.`, at: onCarSince, action: act });
     }
-
+    const by = d.applied_by ? memberById.get(d.applied_by) : undefined;
     return {
-      id: b.id, label: b.label, qr_code: b.qr_code, company: inp.partners[b.partner_id] ?? null,
-      where, dot: bootDot(b, d, now),
-      holder: holder ? { id: holder.id, name: holder.name ?? holder.email } : null,
-      car: d ? { plate: d.plate_text, property_id: d.property_id, property: d.property_id ? propName.get(d.property_id) ?? null : null, since: onCarSince, paid: !!d.paid_at } : null,
-      position,
-      partner_id: b.partner_id,
+      id: d.id, plate_text: d.plate_text, boot_number: d.boot_number,
+      property_id: d.property_id, property: d.property_id ? propName.get(d.property_id) ?? null : null,
+      status: d.status, applied_at: onCarSince, paid_at: d.paid_at, released_at: d.released_at,
+      applied_by: by ? by.name ?? by.email : null, applied_by_id: d.applied_by,
+      company: d.partner_id ? inp.partners[d.partner_id] ?? null : null,
+      dot: placementDot(d, now),
+      position: d.lock_lat != null && d.lock_lon != null ? { lat: d.lock_lat, lon: d.lock_lon } : null,
     };
   });
 
   for (const e of inp.emergencies) {
     if (olderThan(e.server_ts, T.EMERGENCY_H * 60, now)) continue;
-    const b = inp.boots.find((x) => x.id === e.boot_id);
-    needs.push({ key: `emergency:${e.boot_id}:${e.server_ts}`, severity: "amber", title: `Emergency release on ${b?.label ?? "a boot"}`, detail: e.reason ? `Reason: ${e.reason}. Review it.` : "Review it.", at: e.server_ts, action: { type: "boot", id: e.boot_id } });
+    const plate = e.plate_text ?? (e.deployment_id ? plateOf.get(e.deployment_id) : null);
+    needs.push({ key: `emergency:${e.deployment_id ?? "?"}:${e.server_ts}`, severity: "amber", title: `Emergency release on ${plate ?? "a car"}`, detail: e.reason ? `Reason: ${e.reason}. Review it.` : "Review it.", at: e.server_ts, action: e.deployment_id ? { type: "placement", id: e.deployment_id } : null });
   }
 
   // ── boot texts
@@ -180,14 +167,14 @@ export function buildOps(inp: OpsInput) {
     };
   });
 
-  // ── agents
-  const officers = inp.members.map((m) => {
-    const held = boots.filter((b) => b.holder?.id === m.id);
-    return { id: m.id, name: m.name ?? m.email, email: m.email, role: m.role, partner_id: m.partner_id, company: inp.partners[m.partner_id] ?? null, last_login_at: m.last_login_at, boots_held: held.length, on_cars: held.filter((b) => b.where === "car").length, on_shift: null };
-  });
+  // ── agents: the boots they put on cars that are still on
+  const officers = inp.members.map((m) => ({
+    id: m.id, name: m.name ?? m.email, email: m.email, role: m.role, partner_id: m.partner_id, company: inp.partners[m.partner_id] ?? null,
+    last_login_at: m.last_login_at, on_cars: open.filter((d) => d.applied_by === m.id).length,
+  }));
 
   // Red first, then amber; newest first inside each.
   needs.sort((a, b) => (a.severity === b.severity ? (ms(b.at) || 0) - (ms(a.at) || 0) : a.severity === "red" ? -1 : 1));
 
-  return { as_of: new Date(now).toISOString(), needs, boots, officers, cameras, properties };
+  return { as_of: new Date(now).toISOString(), needs, placements, officers, cameras, properties };
 }

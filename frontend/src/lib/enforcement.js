@@ -1,4 +1,4 @@
-// ── Enforcement: LotLogic's keyed boots on the main dashboard ─────
+// ── Enforcement: LotLogic's boot placements on the main dashboard ─────
 //
 // Gabe, 2026-11-15: "move the enforcement dashboard and scope it for only
 // victor and i at the emails of victor@lotlogicparking.com and
@@ -7,12 +7,17 @@
 // Gabe, 2026-11-16: "merge the lotlogic agent into the enforcement tab" and
 // "we want them to be able to view the properties that they are scoped into".
 // LotLogic's boot agents (partner_members of the "LotLogic" company) sign in
-// to the same dashboard and get the tab too, with their own boots and
-// properties; /agent now redirects here.
+// to the same dashboard and get the tab too, with their company's placements and
+// their properties; /agent now redirects here.
+//
+// Owner, 2026-12-14: "we shouldn't need to activate a keyed boot, we should just
+// be able to boot. They are not an assignable item; the enforcement officer just
+// needs an evidence trail." There is no boot registry: the record is the
+// placement (a boot_deployments row), and every boot carries the same pay QR.
 //
 // The page talks to the boot-portal edge function with the dashboard session
 // token. The function asks the backend who that token is: an admin on its own
-// BOOT_ADMIN_EMAILS list sees every boot, a team member sees what the portal's
+// BOOT_ADMIN_EMAILS list sees every placement, a team member sees what the portal's
 // own sign-in gives them. The checks below only decide whether the tab shows;
 // they are not the security boundary.
 // `scripts/enforcement.test.mjs` covers the pure half.
@@ -24,7 +29,7 @@ export const ENFORCEMENT_EMAILS = ['gabriel@lotlogicparking.com', 'victor@lotlog
 export const LOTLOGIC_COMPANY = 'LotLogic';
 export const BOOT_PORTAL_URL = `${SUPABASE_URL}/functions/v1/boot-portal`;
 
-/** One of the two LotLogic admins: every boot, the agents and the payments. */
+/** One of the two LotLogic admins: every placement, the agents and the payments. */
 export function isEnforcementAdmin(owner) {
   const email = typeof owner?.email === 'string' ? owner.email.trim().toLowerCase() : '';
   return owner?._role !== 'partner' && ENFORCEMENT_EMAILS.includes(email);
@@ -65,7 +70,7 @@ export function mapUrl(lat, lon) {
 
 const OPEN_DEPLOYMENT = ['locking', 'active', 'release_authorized'];
 const DEP_LABEL = {
-  locking: 'On a car', active: 'On a car', release_authorized: 'Paid, take it off',
+  locking: 'On the car', active: 'On the car', release_authorized: 'Released, take it off',
   unlocked: 'Removed', cancelled: 'Cancelled',
 };
 export function deploymentLabel(status) {
@@ -73,16 +78,6 @@ export function deploymentLabel(status) {
 }
 export function isOnCar(dep) {
   return !!dep && OPEN_DEPLOYMENT.includes(dep.status);
-}
-
-/** Summary tiles over the fleet list: every boot, the ones on a car, the released ones still to take off. */
-export function fleetSummary(boots) {
-  const list = Array.isArray(boots) ? boots : [];
-  return {
-    total: list.length,
-    onCar: list.filter(b => OPEN_DEPLOYMENT.includes(b.deployment_status)).length,
-    toRemove: list.filter(b => b.deployment_status === 'release_authorized').length,
-  };
 }
 
 /** A property's address on Google Maps, or null without one. */
@@ -110,10 +105,14 @@ export async function portal(route, { method = 'GET', body, query } = {}) {
   return data;
 }
 
-/** Upload a photo or signature for a boot; returns the stored path the lock/emergency call wants. */
-export async function uploadBootFile(bootId, blob, kind) {
-  const contentType = blob.type || (kind === 'signature' ? 'image/png' : 'image/jpeg');
-  const { upload_url, photo_path } = await portal('photo-url', { method: 'POST', body: { boot_id: bootId, content_type: contentType, kind } });
+/**
+ * Upload a photo or signature; returns the stored path the lock/cash/emergency call wants. "lock" (the wide photo)
+ * and "signature" (the agent's) are for a new placement, so no deployment id; "motorist" and "emergency" belong to one.
+ */
+export async function uploadPlacementFile(blob, kind, deploymentId = null) {
+  const contentType = blob.type || (kind === 'signature' || kind === 'motorist' ? 'image/png' : 'image/jpeg');
+  const body = { content_type: contentType, kind, ...(deploymentId ? { deployment_id: deploymentId } : {}) };
+  const { upload_url, photo_path } = await portal('photo-url', { method: 'POST', body });
   const res = await fetch(upload_url, { method: 'PUT', headers: { 'Content-Type': contentType, 'x-upsert': 'false' }, body: blob });
   if (!res.ok) throw new PortalError(res.status, 'upload_failed', 'The photo did not upload. Try again.');
   return photo_path;
@@ -138,7 +137,7 @@ export function meters(m) {
   return m < 10000 ? `${(m / 1000).toFixed(1)} km` : `${Math.round(m / 1000)} km`;
 }
 
-/** Where a boot was, in words: the property it was at, or how far from the nearest one. */
+/** Where a boot was placed, in words: the property it was at, or how far from the nearest one. */
 export function placeLine(p) {
   if (!p?.gps) return 'No GPS recorded';
   const g = p.geo;
