@@ -457,25 +457,26 @@ function buildOpsInput(now: Date, residents: ResidentRow[], guests: GuestRow[], 
   const c = clock(now);
   const LL = PARTNERS.lotlogic.id;
   const M = PROPERTIES.mayfield, P = PROPERTIES.plaza, S = PROPERTIES.stevensons;
+  // Keyed boots: a number and a key, no electronics (admin-ops ops.ts BootRow).
   const boot = (n: number, label: string, o: Row = {}): any => ({
     id: uid(7, n), label, qr_code: ['K7M2Q9XA', 'P4H8T2NW', 'W8N5B3YT', 'H6Q2M9RC', 'D2F7J4QK'][n - 1] ?? null, partner_id: LL,
-    state: 0, flags: 0, battery_pct: 80, csq: 21, lat: null, lon: null, fix_at: null, last_report_at: c.ago(4 * MIN),
-    deployment_id: null, deployment_status: null, plate_text: null, fault: false, tamper: false, report_overdue: false, release_stuck: false,
-    assigned_member_id: null, pending_cmd: null, pending_status: null, pending_since: null, stored_at: null, ...o,
+    deployment_id: null, deployment_status: null, plate_text: null, assigned_member_id: null, stored_at: null, ...o,
   });
   const passes: Record<string, number> = {};
   for (const r of residents) if (r.status === 'approved') passes[r.property_id] = (passes[r.property_id] ?? 0) + 1;
   for (const g of guests) if (g.status === 'active') passes[g.property_id] = (passes[g.property_id] ?? 0) + 1;
   return {
     boots: [
-      boot(1, 'Boot 01', { battery_pct: 86, assigned_member_id: AGENT.member_id, lat: 35.2271, lon: -80.8431, fix_at: c.ago(4 * MIN) }),
-      boot(2, 'Boot 02', { battery_pct: 71, assigned_member_id: AGENT.member_id, deployment_id: uid(8, 2), deployment_status: 'active', plate_text: 'KMD4821', last_report_at: c.ago(150 * MIN) }),
-      boot(3, 'Boot 03', { battery_pct: 64, stored_at: c.ago(26 * HOUR), last_report_at: c.ago(26 * HOUR) }),
-      boot(4, 'Boot 04', { battery_pct: 70, state: 3, fault: true, last_report_at: c.ago(12 * MIN) }),
-      boot(5, 'Boot 05', { battery_pct: 17, assigned_member_id: uid(6, 2), last_report_at: c.ago(9 * MIN) }),
+      boot(1, 'Boot 01', { assigned_member_id: AGENT.member_id }),
+      boot(2, 'Boot 02', { assigned_member_id: AGENT.member_id, deployment_id: uid(8, 2), deployment_status: 'active', plate_text: 'KMD4821' }),
+      boot(3, 'Boot 03', { stored_at: c.ago(26 * HOUR) }),
+      // Paid 40 minutes ago and still on the car: an agent has to take it off (a "Needs you"). No property, so no property's counts change.
+      boot(4, 'Boot 04', { deployment_id: uid(8, 4), deployment_status: 'release_authorized', plate_text: 'RHT3307' }),
+      boot(5, 'Boot 05', { assigned_member_id: uid(6, 2) }),
     ],
     deployments: [
       { id: uid(8, 2), boot_id: uid(7, 2), property_id: M.id, status: 'active', plate_text: 'KMD4821', applied_at: c.ago(150 * MIN), lock_confirmed_at: c.ago(148 * MIN), paid_at: null, lock_lat: M.lat, lock_lon: M.lng },
+      { id: uid(8, 4), boot_id: uid(7, 4), property_id: null, status: 'release_authorized', plate_text: 'RHT3307', applied_at: c.ago(5 * HOUR), lock_confirmed_at: c.ago(5 * HOUR), paid_at: c.ago(40 * MIN), lock_lat: null, lock_lon: null },
     ],
     members: [
       { id: AGENT.member_id, partner_id: LL, name: AGENT.name, email: AGENT.email, role: 'driver', last_login_at: c.ago(3 * HOUR) },
@@ -790,17 +791,17 @@ function buildBootPortal(now: Date, who: Who): World['boots'] {
   const me = admin
     ? { member_id: null, partner_id: null, role: 'admin', name: 'Gabe', email: OWNERS.admin.email, company: 'LotLogic', lotlogic: true }
     : { member_id: AGENT.member_id, partner_id: PARTNERS.lotlogic.id, role: 'driver', name: AGENT.name, email: AGENT.email, company: 'LotLogic' };
+  // GET /boots: keyed boots only, the car each is on (boot-portal listBoots).
   const row = (n: number, label: string, o: Row = {}) => ({
-    id: uid(7, n), label, qr_code: ['K7M2Q9XA', 'P4H8T2NW', 'W8N5B3YT', 'H6Q2M9RC', 'D2F7J4QK'][n - 1], state: 0, battery_pct: 80, low_battery: false, online: true,
-    last_report_at: c.ago(4 * MIN), fault: false, tamper: false, stored_at: null, deployment_id: null, deployment_status: null, plate_text: null,
-    pending_cmd: null, pending_status: null, pending_purpose: null, ...o,
+    id: uid(7, n), label, qr_code: ['K7M2Q9XA', 'P4H8T2NW', 'W8N5B3YT', 'H6Q2M9RC', 'D2F7J4QK'][n - 1], partner_id: PARTNERS.lotlogic.id,
+    deployment_id: null, deployment_status: null, plate_text: null, stored_at: null, ...o,
   });
   const all = [
-    row(1, 'Boot 01', { battery_pct: 86 }),
-    row(2, 'Boot 02', { battery_pct: 71, deployment_id: uid(8, 2), deployment_status: 'active', plate_text: 'KMD4821', last_report_at: c.ago(150 * MIN) }),
-    row(3, 'Boot 03', { battery_pct: 64, stored_at: c.ago(26 * HOUR), last_report_at: c.ago(26 * HOUR) }),
-    row(4, 'Boot 04', { battery_pct: 70, state: 3, fault: true, last_report_at: c.ago(12 * MIN) }),
-    row(5, 'Boot 05', { battery_pct: 17, low_battery: true, last_report_at: c.ago(9 * MIN) }),
+    row(1, 'Boot 01'),
+    row(2, 'Boot 02', { deployment_id: uid(8, 2), deployment_status: 'active', plate_text: 'KMD4821' }),
+    row(3, 'Boot 03', { stored_at: c.ago(26 * HOUR) }),
+    row(4, 'Boot 04', { deployment_id: uid(8, 4), deployment_status: 'release_authorized', plate_text: 'RHT3307' }),
+    row(5, 'Boot 05'),
   ];
   return {
     me, admin,
@@ -1544,7 +1545,7 @@ function answerAdminOps(world: World, method: string, rest: string[], body: any)
 function answerBootPortal(world: World, method: string, route: string, q: URLSearchParams): { reply: Reply; handledBy: string | null } {
   const b = world.boots;
   const no = (status: number, error: string, message: string): Reply => ({ status, json: { ok: false, error, message } });
-  if (method !== 'GET') return { reply: ok({}), handledBy: null };          // placing, opening and paying live in agent.spec.ts's own fake
+  if (method !== 'GET') return { reply: ok({}), handledBy: null };          // placing, cash and removing live in agent.spec.ts's own fake
   if (route === 'boots') return { reply: ok({ ok: true, me: b.me, boots: b.boots }), handledBy: 'boot-portal.boots' };
   if (route === 'properties') {
     // pause_gate.ts annotatePauses: the running pause's effective end, or null; a failed read says so instead.
@@ -1561,13 +1562,14 @@ function answerBootPortal(world: World, method: string, route: string, q: URLSea
     const dep = row.deployment_id ? {
       id: row.deployment_id, status: row.deployment_status, plate_text: row.plate_text, plate_state: 'NC', property: PROPERTIES.mayfield.name, vehicle: 'Black Nissan Altima',
       fee_cents: 25000, applied_at: clock(world.now).ago(150 * MIN), lock_confirmed_at: clock(world.now).ago(148 * MIN), driver_signed_name: AGENT.name,
+      ...(row.deployment_status === 'release_authorized' ? { release_reason: 'paid', paid_at: clock(world.now).ago(40 * MIN), paid_amount_cents: 25000, released_at: clock(world.now).ago(40 * MIN) } : {}),
       driver_signed_at: clock(world.now).ago(150 * MIN), photo_url: photo('boot', row.plate_text), signature_url: photo('signature', 'dana'), notes: 'Location: Building C, row 2',
     } : null;
     return {
       reply: ok({
         ok: true, me: b.me,
-        boot: { id: row.id, label: row.label, qr_code: row.qr_code, state: row.state, battery_pct: row.battery_pct, last_report_at: row.last_report_at, stored_at: row.stored_at, poll_s: 60 },
-        deployment: dep, emergency_reasons: { police_fire_ems: 'Police, fire or EMS ordered the car moved', medical: 'Medical emergency', other: 'Other' }, commands: [],
+        boot: { id: row.id, label: row.label, qr_code: row.qr_code, stored_at: row.stored_at },
+        deployment: dep, emergency_reasons: { police_fire_ems: 'Police, fire or EMS ordered the car moved', medical: 'Medical emergency', other: 'Other' },
       }),
       handledBy: 'boot-portal.boot',
     };

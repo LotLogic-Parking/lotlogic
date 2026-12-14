@@ -1,9 +1,9 @@
-// Tests for frontend/src/lib/enforcement.js - the Smart Boot fleet page's pure half.
+// Tests for frontend/src/lib/enforcement.js - the keyed boot fleet page's pure half.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  addressMapUrl, ago, batteryTone, bootFlags, canSeeEnforcement, commandLabel, dataUrlToBlob, deploymentLabel,
-  fleetSummary, isEnforcementAdmin, isLotLogicAgent, isOnCar, mapUrl, money, stateLabel,
+  addressMapUrl, ago, canSeeEnforcement, dataUrlToBlob, deploymentLabel,
+  fleetSummary, isEnforcementAdmin, isLotLogicAgent, isOnCar, mapUrl, money,
 } from '../src/lib/enforcement.js';
 
 const NOW = new Date('2026-11-15T15:00:00Z').getTime();
@@ -43,14 +43,6 @@ test('addressMapUrl and dataUrlToBlob', () => {
   assert.equal(b.size, 4);
 });
 
-test('stateLabel and commandLabel', () => {
-  assert.deepEqual([0, 1, 2, 3, null].map(stateLabel), ['Locked', 'Open', 'Open', 'Stuck', 'Unknown']);
-  assert.equal(commandLabel(2), 'Lock');
-  assert.equal(commandLabel(80), 'Setup Wi-Fi');
-  assert.equal(commandLabel(99), 'Command 99');
-  assert.equal(commandLabel(null), '');
-});
-
 test('ago: short relative times, "never" without one', () => {
   assert.equal(ago('2026-11-15T14:59:40Z', NOW), 'just now');
   assert.equal(ago('2026-11-15T14:56:00Z', NOW), '4 m ago');
@@ -59,34 +51,27 @@ test('ago: short relative times, "never" without one', () => {
   assert.equal(ago(null, NOW), 'never');
 });
 
-test('bootFlags: worst first; Boot 02 as it reports today', () => {
-  const boot02 = { battery_pct: 17, low_battery: true, tamper: true, fault: false, online: false };
-  assert.deepEqual(bootFlags(boot02).map(f => f.key), ['tamper', 'battery', 'offline']);
-  assert.deepEqual(bootFlags({ online: true }), []);
-  assert.deepEqual(bootFlags({ fault: true, online: true }).map(f => f.tone), ['bad']);
-});
-
-test('batteryTone, money, mapUrl, deploymentLabel, isOnCar', () => {
-  assert.deepEqual([17, 40, 93, null].map(batteryTone), ['bad', 'warn', 'ok', 'muted']);
+test('money, mapUrl, deploymentLabel, isOnCar', () => {
   assert.equal(money(27500), '$275');
   assert.equal(money(150), '$1.50');
   assert.equal(money(null), '—');
   assert.equal(mapUrl(35.37, -80.8), 'https://www.google.com/maps?q=35.37,-80.8');
   assert.equal(mapUrl(null, 1), null);
-  assert.equal(deploymentLabel('release_authorized'), 'Paid, releasing');
+  assert.deepEqual(['active', 'release_authorized', 'unlocked', 'cancelled'].map(deploymentLabel),
+    ['On a car', 'Paid, take it off', 'Removed', 'Cancelled']);
   assert.equal(isOnCar({ status: 'active' }), true);
   assert.equal(isOnCar({ status: 'unlocked' }), false);
   assert.equal(isOnCar(null), false);
 });
 
-test('fleetSummary: totals, on a car, needing attention, online', () => {
+test('fleetSummary: every boot, on a car, released and still to take off', () => {
   const s = fleetSummary([
-    { deployment_status: 'active', online: true },
-    { low_battery: true, tamper: true, online: false },
-    { fault: true, online: false },
+    { deployment_status: 'active' },
+    { deployment_status: 'release_authorized' },
+    { deployment_status: null },
   ]);
-  assert.deepEqual(s, { total: 3, onCar: 1, attention: 2, online: 1 });
-  assert.deepEqual(fleetSummary(null), { total: 0, onCar: 0, attention: 0, online: 0 });
+  assert.deepEqual(s, { total: 3, onCar: 2, toRemove: 1 });
+  assert.deepEqual(fleetSummary(null), { total: 0, onCar: 0, toRemove: 0 });
 });
 
 import { meters, paymentFlags, paymentsSummary, placeLine } from '../src/lib/enforcement.js';
@@ -106,6 +91,11 @@ test('paymentFlags: what needs a look on a payment', () => {
   assert.deepEqual(paymentFlags({ kind: 'boot', square: { fee_cents: null, refunded_cents: 0 }, placement: OFF }).map(f => f.key), ['off', 'nofee']);
   assert.deepEqual(paymentFlags({ kind: 'boot', square: null, placement: { gps: null }, not_in_square: true }).map(f => f.key), ['nosquare', 'nogps']);
   assert.deepEqual(paymentFlags({ kind: 'other', square: { fee_cents: 3, refunded_cents: 0 }, placement: null }).map(f => f.key), ['other']);
+  // cash taken by an agent; and cash plus a card checkout that went through too
+  const cash = { ...AT, release_reason: 'cash', cash_received_by: 'Sam Lee' };
+  assert.deepEqual(paymentFlags({ kind: 'boot', square: null, cash: true, placement: cash }).map(f => f.label), ['Cash to Sam Lee']);
+  assert.deepEqual(paymentFlags({ kind: 'boot', square: { status: 'COMPLETED', fee_cents: 755, refunded_cents: 0 }, placement: cash }).map(f => f.key), ['twice']);
+  assert.equal(paymentFlags({ kind: 'boot', square: { status: 'COMPLETED', fee_cents: 755, refunded_cents: 0 }, placement: cash })[0].label, 'Paid in cash and by card: refund one');
 });
 
 test('paymentsSummary: boot payments only, Square numbers first', () => {
@@ -158,39 +148,4 @@ test('agentStatus and agentCoverage', () => {
   assert.equal(agentCoverage({ role: 'driver', properties: [{ name: 'A' }, { name: 'B' }] }), 'A, B');
   assert.equal(agentCoverage({ role: 'driver', properties: [] }), 'No properties: cannot boot anywhere');
   assert.equal(agentRoleLabel('dispatcher'), 'Dispatcher');
-});
-
-// ── Sensor puck audio ──
-import { audioQuery, clipLevel, clipStartAt, etDayStart, triggerLabel, triggerPct, triggerTone } from '../src/lib/enforcement.js';
-
-test('audio: trigger labels and tones', () => {
-  assert.equal(triggerLabel('talking'), 'Talking');
-  assert.equal(triggerLabel('motion'), 'Motion');
-  assert.equal(triggerLabel('weird'), 'Clip');
-  assert.equal(triggerTone('motion'), 'bad');
-  assert.equal(triggerTone('test'), 'muted');
-});
-
-test('audio: playback starts 2 s before the trigger; marker as a percent', () => {
-  assert.equal(clipStartAt({ trigger_at_s: 10 }), 8);
-  assert.equal(clipStartAt({ trigger_at_s: 1 }), 0);
-  assert.equal(clipStartAt({}), 0);
-  assert.equal(triggerPct({ trigger_at_s: 15, seconds: 30 }), 50);
-  assert.equal(triggerPct({ trigger_at_s: 10, seconds: 0 }), null);
-});
-
-test('audio: level and Charlotte day boundaries', () => {
-  assert.equal(clipLevel(-56), 'about 64 dB');
-  assert.equal(clipLevel(null), '');
-  assert.equal(etDayStart('2026-11-30'), '2026-11-30T05:00:00.000Z');   // EST
-  assert.equal(etDayStart('2026-07-01'), '2026-07-01T04:00:00.000Z');   // EDT
-  assert.equal(etDayStart('2026-11-30', 1), '2026-12-01T05:00:00.000Z');
-  assert.equal(etDayStart('nope'), null);
-});
-
-test('audio: filter form to GET /audio query', () => {
-  assert.deepEqual(audioQuery({}), { limit: '100' });
-  assert.deepEqual(audioQuery({ bootId: 'b1', trigger: 'talking', from: '2026-11-29', to: '2026-11-30' }), {
-    limit: '100', boot_id: 'b1', trigger: 'talking', since: '2026-11-29T05:00:00.000Z', until: '2026-12-01T05:00:00.000Z',
-  });
 });

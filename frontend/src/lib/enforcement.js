@@ -1,4 +1,4 @@
-// ── Enforcement: the Smart Boot fleet on the main dashboard ───────
+// ── Enforcement: LotLogic's keyed boots on the main dashboard ─────
 //
 // Gabe, 2026-11-15: "move the enforcement dashboard and scope it for only
 // victor and i at the emails of victor@lotlogicparking.com and
@@ -42,21 +42,6 @@ export function canSeeEnforcement(owner, viewAs = null) {
   return isEnforcementAdmin(owner) || isLotLogicAgent(owner);
 }
 
-// What the boot reports (boot-report: 0 locked, 1 and 2 open, 3 stuck).
-export function stateLabel(state, model) {
-  if (model === 'boot_00') return 'Combination lock';
-  if (model === 'keyed') return 'Key lock';
-  if (state === 0) return 'Locked';
-  if (state === 1 || state === 2) return 'Open';
-  if (state === 3) return 'Stuck';
-  return 'Unknown';
-}
-
-const CMD_LABEL = { 1: 'Unlock', 2: 'Lock', 3: 'Pulse test', 16: 'Clear tamper', 32: 'Test mode', 80: 'Setup Wi-Fi' };
-export function commandLabel(cmd) {
-  return CMD_LABEL[cmd] || (cmd == null ? '' : `Command ${cmd}`);
-}
-
 /** "just now", "4 m ago", "3 h ago", "2 d ago"; "never" without a time. */
 export function ago(iso, now = Date.now()) {
   const t = iso ? new Date(iso).getTime() : NaN;
@@ -70,24 +55,6 @@ export function ago(iso, now = Date.now()) {
   return `${Math.round(h / 24)} d ago`;
 }
 
-/** Chips for what needs a person, worst first. */
-export function bootFlags(b) {
-  const out = [];
-  if (b?.fault) out.push({ key: 'fault', label: 'Fault', tone: 'bad' });
-  if (b?.tamper) out.push({ key: 'tamper', label: 'Tamper', tone: 'bad' });
-  if (b?.lock_refused_battery) out.push({ key: 'refused', label: 'Lock refused: battery', tone: 'bad' });
-  if (b?.low_battery) out.push({ key: 'battery', label: 'Low battery', tone: 'warn' });
-  if (b && b.online === false && b.model !== 'keyed') out.push({ key: 'offline', label: 'Offline', tone: 'warn' }); // a keyed boot never connects
-  return out;
-}
-
-export function batteryTone(pct) {
-  if (typeof pct !== 'number') return 'muted';
-  if (pct < 25) return 'bad';
-  if (pct < 50) return 'warn';
-  return 'ok';
-}
-
 export function money(cents) {
   return typeof cents === 'number' && Number.isFinite(cents) ? `$${(cents / 100).toFixed(cents % 100 ? 2 : 0)}` : '—';
 }
@@ -96,68 +63,10 @@ export function mapUrl(lat, lon) {
   return typeof lat === 'number' && typeof lon === 'number' ? `https://www.google.com/maps?q=${lat},${lon}` : null;
 }
 
-// ── Sensor puck audio clips (boot-portal GET /audio, POST /audio-url) ──
-// A clip is 30 s: about 10 s before the trigger and 20 s after. Links last 5 minutes and every play or
-// download is logged server-side, so the page asks for a link only when someone presses Play or Download.
-
-const TRIGGER_LABEL = { motion: 'Motion', talking: 'Talking', loud: 'Loud', test: 'Test', unknown: 'Clip' };
-export function triggerLabel(t) {
-  return TRIGGER_LABEL[t] || 'Clip';
-}
-export function triggerTone(t) {
-  return t === 'motion' || t === 'talking' || t === 'loud' ? 'bad' : 'muted';
-}
-
-/** Where playback starts: 2 s before the trigger, so the moment itself is heard. */
-export function clipStartAt(clip) {
-  const t = Number(clip?.trigger_at_s);
-  return Number.isFinite(t) ? Math.max(0, t - 2) : 0;
-}
-
-/** The trigger's place on the clip's timeline, 0-100 (%), or null. */
-export function triggerPct(clip) {
-  const t = Number(clip?.trigger_at_s), len = Number(clip?.seconds);
-  if (!Number.isFinite(t) || !Number.isFinite(len) || len <= 0) return null;
-  return Math.max(0, Math.min(100, (t / len) * 100));
-}
-
-/** "about 64 dB" from the loudest block's dBFS (a rough sound level), or ''. */
-export function clipLevel(maxDbfs) {
-  return typeof maxDbfs === 'number' ? `about ${maxDbfs + 120} dB` : '';
-}
-
-/** Midnight in Charlotte (America/New_York) on a yyyy-mm-dd day, as an ISO time; plus `days`. */
-export function etDayStart(day, days = 0) {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day || '');
-  if (!m) return null;
-  const utcNoon = Date.UTC(+m[1], +m[2] - 1, +m[3] + days, 12);
-  const etHour = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: 'numeric', hourCycle: 'h23' })
-    .format(new Date(utcNoon)));
-  const offsetH = 12 - etHour;   // 5 in winter, 4 in summer
-  return new Date(Date.UTC(+m[1], +m[2] - 1, +m[3] + days, offsetH)).toISOString();
-}
-
-/** GET /audio's query from the filter form. `to` includes the whole day. */
-export function audioQuery({ bootId = '', from = '', to = '', trigger = '' } = {}) {
-  const q = { limit: '100' };
-  if (bootId) q.boot_id = bootId;
-  if (trigger) q.trigger = trigger;
-  const since = etDayStart(from), until = etDayStart(to, 1);
-  if (since) q.since = since;
-  if (until) q.until = until;
-  return q;
-}
-
-/** Ask for a 5-minute link to a clip (logged as a play or a download). */
-export async function clipLink(clipId, action = 'play') {
-  const r = await portal('audio-url', { method: 'POST', body: { clip_id: clipId, action } });
-  return r.url;
-}
-
 const OPEN_DEPLOYMENT = ['locking', 'active', 'release_authorized'];
 const DEP_LABEL = {
-  locking: 'Locking', active: 'On a car', release_authorized: 'Paid, releasing',
-  unlocked: 'Released', cancelled: 'Cancelled',
+  locking: 'On a car', active: 'On a car', release_authorized: 'Paid, take it off',
+  unlocked: 'Removed', cancelled: 'Cancelled',
 };
 export function deploymentLabel(status) {
   return DEP_LABEL[status] || status || '';
@@ -166,14 +75,13 @@ export function isOnCar(dep) {
   return !!dep && OPEN_DEPLOYMENT.includes(dep.status);
 }
 
-/** Summary tiles over the fleet list. */
+/** Summary tiles over the fleet list: every boot, the ones on a car, the released ones still to take off. */
 export function fleetSummary(boots) {
   const list = Array.isArray(boots) ? boots : [];
   return {
     total: list.length,
     onCar: list.filter(b => OPEN_DEPLOYMENT.includes(b.deployment_status)).length,
-    attention: list.filter(b => bootFlags(b).some(f => f.tone === 'bad' || f.key === 'battery')).length,
-    online: list.filter(b => b.online).length,
+    toRemove: list.filter(b => b.deployment_status === 'release_authorized').length,
   };
 }
 
@@ -252,7 +160,7 @@ export function paymentFlags(row) {
   if (row?.kind === 'other') f.push({ key: 'other', label: 'Not a boot payment', tone: 'muted' });
   if (p && !p.gps) f.push({ key: 'nogps', label: 'No GPS', tone: 'warn' });
   if (p?.gps && p.geo && !p.geo.at_property) f.push({ key: 'off', label: 'Off property', tone: 'warn' });
-  if (p?.property_mismatch) f.push({ key: 'mismatch', label: "GPS differs from the driver's property", tone: 'warn' });
+  if (p?.property_mismatch) f.push({ key: 'mismatch', label: "GPS differs from the agent's property", tone: 'warn' });
   if (row?.square && row.square.fee_cents == null) f.push({ key: 'nofee', label: 'Square fee not reported yet', tone: 'muted' });
   if (row?.square?.refunded_cents > 0) f.push({ key: 'refund', label: 'Refunded', tone: 'warn' });
   return f;

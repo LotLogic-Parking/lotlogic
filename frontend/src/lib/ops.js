@@ -37,13 +37,12 @@ export function tiles(data) {
   const working = props.filter((p) => p.working).length;
   const reporting = cams.filter((c) => !c.silent).length;
   const onCars = boots.filter((b) => b.where === 'car').length;
-  const silent = boots.filter((b) => b.silent).length;
   return [
     { key: 'properties', label: 'Properties working', value: `${working} / ${props.length}`, tone: props.length && working === props.length ? 'good' : props.length ? 'bad' : 'neutral' },
     { key: 'cameras', label: 'Cameras reporting', value: `${reporting} / ${cams.length}`, tone: cams.length && reporting === cams.length ? 'good' : cams.length ? 'bad' : 'neutral' },
     {
-      key: 'boots', label: 'Boots on cars', value: String(onCars), tone: silent ? 'warn' : 'neutral',
-      sub: `${boots.filter((b) => b.where === 'agent').length} with agents · ${boots.filter((b) => b.where === 'unassigned').length} unassigned · ${silent} not checking in`,
+      key: 'boots', label: 'Boots on cars', value: String(onCars), tone: 'neutral',
+      sub: `${boots.filter((b) => b.where === 'agent').length} with agents · ${boots.filter((b) => b.where === 'unassigned').length} unassigned`,
     },
     { key: 'agents', label: 'Agents', value: String(officers.length), tone: 'neutral', sub: `${officers.filter((o) => o.boots_held > 0).length} holding boots` },
   ];
@@ -54,12 +53,10 @@ export const WHERE_LABEL = { car: 'On a car', agent: 'With agent', unassigned: '
 /** One line under a boot's label saying where it is. */
 export function bootLine(b) {
   if (b?.where === 'car' && b.car) return `On ${b.car.plate || 'a car'}${b.car.property ? ` at ${b.car.property}` : ''}${b.car.paid ? ' · paid' : ''}`;
-  if (b?.where === 'storage') return 'Closed for storage, switched off';
+  if (b?.where === 'storage') return 'In storage, ready';
   if (b?.where === 'agent') return `With ${b.holder?.name || 'an agent'}`;
   return 'Nobody holds it';
 }
-
-export const LOCK_LABEL = { 0: 'Locked', 1: 'Open', 2: 'Open', 3: 'Fault' };
 
 /** Agents a boot can go to: same company, not the current holder. */
 export function assignable(boot, officers) {
