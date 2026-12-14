@@ -74,11 +74,11 @@ dd.mono{font-family:var(--mono);letter-spacing:.08em}
 </div></header>
 
 <main><div class="wrap">
-  <!-- 1. the code on the boot's sticker (the QR code opens this page with it filled in) -->
+  <!-- 1. the plate: every boot carries the same QR code to this page, and the plate finds the car -->
   <form id="enter" class="step" novalidate>
-    <label for="code">BOOT CODE</label>
-    <p class="hint">Scan the QR code on the boot, or type the 8-character code printed under it.</p>
-    <input id="code" class="big" name="code" inputmode="text" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="········" aria-describedby="err">
+    <label for="plate">LICENSE PLATE</label>
+    <p class="hint">Enter the plate of the booted car exactly as it reads, letters and numbers only.</p>
+    <input id="plate" class="big" name="plate" inputmode="text" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="ABC1234" aria-describedby="err">
     <p id="err" class="err" role="alert"></p>
     <button id="find" class="primary" type="submit" disabled>Find my vehicle</button>
   </form>
@@ -92,7 +92,7 @@ dd.mono{font-family:var(--mono);letter-spacing:.08em}
         <dt>Plate</dt><dd id="vPlate" class="mono"></dd>
         <dt id="vVehicleL">Vehicle</dt><dd id="vVehicle"></dd>
         <dt id="vPropL">Location</dt><dd id="vProp"></dd>
-        <dt>Boot</dt><dd id="vBoot"></dd>
+        <dt id="vBootL">Boot</dt><dd id="vBoot"></dd>
       </dl>
       <p id="cardText" hidden></p>
     </div>
@@ -121,7 +121,7 @@ dd.mono{font-family:var(--mono);letter-spacing:.08em}
     </div>
 
     <p id="help" class="small"></p>
-    <button id="again" class="ghost" type="button">Wrong vehicle? Enter another code</button>
+    <button id="again" class="ghost" type="button">Wrong vehicle? Enter another plate</button>
   </section>
 </div></main>
 <script>
@@ -129,17 +129,16 @@ dd.mono{font-family:var(--mono);letter-spacing:.08em}
 // The API is the boot-pay edge function (supabase/functions/boot-pay/index.ts).
 const BOOT_PAY = 'https://nzdkoouoaedbbccraoti.supabase.co/functions/v1/boot-pay';
 const POLL_MS = 5000;
-const CODE_LEN = 8;
 
 const $ = id => document.getElementById(id);
-const codeIn = $('code'), nameIn = $('name');
-let current = null;   // the code being shown
+const plateIn = $('plate'), nameIn = $('name');
+let current = null;   // the id of the placement being shown
 let view = null;      // the last GET answer for it
 let timer = null;
 let paidReturn = false;
 let signature = null; // PNG data URL from the pad
 
-const cleanCode = v => String(v || '').toUpperCase().replace(/[^2-9A-HJ-NP-Z]/g, '').slice(0, CODE_LEN);
+const cleanPlate = v => String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10);
 const money = (cents, cur) => (cents / 100).toLocaleString('en-US', { style: 'currency', currency: cur || 'USD' });
 
 function show(id) { for (const s of ['enter', 'booted']) $(s).hidden = s !== id; }
@@ -152,32 +151,35 @@ async function api(query, init) {
 }
 const post = (body) => api('', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 
-// ── 1. code ─────────────────────────────────────────────
-codeIn.addEventListener('input', () => {
-  const c = cleanCode(codeIn.value);
-  if (codeIn.value !== c) codeIn.value = c;
-  $('find').disabled = c.length !== CODE_LEN;
-  $('err').textContent = ''; codeIn.removeAttribute('aria-invalid');
+// ── 1. plate ────────────────────────────────────────────
+const plateOk = p => p.length >= 2;
+plateIn.addEventListener('input', () => {
+  const p = cleanPlate(plateIn.value);
+  if (plateIn.value !== p) plateIn.value = p;
+  $('find').disabled = !plateOk(p);
+  $('err').textContent = ''; plateIn.removeAttribute('aria-invalid');
 });
-function codeFail(msg) {
-  $('err').textContent = msg; codeIn.setAttribute('aria-invalid', 'true');
-  show('enter'); codeIn.focus(); codeIn.select();
+function findFail(msg) {
+  $('err').textContent = msg; plateIn.setAttribute('aria-invalid', 'true');
+  show('enter'); plateIn.focus(); plateIn.select();
 }
-$('enter').addEventListener('submit', e => { e.preventDefault(); const c = cleanCode(codeIn.value); if (c.length === CODE_LEN) load(c, true); });
+$('enter').addEventListener('submit', e => { e.preventDefault(); const p = cleanPlate(plateIn.value); if (plateOk(p)) load('plate=' + encodeURIComponent(p), true); });
 
 // ── 2. the vehicle ──────────────────────────────────────
-async function load(code, fromInput) {
+// query: "plate=..." from the form, or "d=<id>" when coming back (from Square, or a reload).
+async function load(query, fromInput) {
   const btn = $('find'); if (fromInput) { btn.disabled = true; btn.textContent = 'Finding…'; }
   try {
-    const v = await api('code=' + encodeURIComponent(code));
-    current = code; view = v;
-    history.replaceState(null, '', '/?c=' + code + (paidReturn ? '&paid=1' : ''));
+    const v = await api(query);
+    current = v.id; view = v;
+    history.replaceState(null, '', '/?d=' + v.id + (paidReturn ? '&paid=1' : ''));
     render();
   } catch (e) {
-    if (e.status === 404) codeFail("That code doesn't match a boot. Check the sticker on the boot and try again.");
-    else codeFail("We couldn't check that code right now. Check your signal and try again.");
-  } finally { btn.textContent = 'Find my vehicle'; btn.disabled = cleanCode(codeIn.value).length !== CODE_LEN; }
+    if (e.status === 404) findFail("No boot is on a car with that plate. Check the plate and try again, or call the number on the boot.");
+    else findFail("We couldn't look that up right now. Check your signal and try again.");
+  } finally { btn.textContent = 'Find my vehicle'; btn.disabled = !plateOk(cleanPlate(plateIn.value)); }
 }
+const reload = () => api('d=' + encodeURIComponent(current));
 
 function render() {
   const v = view;
@@ -186,18 +188,10 @@ function render() {
   const phone = v.company && v.company.phone;
   $('help').textContent = phone ? `Questions? Call ${phone}.` : '';
   $('signBox').hidden = true; $('payBox').hidden = true;
-  if (v.status === 'not_deployed') {
-    card.className = 'card'; $('cardKicker').textContent = 'NOTHING TO PAY';
-    $('cardTitle').textContent = 'This boot is not on a vehicle';
-    $('facts').hidden = true;
-    $('cardText').hidden = false; $('cardText').textContent = 'If a boot is on your car, use the code on its sticker.';
-    stopPoll(); return;
-  }
-  $('facts').hidden = false;
   $('vPlate').textContent = v.plate;
   $('vVehicle').textContent = v.vehicle || ''; $('vVehicle').hidden = $('vVehicleL').hidden = !v.vehicle;
   $('vProp').textContent = v.property || ''; $('vProp').hidden = $('vPropL').hidden = !v.property;
-  $('vBoot').textContent = (v.boot && v.boot.label) || '';
+  $('vBoot').textContent = v.boot_number ? 'No. ' + v.boot_number : ''; $('vBoot').hidden = $('vBootL').hidden = !v.boot_number;
   $('cardText').hidden = true;
 
   const unpaid = (v.status === 'active' || v.status === 'locking') && !v.paid;
@@ -236,7 +230,7 @@ function render() {
 function startPoll() {
   if (timer) return;
   timer = setInterval(async () => {
-    try { view = await api('code=' + encodeURIComponent(current)); render(); } catch (_) { /* retried next tick */ }
+    try { view = await reload(); render(); } catch (_) { /* retried next tick */ }
   }, POLL_MS);
 }
 function stopPoll() { if (timer) { clearInterval(timer); timer = null; } }
@@ -290,8 +284,8 @@ $('signBox').addEventListener('submit', async e => {
   if ($('sign').disabled) return;
   const btn = $('sign'); btn.disabled = true; btn.textContent = 'Saving…'; $('signErr').textContent = '';
   try {
-    await post({ code: current, action: 'sign', name: nameIn.value.trim(), signature });
-    view = await api('code=' + encodeURIComponent(current)); render();
+    await post({ d: current, action: 'sign', name: nameIn.value.trim(), signature });
+    view = await reload(); render();
   } catch (err) {
     $('signErr').textContent = err.code === 'nothing_to_sign' ? 'This boot has nothing left to pay.' : (err.message && !/^HTTP/.test(err.message) ? err.message : "We couldn't save your signature. Try again.");
     btn.disabled = false;
@@ -302,11 +296,11 @@ $('signBox').addEventListener('submit', async e => {
 $('pay').addEventListener('click', async () => {
   const btn = $('pay'); btn.disabled = true; btn.textContent = 'Opening checkout…'; $('payErr').textContent = '';
   try {
-    const r = await post({ code: current, action: 'checkout' });
+    const r = await post({ d: current, action: 'checkout' });
     location.href = r.checkout_url;
   } catch (e) {
-    if (e.code === 'already_paid') { paidReturn = true; load(current, false); return; }
-    if (e.code === 'release_required') { load(current, false); return; }
+    if (e.code === 'already_paid') { paidReturn = true; load('d=' + current, false); return; }
+    if (e.code === 'release_required') { load('d=' + current, false); return; }
     $('payErr').textContent = "We couldn't open checkout. Try again in a moment.";
     btn.disabled = false; btn.textContent = 'Pay now';
   }
@@ -315,13 +309,13 @@ $('pay').addEventListener('click', async () => {
 $('again').addEventListener('click', () => {
   stopPoll(); current = null; view = null; paidReturn = false;
   history.replaceState(null, '', '/');
-  codeIn.value = ''; $('find').disabled = true; show('enter'); codeIn.focus();
+  plateIn.value = ''; $('find').disabled = true; show('enter'); plateIn.focus();
 });
 
 const qs = new URLSearchParams(location.search);
 paidReturn = qs.get('paid') === '1';
-const pre = cleanCode(qs.get('c'));
-if (pre.length === CODE_LEN) { codeIn.value = pre; load(pre, false); }
+const back = qs.get('d');
+if (back && /^[0-9a-f-]{36}$/i.test(back)) load('d=' + back, false);
 </script>
 </body>
 </html>

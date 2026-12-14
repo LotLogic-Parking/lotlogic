@@ -27,15 +27,16 @@ function row(id, over = {}) {
 const OPS = {
   as_of: ago(0),
   needs: [
-    { key: 'paid:b2', severity: 'red', title: 'Boot 02 paid but still locked', detail: 'KMD4821 at Mayfield paid.', at: ago(HOUR), action: { type: 'boot', id: 'b2' } },
+    { key: 'paid:d2', severity: 'red', title: 'KMD4821 paid, boot still on the car', detail: 'At Mayfield, paid 60 min ago.', at: ago(HOUR), action: { type: 'placement', id: 'd2' } },
     { key: 'camera:c4', severity: 'red', title: 'Gate South has gone quiet', detail: 'At Plaza.', at: ago(3 * HOUR), action: { type: 'property', id: 'plaza' } },
     { key: 'req:r1', severity: 'amber', title: 'Tow request not acknowledged', detail: 'SCX3108 at Fort Mill.', at: ago(3 * HOUR), action: { type: 'property', id: 'fm' } },
-    { key: 'battery:b5', severity: 'amber', title: 'Boot 05 battery at 17%', detail: 'Charge it soon.', at: ago(0), action: { type: 'boot', id: 'b5' } },
+    // an emergency release whose boot is already off the car: no placement, so no property
+    { key: 'emergency:d5:x', severity: 'amber', title: 'Emergency release on ZRT5512', detail: 'Review it.', at: ago(0), action: { type: 'placement', id: 'd5' } },
   ],
-  boots: [
-    { id: 'b1', label: 'Boot 01', where: 'agent', car: null },
-    { id: 'b2', label: 'Boot 02', where: 'car', car: { plate: 'KMD4821', property_id: 'mayfield', since: ago(2 * HOUR), paid: true } },
-    { id: 'b5', label: 'Boot 05', where: 'agent', car: null },
+  // the open placements: keyed boots are not registered
+  placements: [
+    { id: 'd2', plate_text: 'KMD4821', property_id: 'mayfield', status: 'release_authorized', paid_at: ago(HOUR) },
+    { id: 'd3', plate_text: 'RHT3307', property_id: null, status: 'active', paid_at: null },
   ],
   properties: [
     { id: 'mayfield', working: true, cameras: 2 },
@@ -49,10 +50,10 @@ test('joinOps counts a boot on a car at the property and attaches its boot need'
   assert.equal(m.ops.boots_on_cars, 1);
   assert.equal(m.ops.working, true);
   assert.equal(m.ops.cameras, 2);
-  assert.deepEqual(m.ops.needs.map(n => n.key), ['paid:b2']);
+  assert.deepEqual(m.ops.needs.map(n => n.key), ['paid:d2']);
 });
 
-test('joinOps attaches property needs by action id, and a boot need that is on no car goes nowhere', () => {
+test('joinOps attaches property needs by action id, and a placement need that is on no open placement goes nowhere', () => {
   const rows = joinOps([row('plaza'), row('fm'), row('volaire')], OPS);
   assert.deepEqual(rows[0].ops.needs.map(n => n.key), ['camera:c4']);
   assert.deepEqual(rows[1].ops.needs.map(n => n.key), ['req:r1']);
@@ -76,7 +77,7 @@ test('statusFor: each rule in order, the first match wins', () => {
   // Unreached beats a camera offline.
   assert.deepEqual(statusFor(joined(row('plaza', { unreached_request_count: 1 })), NOW), { key: 'unreached', label: 'Request not reached', tone: 'red' });
   // A red boot need: its own title, red.
-  assert.deepEqual(statusFor(joined(row('mayfield')), NOW), { key: 'needs_red', label: 'Boot 02 paid but still locked', tone: 'red' });
+  assert.deepEqual(statusFor(joined(row('mayfield')), NOW), { key: 'needs_red', label: 'KMD4821 paid, boot still on the car', tone: 'red' });
   // Cameras silent: "Camera offline" (the camera's own need is that same fact, so it does not win).
   assert.deepEqual(statusFor(joined(row('plaza')), NOW), { key: 'camera_offline', label: 'Camera offline', tone: 'red' });
   // Registrations older than a day.
@@ -196,8 +197,9 @@ test('managerName: the contact person, never the property\'s own name again', ()
 
 test('needsFor: the row\'s needs, red first, without the 4-hour registration need', () => {
   const reg = { key: 'reg:mayfield', severity: 'amber', title: '1 registration waiting over 4 h', detail: '', at: ago(5 * HOUR), action: { type: 'property', id: 'mayfield' } };
-  const [m] = joinOps([row('mayfield')], { ...OPS, needs: [OPS.needs[3], reg, OPS.needs[0]], boots: OPS.boots.map(b => (b.id === 'b5' ? { ...b, where: 'car', car: { property_id: 'mayfield' } } : b)) });
-  assert.deepEqual(needsFor(m).map(n => n.key), ['paid:b2', 'battery:b5']);
+  const emergency = { ...OPS.needs[3], key: 'emergency:d4:x', action: { type: 'placement', id: 'd4' } };
+  const [m] = joinOps([row('mayfield')], { ...OPS, needs: [emergency, reg, OPS.needs[0]], placements: [...OPS.placements, { id: 'd4', property_id: 'mayfield', status: 'release_authorized' }] });
+  assert.deepEqual(needsFor(m).map(n => n.key), ['paid:d2', 'emergency:d4:x']);
   // ...and it never sets the status either: 5 h is not a day.
   assert.equal(statusFor({ ...m, ops: { ...m.ops, needs: [reg] } }, NOW).key, 'ok');
   assert.deepEqual(needsFor({ ...m, ops: null }), []);

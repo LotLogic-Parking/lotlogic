@@ -221,12 +221,13 @@ export interface World {
   /** The rows the admin-ops function loads; its answer is `buildOps(world.ops)`. */
   ops: Omit<OpsInput, 'now'>;
   /**
-   * The boot-portal fake's boots, agents and properties (reads only). GET /properties gives each
+   * The boot-portal fake's placements (boots on cars; keyed boots are not registered), agents and
+   * properties (reads only). GET /properties gives each
    * property `paused_until` from `world.pauses` (pause_gate.ts annotatePauses); `pausesUnknown`
    * answers as the function does when it could not read the pauses: no `paused_until`, and
    * `pauses_unknown: true`.
    */
-  boots: { me: Row; boots: Row[]; properties: Row[]; agents: Row[]; admin: boolean; pausesUnknown?: boolean };
+  boots: { me: Row; placements: Row[]; properties: Row[]; agents: Row[]; admin: boolean; pausesUnknown?: boolean };
   /**
    * `enforcement_pauses` rows (backend contract C): `{id, property_id, starts_at, ends_at (planned), reason,
    * created_at, created_by_name, ended_early_at, ended_by_name, cancelled_at, cancelled_by_name}`. Status is
@@ -457,26 +458,15 @@ function buildOpsInput(now: Date, residents: ResidentRow[], guests: GuestRow[], 
   const c = clock(now);
   const LL = PARTNERS.lotlogic.id;
   const M = PROPERTIES.mayfield, P = PROPERTIES.plaza, S = PROPERTIES.stevensons;
-  // Keyed boots: a number and a key, no electronics (admin-ops ops.ts BootRow).
-  const boot = (n: number, label: string, o: Row = {}): any => ({
-    id: uid(7, n), label, qr_code: ['K7M2Q9XA', 'P4H8T2NW', 'W8N5B3YT', 'H6Q2M9RC', 'D2F7J4QK'][n - 1] ?? null, partner_id: LL,
-    deployment_id: null, deployment_status: null, plate_text: null, assigned_member_id: null, stored_at: null, ...o,
-  });
   const passes: Record<string, number> = {};
   for (const r of residents) if (r.status === 'approved') passes[r.property_id] = (passes[r.property_id] ?? 0) + 1;
   for (const g of guests) if (g.status === 'active') passes[g.property_id] = (passes[g.property_id] ?? 0) + 1;
   return {
-    boots: [
-      boot(1, 'Boot 01', { assigned_member_id: AGENT.member_id }),
-      boot(2, 'Boot 02', { assigned_member_id: AGENT.member_id, deployment_id: uid(8, 2), deployment_status: 'active', plate_text: 'KMD4821' }),
-      boot(3, 'Boot 03', { stored_at: c.ago(26 * HOUR) }),
-      // Paid 40 minutes ago and still on the car: an agent has to take it off (a "Needs you"). No property, so no property's counts change.
-      boot(4, 'Boot 04', { deployment_id: uid(8, 4), deployment_status: 'release_authorized', plate_text: 'RHT3307' }),
-      boot(5, 'Boot 05', { assigned_member_id: uid(6, 2) }),
-    ],
+    // Keyed boots are not registered (admin-ops ops.ts DeploymentRow): the open placements are the boots on cars.
     deployments: [
-      { id: uid(8, 2), boot_id: uid(7, 2), property_id: M.id, status: 'active', plate_text: 'KMD4821', applied_at: c.ago(150 * MIN), lock_confirmed_at: c.ago(148 * MIN), paid_at: null, lock_lat: M.lat, lock_lon: M.lng },
-      { id: uid(8, 4), boot_id: uid(7, 4), property_id: null, status: 'release_authorized', plate_text: 'RHT3307', applied_at: c.ago(5 * HOUR), lock_confirmed_at: c.ago(5 * HOUR), paid_at: c.ago(40 * MIN), lock_lat: null, lock_lon: null },
+      { id: uid(8, 2), partner_id: LL, boot_number: '2', property_id: M.id, status: 'active', plate_text: 'KMD4821', applied_at: c.ago(150 * MIN), lock_confirmed_at: c.ago(148 * MIN), paid_at: null, released_at: null, applied_by: AGENT.member_id, lock_lat: M.lat, lock_lon: M.lng },
+      // Paid 40 minutes ago and still on the car: an agent has to take it off (a "Needs you"). No property, so no property's counts change.
+      { id: uid(8, 4), partner_id: LL, boot_number: null, property_id: null, status: 'release_authorized', plate_text: 'RHT3307', applied_at: c.ago(5 * HOUR), lock_confirmed_at: c.ago(5 * HOUR), paid_at: c.ago(40 * MIN), released_at: c.ago(40 * MIN), applied_by: uid(6, 2), lock_lat: null, lock_lon: null },
     ],
     members: [
       { id: AGENT.member_id, partner_id: LL, name: AGENT.name, email: AGENT.email, role: 'driver', last_login_at: c.ago(3 * HOUR) },
@@ -783,7 +773,7 @@ function pauseAdminScope(world: World, id: string): PropertySeed | undefined {
   return mine && role === 'admin' ? mine : undefined;
 }
 
-/** The boot-portal fake's rows: the same five boots admin-ops reports on (supabase/functions/boot-portal). */
+/** The boot-portal fake's rows: the same two boots on cars admin-ops reports on, plus one taken off this morning (supabase/functions/boot-portal). */
 function buildBootPortal(now: Date, who: Who): World['boots'] {
   const c = clock(now);
   const admin = who === 'admin';
@@ -791,21 +781,22 @@ function buildBootPortal(now: Date, who: Who): World['boots'] {
   const me = admin
     ? { member_id: null, partner_id: null, role: 'admin', name: 'Gabe', email: OWNERS.admin.email, company: 'LotLogic', lotlogic: true }
     : { member_id: AGENT.member_id, partner_id: PARTNERS.lotlogic.id, role: 'driver', name: AGENT.name, email: AGENT.email, company: 'LotLogic' };
-  // GET /boots: keyed boots only, the car each is on (boot-portal listBoots).
-  const row = (n: number, label: string, o: Row = {}) => ({
-    id: uid(7, n), label, qr_code: ['K7M2Q9XA', 'P4H8T2NW', 'W8N5B3YT', 'H6Q2M9RC', 'D2F7J4QK'][n - 1], partner_id: PARTNERS.lotlogic.id,
-    deployment_id: null, deployment_status: null, plate_text: null, stored_at: null, ...o,
+  // GET /placements: open placements and those closed in the last 24 h, newest first (boot-portal listPlacements).
+  const row = (n: number, o: Row) => ({
+    id: uid(8, n), status: 'active', plate_text: null, plate_state: 'NC', boot_number: null, property_id: M.id, property: M.name,
+    vehicle: 'Black Nissan Altima', applied_at: null, applied_by_name: AGENT.name, fee_cents: 25000, paid_at: null, release_reason: null,
+    released_at: null, unlocked_at: null, ...o,
   });
-  const all = [
-    row(1, 'Boot 01'),
-    row(2, 'Boot 02', { deployment_id: uid(8, 2), deployment_status: 'active', plate_text: 'KMD4821' }),
-    row(3, 'Boot 03', { stored_at: c.ago(26 * HOUR) }),
-    row(4, 'Boot 04', { deployment_id: uid(8, 4), deployment_status: 'release_authorized', plate_text: 'RHT3307' }),
-    row(5, 'Boot 05'),
+  const placements = [
+    row(2, { plate_text: 'KMD4821', boot_number: '2', applied_at: c.ago(150 * MIN) }),
+    row(4, { plate_text: 'RHT3307', status: 'release_authorized', property_id: null, property: null, applied_at: c.ago(5 * HOUR), applied_by_name: 'Eli Turner',
+      paid_at: c.ago(40 * MIN), release_reason: 'paid', released_at: c.ago(40 * MIN) }),
+    row(5, { plate_text: 'ZRT5512', status: 'unlocked', applied_at: c.ago(20 * HOUR), paid_at: c.ago(19 * HOUR), release_reason: 'cash',
+      released_at: c.ago(19 * HOUR), unlocked_at: c.ago(19 * HOUR) }),
   ];
   return {
     me, admin,
-    boots: admin ? all : all.slice(0, 2),   // Dana holds Boot 01 and Boot 02
+    placements,   // an agent sees every placement of their company, as an admin does
     properties: [{ id: M.id, name: M.name, address: M.address }],
     agents: [
       { id: AGENT.member_id, name: AGENT.name, email: AGENT.email, phone: '(704) 555-0121', role: 'driver', has_password: true, last_login_at: c.ago(3 * HOUR), properties: [{ id: M.id, name: M.name }] },
@@ -1532,13 +1523,6 @@ function answerRest(world: World, req: PwRequest, url: URL, body: any): { reply:
 function answerAdminOps(world: World, method: string, rest: string[], body: any): { reply: Reply; handledBy: string | null } {
   if (!world.authMe.is_platform_admin) return { reply: { status: 403, json: { ok: false, error: 'not_allowed', message: 'This is for LotLogic admins.' } }, handledBy: 'admin-ops.denied' };
   if (method === 'GET' && rest.length === 0) return { reply: ok(buildOps({ now: world.now.getTime(), ...world.ops })), handledBy: 'admin-ops.overview' };
-  if (method === 'POST' && rest[0] === 'boots' && rest.length === 3 && (rest[2] === 'assign' || rest[2] === 'unassign')) {
-    const boot = world.ops.boots.find((b) => b.id === rest[1]);
-    if (!boot) return { reply: { status: 404, json: { ok: false, error: 'unknown_boot', message: "That boot isn't in service." } }, handledBy: 'admin-ops.assign' };
-    if (boot.deployment_id) return { reply: { status: 409, json: { ok: false, error: 'on_a_car', message: `${boot.label} is on a car. Release it before giving it to someone else.` } }, handledBy: 'admin-ops.assign' };
-    boot.assigned_member_id = rest[2] === 'assign' ? body?.officer_id ?? null : null;
-    return { reply: ok({ ok: true, boot_id: boot.id, assigned_member_id: boot.assigned_member_id }), handledBy: 'admin-ops.assign' };
-  }
   return { reply: { status: 404, json: { ok: false, error: 'not_found' } }, handledBy: null };
 }
 
@@ -1546,7 +1530,7 @@ function answerBootPortal(world: World, method: string, route: string, q: URLSea
   const b = world.boots;
   const no = (status: number, error: string, message: string): Reply => ({ status, json: { ok: false, error, message } });
   if (method !== 'GET') return { reply: ok({}), handledBy: null };          // placing, cash and removing live in agent.spec.ts's own fake
-  if (route === 'boots') return { reply: ok({ ok: true, me: b.me, boots: b.boots }), handledBy: 'boot-portal.boots' };
+  if (route === 'placements') return { reply: ok({ ok: true, me: b.me, placements: b.placements }), handledBy: 'boot-portal.placements' };
   if (route === 'properties') {
     // pause_gate.ts annotatePauses: the running pause's effective end, or null; a failed read says so instead.
     const json = b.pausesUnknown
@@ -1556,22 +1540,20 @@ function answerBootPortal(world: World, method: string, route: string, q: URLSea
   }
   if (route === 'agents') return { reply: b.admin ? ok({ ok: true, agents: b.agents, properties: b.properties }) : no(403, 'not_allowed', 'Managing agents is for LotLogic admins.'), handledBy: 'boot-portal.agents' };
   if (route === 'payments') return { reply: b.admin ? ok({ ok: true, rows: [], square_ok: true, since: '2026-11-15T05:00:00Z' }) : no(403, 'not_allowed', 'Payments are for LotLogic admins.'), handledBy: 'boot-portal.payments' };
-  if (route === 'boot') {
-    const row = b.boots.find((x) => x.id === q.get('id'));
-    if (!row) return { reply: no(404, 'not_found', 'Not found'), handledBy: 'boot-portal.boot' };
-    const dep = row.deployment_id ? {
-      id: row.deployment_id, status: row.deployment_status, plate_text: row.plate_text, plate_state: 'NC', property: PROPERTIES.mayfield.name, vehicle: 'Black Nissan Altima',
-      fee_cents: 25000, applied_at: clock(world.now).ago(150 * MIN), lock_confirmed_at: clock(world.now).ago(148 * MIN), driver_signed_name: AGENT.name,
-      ...(row.deployment_status === 'release_authorized' ? { release_reason: 'paid', paid_at: clock(world.now).ago(40 * MIN), paid_amount_cents: 25000, released_at: clock(world.now).ago(40 * MIN) } : {}),
-      driver_signed_at: clock(world.now).ago(150 * MIN), photo_url: photo('boot', row.plate_text), signature_url: photo('signature', 'dana'), notes: 'Location: Building C, row 2',
-    } : null;
+  if (route === 'placement') {
+    const row = b.placements.find((x) => x.id === q.get('id'));
+    if (!row) return { reply: no(404, 'not_found', 'Not found'), handledBy: 'boot-portal.placement' };
+    const placement = {
+      ...row, lock_confirmed_at: row.applied_at, driver_signed_name: row.applied_by_name, driver_signed_at: row.applied_at,
+      paid_amount_cents: row.paid_at ? 25000 : null, photo_url: photo('boot', row.plate_text), signature_url: photo('signature', 'dana'),
+      notes: 'Location: Building C, row 2', gps: null, geo: null,
+    };
     return {
       reply: ok({
-        ok: true, me: b.me,
-        boot: { id: row.id, label: row.label, qr_code: row.qr_code, stored_at: row.stored_at },
-        deployment: dep, emergency_reasons: { police_fire_ems: 'Police, fire or EMS ordered the car moved', medical: 'Medical emergency', other: 'Other' },
+        ok: true, me: b.me, placement,
+        emergency_reasons: { police_fire_ems: 'Police, fire or EMS ordered the car moved', medical: 'Medical emergency', other: 'Other' },
       }),
-      handledBy: 'boot-portal.boot',
+      handledBy: 'boot-portal.placement',
     };
   }
   return { reply: no(404, 'not_found', 'Not found'), handledBy: null };

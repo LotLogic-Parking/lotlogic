@@ -1,9 +1,10 @@
 // The boot agent's rules, used by the dashboard's Enforcement tab
-// (pages/EnforcementPage.jsx: the boot page and the four-step placement), with
+// (pages/EnforcementPage.jsx: the placement page and the four-step "Boot a car"), with
 // no DOM and no network, so `scripts/agentLogic.test.mjs` can cover them. They
 // came from Victor's /agent screen, which now redirects to /app. LotLogic fields
 // keyed boots only: ordinary numbered boots opened with their key, with no
-// electronics (docs/keyed-boots.md). Every rule here mirrors what the boot-portal
+// electronics, and not registered: the record is the placement, not the boot
+// (docs/keyed-boots.md). Every rule here mirrors what the boot-portal
 // edge function enforces (supabase/functions/boot-portal), used to decide what
 // to show. The server checks every one again and its message wins.
 //
@@ -14,7 +15,7 @@ import { fmtPauseTime } from '../lib/pause.js';
 
 export const OPEN_DEPLOYMENT = ['locking', 'active', 'release_authorized'];
 export const EMERGENCY_MIN_CHARS = 20;                      // boot-portal EMERGENCY_MIN_CHARS
-/** What a boot's QR sticker encodes: the motorist's pay page (boot-release) with the boot's 8-character code. */
+/** What the one pay sticker on every boot encodes: the motorist's pay page (boot-release), where they type their plate. */
 export const PAY_PAGE = 'https://boot-release.vercel.app';
 
 // ── formatting ─────────────────────────────────────────────────────────────
@@ -61,47 +62,45 @@ export function initials(name) {
   return ((parts[0]?.[0] || '') + (parts.length > 1 ? parts[parts.length - 1][0] : '')).toUpperCase() || '?';
 }
 
-// ── a boot's state ─────────────────────────────────────────────────────────
+// ── a placement's state ────────────────────────────────────────────────────
+// Keyed boots are not registered (owner, 2026-12-14): the record is the placement (a boot_deployments row), keyed
+// by its id. GET /placements lists the open ones and those closed in the last 24 hours.
 export const onCar = (status) => OPEN_DEPLOYMENT.includes(status);
 
-/** The status pill for a row of GET /boots. */
-export function bootStatus(b) {
-  if (b?.deployment_status === 'release_authorized') return { tone: 'done', text: 'Released, take it off' };
-  if (onCar(b?.deployment_status)) return { tone: 'on', text: 'On a car' };
-  return { tone: 'grey', text: 'Ready' };
+/** The status pill for a placement: on the car, released (take it off), or removed. */
+export function placementStatus(p) {
+  if (p?.status === 'release_authorized') return { tone: 'done', text: 'Released, take it off' };
+  if (onCar(p?.status)) return { tone: 'on', text: 'On the car' };
+  if (p?.status === 'cancelled') return { tone: 'grey', text: 'Cancelled' };
+  return { tone: 'grey', text: 'Removed' };
 }
 
-/** The second line of a boot row: the car it is on, or ready. */
-export function bootSubline(b) {
-  return onCar(b?.deployment_status) && b?.plate_text ? `On ${b.plate_text}` : 'Ready · key lock';
+/** "boot No. 7" when the agent typed the number painted on the boot, else "". */
+export function bootNo(n) {
+  const t = String(n ?? '').trim();
+  return t ? `boot No. ${t}` : '';
 }
 
-/** Free / on cars / to take off (released, still on the car), for the counters over the list. */
-export function bootCounts(boots) {
-  const list = Array.isArray(boots) ? boots : [];
+/** On cars (every open placement) and to take off (released, still on the car), for the counters over the list. */
+export function placementCounts(placements) {
+  const list = Array.isArray(placements) ? placements : [];
   return {
-    free: list.filter((b) => !onCar(b.deployment_status)).length,
-    onCars: list.filter((b) => onCar(b.deployment_status)).length,
-    toRemove: list.filter((b) => b.deployment_status === 'release_authorized').length,
+    onCars: list.filter((p) => onCar(p.status)).length,
+    toRemove: list.filter((p) => p.status === 'release_authorized').length,
   };
 }
 
-/** Boots a new placement can use: not on a car. Sorted by label. */
-export function freeBoots(boots) {
-  return (Array.isArray(boots) ? boots : []).filter((b) => !onCar(b.deployment_status))
-    .sort((a, b) => String(a.label).localeCompare(String(b.label), undefined, { numeric: true }));
+const ms = (iso) => { const t = iso ? new Date(iso).getTime() : NaN; return Number.isFinite(t) ? t : 0; };
+const listOrder = (p) => (p.status === 'release_authorized' ? 0 : onCar(p.status) ? 1 : 2);
+/** Released (take it off) first, then on a car, then the ones taken off today; newest first inside each. */
+export function sortPlacements(placements) {
+  return (Array.isArray(placements) ? placements : []).slice()
+    .sort((a, b) => listOrder(a) - listOrder(b) || ms(b.applied_at) - ms(a.applied_at));
 }
 
-/** The URL a boot's QR sticker encodes. */
-export function stickerUrl(qrCode) {
-  return `${PAY_PAGE}/?c=${encodeURIComponent(String(qrCode || ''))}`;
-}
-
-// ── one boot (GET /boot?id=) ───────────────────────────────────────────────
-/** The latest placement, only while it is still on the car. */
-export function openDeployment(detail) {
-  const d = detail?.deployment;
-  return d && onCar(d.status) ? d : null;
+/** The placement, only while the boot is still on the car. */
+export function openPlacement(p) {
+  return p && onCar(p.status) ? p : null;
 }
 
 /** The release notice's title: what released it, and when for a payment. */
@@ -112,9 +111,9 @@ export function releaseTitle(d) {
   return d.paid_at ? `Paid ${money(d.paid_amount_cents ?? d.fee_cents)} at ${timeOf(d.paid_at)}` : 'Released';
 }
 
-/** The notices at the top of the boot page: {tone, title, text}. */
-export function bootNotices(detail) {
-  const d = openDeployment(detail);
+/** The notices at the top of a placement (GET /placement's `placement`): {tone, title, text}. */
+export function placementNotices(p) {
+  const d = openPlacement(p);
   if (d?.status === 'release_authorized') {
     return [{ tone: 'done', title: releaseTitle(d), text: `Take the boot off with its key${d.property ? ` at ${d.property}` : ''}, then mark it removed.` }];
   }
@@ -128,12 +127,12 @@ export function bootNotices(detail) {
 }
 
 /**
- * The buttons on the boot page, in order. Each is {act, label, kind}.
- * place, cash, waive, emergency, removed.
+ * The buttons on a placement, in order. Each is {act, label, kind}: cash, waive, emergency, removed.
+ * None once the boot is off the car.
  */
-export function bootActions(detail) {
-  const d = openDeployment(detail);
-  if (!d) return [{ act: 'place', label: 'Place on a car', kind: 'primary' }];
+export function placementActions(p) {
+  const d = openPlacement(p);
+  if (!d) return [];
   if (d.status === 'release_authorized') return [{ act: 'removed', label: 'Mark removed', kind: 'primary' }];
   return [
     { act: 'cash', label: 'Take cash', kind: 'primary' },
@@ -142,8 +141,10 @@ export function bootActions(detail) {
   ];
 }
 
-// ── place a boot: 4 steps ──────────────────────────────────────────────────
-export const STEP_NAMES = ['Where', 'Vehicle', 'Boot', 'Sign'];
+// ── boot a car: 4 steps ────────────────────────────────────────────────────
+export const STEP_NAMES = ['Where', 'Vehicle', 'Photo', 'Sign'];
+/** boot_deployments.boot_number: 1 to 20 characters (migration 20261214160000). */
+export const BOOT_NUMBER_MAX = 20;
 
 /** The one placement photo (POST /photo-url kind "lock"): the whole car with the boot on the wheel. */
 export const PLACEMENT_PHOTO = {
@@ -152,21 +153,25 @@ export const PLACEMENT_PHOTO = {
   missing: 'wide photo of the boot on the car',
 };
 
-export function newPlacement(bootId = '') {
+export function newPlacement() {
   return {
     step: 1, property_id: '', plate: '', plate_state: 'NC', make: '', model: '', color: '', spot: '', notes: '',
-    boot_id: bootId, photo_path: '', photo_preview: '', signed_name: '', signature: null, signed_at: null, resign: false,
+    boot_number: '', photo_path: '', photo_preview: '', signed_name: '', signature: null, signed_at: null, resign: false,
   };
 }
 
+/** The number painted on the boot as boot-portal stores it: trimmed, inner spaces collapsed, 20 characters at most. */
+export function cleanBootNumber(v) {
+  return String(v ?? '').trim().replace(/\s+/g, ' ').slice(0, BOOT_NUMBER_MAX);
+}
+
 /** The fields a signature vouches for. Changing any of them after signing clears the signature. */
-export const SIGNED_FIELDS = ['property_id', 'plate', 'plate_state', 'make', 'model', 'color', 'spot', 'notes', 'boot_id',
+export const SIGNED_FIELDS = ['property_id', 'plate', 'plate_state', 'make', 'model', 'color', 'spot', 'notes', 'boot_number',
   'photo_path', 'signed_name'];
 
 /** The placement with one field changed. A changed signed field clears the signature, and the page asks again. */
 export function editPlacement(f, key, value) {
   const next = { ...f, [key]: value };
-  if (key === 'boot_id' && value !== f.boot_id) Object.assign(next, { photo_path: '', photo_preview: '' }); // the photo is stored with the boot
   if (f.signature && SIGNED_FIELDS.includes(key) && value !== f[key]) Object.assign(next, { signature: null, signed_at: null, resign: true });
   return next;
 }
@@ -177,7 +182,7 @@ export function signPlacement(f, pngDataUrl, at = new Date().toISOString()) {
 
 /**
  * What still stops a step from going on, in words for "Still needed: …".
- * ctx: {properties, boot (a GET /boots row or detail.boot)}
+ * ctx: {properties}. The boot number is optional: keyed boots are not registered.
  */
 export function stepMissing(f, step, ctx = {}) {
   const m = [];
@@ -194,7 +199,6 @@ export function stepMissing(f, step, ctx = {}) {
     if (!/^[A-Z]{2}$/.test(String(f.plate_state || '').trim().toUpperCase())) m.push('plate state');
   }
   if (step === 3) {
-    if (!f.boot_id || !ctx.boot) m.push('boot');
     if (!f.photo_path) m.push(PLACEMENT_PHOTO.missing);
   }
   if (step === 4) {
@@ -227,31 +231,33 @@ export function bootPauseNotice(property, pausesUnknown = false, now = Date.now(
 
 /**
  * The attestation boot-portal writes when the boot is placed (its attestation()),
- * shown before signing. The server stamps its own time; this shows the time of signing.
+ * shown before signing: "boot No. 7" when the agent typed the number, else "a boot".
+ * The server stamps its own time; this shows the time of signing.
  */
-export function attestation(name, bootLabel, plate, state, at = new Date()) {
+export function attestation(name, bootNumber, plate, state, at = new Date()) {
   const when = new Date(at).toLocaleString('en-US', {
     timeZone: 'America/New_York', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit',
   });
   const st = String(state || '').trim().toUpperCase();
-  return `I, ${name || '[your name]'}, placed boot “${bootLabel || '[boot]'}” on the vehicle with plate ${normPlate(plate) || '[plate]'}${st ? ` (${st})` : ''} on ${when}. ` +
+  const boot = bootNo(cleanBootNumber(bootNumber)) || 'a boot';
+  return `I, ${name || '[your name]'}, placed ${boot} on the vehicle with plate ${normPlate(plate) || '[plate]'}${st ? ` (${st})` : ''} on ${when}. ` +
     'The plate, photo and location I submitted are accurate.';
 }
 
 // ── cash paid to the agent (POST /cash) ────────────────────────────────────
 /** Mirrors supabase/functions/_shared/release.ts RELEASE_VERSION: the version the motorist signs is stored inside the text. */
-export const RELEASE_VERSION = 'draft-2026-12-14';
+export const RELEASE_VERSION = 'draft-2026-12-14.2';
 
 /**
  * The release the motorist signs on the agent's phone before the boot comes off: _shared/release.ts
  * cashReleaseText, word for word. The server writes its own copy with its own clock; this shows it first.
  */
-export function cashReleaseText({ name, amountCents, plate, bootLabel, agent, at = new Date() }) {
+export function cashReleaseText({ name, amountCents, plate, bootNumber, agent, at = new Date() }) {
   const when = new Date(at).toLocaleString('en-US', {
     timeZone: 'America/New_York', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit',
   });
   const paid = `$${((Number(amountCents) || 0) / 100).toFixed(2)}`;
-  return `I, ${name || '[motorist name]'}, paid ${paid} in cash to ${agent || '[agent]'} of LotLogic on ${when} to have boot “${bootLabel || '[boot]'}” ` +
+  return `I, ${name || '[motorist name]'}, paid ${paid} in cash to ${agent || '[agent]'} of LotLogic on ${when} to have ${bootNo(cleanBootNumber(bootNumber)) || 'the boot'} ` +
     `removed from the vehicle with plate ${plate || '[plate]'}. I confirm the boot was removed in my presence and that I have ` +
     'inspected the vehicle and its wheel. I release LotLogic, its agents and the property from any claim of damage arising ' +
     `from the boot or its removal. (Release ${RELEASE_VERSION})`;
@@ -284,10 +290,10 @@ export function placementNotes(f) {
 export function lockBody(f, signaturePath, pos = {}) {
   const t = (v, n) => (String(v || '').trim() ? String(v).trim().slice(0, n) : undefined);
   return {
-    boot_id: f.boot_id,
     plate_text: normPlate(f.plate),
     plate_state: String(f.plate_state || '').trim().toUpperCase().slice(0, 4) || undefined,
     property_id: f.property_id || undefined,
+    boot_number: cleanBootNumber(f.boot_number) || undefined,
     photo_path: f.photo_path,
     signature_path: signaturePath,
     signed_name: String(f.signed_name || '').trim(),

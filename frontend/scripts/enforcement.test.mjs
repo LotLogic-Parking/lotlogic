@@ -1,9 +1,9 @@
-// Tests for frontend/src/lib/enforcement.js - the keyed boot fleet page's pure half.
+// Tests for frontend/src/lib/enforcement.js - the Enforcement tab's pure half (keyed boots, recorded as placements).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   addressMapUrl, ago, canSeeEnforcement, dataUrlToBlob, deploymentLabel,
-  fleetSummary, isEnforcementAdmin, isLotLogicAgent, isOnCar, mapUrl, money,
+  isEnforcementAdmin, isLotLogicAgent, isOnCar, mapUrl, money,
 } from '../src/lib/enforcement.js';
 
 const NOW = new Date('2026-11-15T15:00:00Z').getTime();
@@ -58,20 +58,10 @@ test('money, mapUrl, deploymentLabel, isOnCar', () => {
   assert.equal(mapUrl(35.37, -80.8), 'https://www.google.com/maps?q=35.37,-80.8');
   assert.equal(mapUrl(null, 1), null);
   assert.deepEqual(['active', 'release_authorized', 'unlocked', 'cancelled'].map(deploymentLabel),
-    ['On a car', 'Paid, take it off', 'Removed', 'Cancelled']);
+    ['On the car', 'Released, take it off', 'Removed', 'Cancelled']);
   assert.equal(isOnCar({ status: 'active' }), true);
   assert.equal(isOnCar({ status: 'unlocked' }), false);
   assert.equal(isOnCar(null), false);
-});
-
-test('fleetSummary: every boot, on a car, released and still to take off', () => {
-  const s = fleetSummary([
-    { deployment_status: 'active' },
-    { deployment_status: 'release_authorized' },
-    { deployment_status: null },
-  ]);
-  assert.deepEqual(s, { total: 3, onCar: 2, toRemove: 1 });
-  assert.deepEqual(fleetSummary(null), { total: 0, onCar: 0, toRemove: 0 });
 });
 
 import { meters, paymentFlags, paymentsSummary, placeLine } from '../src/lib/enforcement.js';
