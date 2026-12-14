@@ -11,9 +11,9 @@ const data = {
   ],
   cameras: [{ id: 'c1', name: 'Gate', silent: false }, { id: 'c2', name: 'Exit', silent: true }],
   boots: [
-    { id: 'b1', label: 'Boot 01', where: 'car', silent: false, partner_id: 'll', holder: { id: 'm1', name: 'Sam' }, car: { plate: 'ABC123', property: 'Mayfield', paid: false }, position: { lat: 35.31, lon: -80.81 } },
-    { id: 'b2', label: 'Boot 02', where: 'unassigned', silent: true, partner_id: 'll', holder: null, position: null },
-    { id: 'b3', label: 'Boot 03', where: 'agent', silent: false, partner_id: 'll', holder: { id: 'm1', name: 'Sam' }, position: null },
+    { id: 'b1', label: 'Boot 01', where: 'car', partner_id: 'll', holder: { id: 'm1', name: 'Sam' }, car: { plate: 'ABC123', property: 'Mayfield', paid: false }, position: { lat: 35.31, lon: -80.81 } },
+    { id: 'b2', label: 'Boot 02', where: 'unassigned', partner_id: 'll', holder: null, position: null },
+    { id: 'b3', label: 'Boot 03', where: 'agent', partner_id: 'll', holder: { id: 'm1', name: 'Sam' }, position: null },
   ],
   officers: [
     { id: 'm1', name: 'Sam', partner_id: 'll', boots_held: 2 },
@@ -28,8 +28,8 @@ test('tiles: properties count only those with cameras; boots line splits by wher
   assert.equal(t.properties.tone, 'bad');
   assert.equal(t.cameras.value, '1 / 2');
   assert.equal(t.boots.value, '1');
-  assert.equal(t.boots.sub, '1 with agents · 1 unassigned · 1 not checking in');
-  assert.equal(t.boots.tone, 'warn');
+  assert.equal(t.boots.sub, '1 with agents · 1 unassigned');
+  assert.equal(t.boots.tone, 'neutral');
   assert.equal(t.agents.sub, '1 holding boots');
   assert.equal(tiles({}).find(x => x.key === 'cameras').tone, 'neutral');
 });
@@ -38,7 +38,7 @@ test('bootLine says where the boot is', () => {
   assert.equal(bootLine(data.boots[0]), 'On ABC123 at Mayfield');
   assert.equal(bootLine(data.boots[1]), 'Nobody holds it');
   assert.equal(bootLine(data.boots[2]), 'With Sam');
-  assert.equal(bootLine({ where: 'storage' }), 'Closed for storage, switched off');
+  assert.equal(bootLine({ where: 'storage' }), 'In storage, ready');
 });
 
 test('assignable: same company, not the current holder', () => {

@@ -366,11 +366,11 @@ and open questions live in the brain (Supabase schema `brain`, the `/brain/*`
 API, the HQ tab) — not in this document and not in chat.
 <!-- END brain-include -->
 
-## Boot system rules (2026-11-16)
-- boot-portal, boot-pay and boot-report live in supabase/functions/ and deploy from CI on merge to main. Never deploy them by hand.
+## Boot system rules (2026-11-16, keyed only since 2026-12-14)
+- LotLogic fields keyed boots only: ordinary numbered boots opened with their key, no electronics. The portal records the evidence trail (one wide placement photo, the typed plate, the agent's signature; the motorist's signed release for card and cash). Read `docs/keyed-boots.md` before touching boot code. The motor boot and the boot_00 sensor puck are gone (boot-report deleted).
+- boot-portal deploys from CI on merge to main. boot-pay (payments) is deployed by hand on purpose, and so is the pay page `boot-release/` (its own Vercel project, boot-release.vercel.app).
 - LotLogic owns its boots through the enforcement_partners row "LotLogic". Boot agents are partner_members of that company.
 - Fees are integer cents. Never hardcode a fee; read boot_fee_cents from the boot's partner.
 - The boot payments log starts 2026-11-15 (PAYMENTS_LOG_START); earlier payments were tests.
 - Tow-company and leasing-office screens never show fees or revenue.
-- Two kinds of boot (`boots.model`): `motor` (motor + cam lock, LTE commands) and `boot_00` (combination lock + sensor puck: GPS, accelerometer tamper, microphone; never sent LOCK/UNLOCK). Read `docs/boot-00-sensor-puck.md` before touching either; its combination is only ever shown to the boot's agents and, once released, the motorist.
-- A third kind, `keyed`: an ordinary numbered boot and its key, what LotLogic fields today. No electronics; the portal records the evidence trail (three placement photos, cash with the motorist's signed release). Read `docs/keyed-boots.md`.
+- The release of liability wording lives in `supabase/functions/_shared/release.ts` (a draft pending counsel). Change it only together with RELEASE_VERSION, and mirror the cash text in `frontend/src/agent/logic.js`.

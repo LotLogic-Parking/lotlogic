@@ -1,7 +1,7 @@
 # Auto-deploy the boot-portal edge function whenever its source changes on
-# main. Only boot-portal: boot-report (the boots' check-in) and boot-pay (the
-# motorist's payment) are deployed by hand, so a change to the portal can never
-# redeploy the path that unlocks a paid boot.
+# main. Only boot-portal: boot-pay (the motorist's payment) is deployed by hand,
+# so a change to the portal can never redeploy the payment path. The pay page
+# (boot-release/) is its own Vercel project, also deployed by hand.
 #
 # Required secret on the GitHub repo:
 #   SUPABASE_ACCESS_TOKEN — same token the other auto-deploy workflows use.
@@ -14,6 +14,8 @@ on:
     paths:
       - 'supabase/functions/boot-portal/**'
       - 'supabase/functions/_shared/pause.ts'
+      - 'supabase/functions/_shared/boot.ts'
+      - 'supabase/functions/_shared/release.ts'
   workflow_dispatch:
 
 jobs:

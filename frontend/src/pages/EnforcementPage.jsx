@@ -1,30 +1,31 @@
 import React from 'react';
+import QRCode from 'qrcode';
 import {
-  addressMapUrl, AGENT_ROLES, agentBody, agentCoverage, agentRoleLabel, agentStatus, ago, batteryTone, bootFlags,
-  audioQuery, clipLevel, clipLink, clipStartAt, commandLabel, dataUrlToBlob, deploymentLabel, fleetSummary, isOnCar, mapUrl,
-  money, paymentFlags, paymentsSummary, placeLine, portal, stateLabel, triggerLabel, triggerPct, triggerTone, uploadBootFile,
+  addressMapUrl, AGENT_ROLES, agentBody, agentCoverage, agentRoleLabel, agentStatus, ago, dataUrlToBlob, deploymentLabel,
+  fleetSummary, isOnCar, mapUrl, money, paymentFlags, paymentsSummary, placeLine, portal, uploadBootFile,
 } from '../lib/enforcement.js';
 import {
-  attestation, bootActions, bootCounts, bootNotices, bootPauseNotice, byHand, cashMissing, comboKnown, commandOutcome, dollarsToCents,
-  editPlacement, freeBoots, hasFault, isKeyed, isPuck, lockBody, lowBattery, motoristReleaseText, newPlacement, normPlate, outcomeMessage,
-  pendingCommand, PLACEMENT_PHOTOS, POLL_MS, signPlacement, STEP_NAMES, stepMissing,
+  attestation, bootActions, bootCounts, bootNotices, bootPauseNotice, bootStatus, cashMissing, cashReleaseText, dollarsToCents,
+  editPlacement, esc, freeBoots, lockBody, newPlacement, normPlate, PLACEMENT_PHOTO, signPlacement, STEP_NAMES, stepMissing, stickerUrl,
 } from '../agent/logic.js';
 import { fmtETStamp } from '../lib/holdTime.js';
 import { PauseIcon } from './office/PauseBanners.jsx';
 import BootRequestsSection from './enforcement/BootRequestsSection.jsx';
 
 // ── Enforcement ──────────────────────────────────────────────
-// The Smart Boot fleet. LotLogic's two admins see every boot, the agents and
-// the payments; a LotLogic boot agent sees their own boots and the properties
-// they cover (lib/enforcement.js says how each is scoped). Placing a boot is
-// the agent screen's four steps (agent/logic.js holds its rules). Everything
-// goes through the boot-portal edge function; the boots pick commands up on
-// their next LTE check-in, and the page looks again every 5 s until they do.
-// Boot requests (asking a property office about one car) are the backend's
-// `/boot-approvals*` routes instead: enforcement/BootRequestsSection.jsx.
+// LotLogic's keyed boots: ordinary numbered boots and their keys, with no
+// electronics (docs/keyed-boots.md). LotLogic's two admins see every boot, the
+// agents and the payments; a LotLogic boot agent sees their own boots and the
+// properties they cover (lib/enforcement.js says how each is scoped). Placing a
+// boot is the agent screen's four steps (agent/logic.js holds its rules).
+// Everything goes through the boot-portal edge function, which records what the
+// agent did: nothing here talks to a boot. Boot requests (asking a property
+// office about one car) are the backend's `/boot-approvals*` routes instead:
+// enforcement/BootRequestsSection.jsx.
 
 const REFRESH_MS = 15000;
 const stamp = (iso) => (iso ? fmtETStamp(iso) : '—');
+const STATUS_TONE = { on: 'info', done: 'ok', grey: 'muted' };
 
 function Chip({ tone = 'muted', children }) {
   return <span className={`enf-chip enf-chip--${tone}`}>{children}</span>;
@@ -33,7 +34,6 @@ function Chip({ tone = 'muted', children }) {
 function Notice({ n }) {
   return (
     <div className={`enf-notice enf-notice--${n.tone}`} data-testid="notice">
-      {n.spin && <span className="enf-spin" aria-hidden="true" />}
       <div><b>{n.title}</b>{n.text ? <span>{n.text}</span> : null}</div>
     </div>
   );
@@ -50,8 +50,8 @@ function getPosition() {
   });
 }
 
-// Release order: paid and releasing first, then on a car, then free, then the ones needing a hand.
-const listOrder = (b) => (b.deployment_status === 'release_authorized' ? 0 : b.deployment_status ? 1 : hasFault(b) || lowBattery(b) ? 3 : 2);
+// List order: released (to take off) first, then on a car, then free.
+const listOrder = (b) => (b.deployment_status === 'release_authorized' ? 0 : isOnCar({ status: b.deployment_status }) ? 1 : 2);
 const sortBoots = (boots) => boots.slice().sort((a, b) => listOrder(a) - listOrder(b)
   || String(a.label).localeCompare(String(b.label), undefined, { numeric: true }));
 
@@ -107,57 +107,22 @@ function SignaturePad({ value, onSign, hint }) {
 }
 
 // ── place a boot: 4 steps ─────────────────────────────────────
+// The agent fits the boot and locks it with its key; the record is the typed plate, one wide photo of the boot on
+// the car and the agent's signed attestation. The boot is on the car as soon as boot-portal accepts it.
 function PlaceFlow({ boots, properties, pausesUnknown = false, startBootId, me, onExit, onChanged }) {
   const [f, setF] = React.useState(() => ({ ...newPlacement(startBootId || ''), signed_name: me?.name || '' }));
-  const [phase, setPhase] = React.useState('form'); // form | locking | done | failed
-  const [detail, setDetail] = React.useState(null);  // GET /boot of the boot picked in step 3
-  const [waiting, setWaiting] = React.useState(null); // {commandId, purpose}: sent, not finished
-  const [delivered, setDelivered] = React.useState(false);
-  const [failText, setFailText] = React.useState('');
+  const [placed, setPlaced] = React.useState(false);
   const [error, setError] = React.useState('');
   const [busy, setBusy] = React.useState(false);
   const [uploading, setUploading] = React.useState(false);
 
-  const picked = f.boot_id ? (detail?.boot?.id === f.boot_id ? detail.boot : boots.find(b => b.id === f.boot_id)) : null;
-  const pending = detail?.boot?.id === f.boot_id ? pendingCommand(detail) : null;
-  const ctx = { properties, pausesUnknown, boot: picked, pending, opening: pending?.purpose === 'fit' };
-  const label = boots.find(b => b.id === f.boot_id)?.label || picked?.label || '';
+  const picked = f.boot_id ? boots.find(b => b.id === f.boot_id) || null : null;
+  const label = picked?.label || '';
   const prop = properties.find(p => p.id === f.property_id);
   // Enforcement paused at the picked property: said before the photo and the signature, on every step.
   const pauseNote = bootPauseNotice(prop, pausesUnknown);
-  const missing = stepMissing(f, f.step, ctx);
+  const missing = stepMissing(f, f.step, { properties, boot: picked });
   const set = (key) => (e) => setF(prev => editPlacement(prev, key, e.target.value));
-
-  React.useEffect(() => {
-    if (!f.boot_id) return undefined;
-    let live = true;
-    setDetail(null);
-    portal('boot', { query: { id: f.boot_id } }).then(d => { if (live) setDetail(d); }).catch(() => {});
-    return () => { live = false; };
-  }, [f.boot_id]);
-
-  // While the boot is opening or locking, look again every 5 s until its command ends.
-  const watching = !!f.boot_id && (phase === 'locking' || !!waiting || ctx.opening);
-  React.useEffect(() => {
-    if (!watching) return undefined;
-    const id = setInterval(async () => {
-      try {
-        const d = await portal('boot', { query: { id: f.boot_id } });
-        setDetail(d);
-        if (!waiting) return;
-        const o = commandOutcome(d, waiting.commandId);
-        if (phase === 'locking') setDelivered(!!o.delivered);
-        if (o.state === 'waiting') return;
-        if (phase === 'locking') {
-          if (o.state === 'done') setPhase('done');
-          else { setPhase('failed'); setFailText(outcomeMessage('place', o).text); }
-        }
-        setWaiting(null);
-        onChanged();
-      } catch { /* a missed look is retried on the next one */ }
-    }, POLL_MS);
-    return () => clearInterval(id);
-  }, [watching, waiting, phase, f.boot_id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const top = () => window.scrollTo(0, 0);
   const next = async () => {
@@ -166,38 +131,20 @@ function PlaceFlow({ boots, properties, pausesUnknown = false, startBootId, me, 
     setBusy(true); setError('');
     try {
       const [sigPath, pos] = await Promise.all([uploadBootFile(f.boot_id, dataUrlToBlob(f.signature), 'signature'), getPosition()]);
-      const r = await portal('lock', { method: 'POST', body: lockBody(f, sigPath, pos) });
-      if (r.command_id == null) { setPhase('done'); onChanged(); return; } // boot_00, keyed: on the car once signed, nothing to send
-      setPhase('locking'); setDelivered(false);
-      setWaiting({ commandId: r.command_id, purpose: 'place' });
-      onChanged();
+      await portal('lock', { method: 'POST', body: lockBody(f, sigPath, pos) });
+      setPlaced(true); onChanged();
     } catch (x) {
-      setError(x.message || 'Could not lock the boot.'); // boot not open, battery under 25 %, command pending, no fee: as the server says it
+      setError(x.message || 'Could not place the boot.'); // boot in use, paused property, no fee: as the server says it
     } finally { setBusy(false); top(); }
   };
-  const openPicked = async () => {
-    setBusy(true); setError('');
-    try {
-      const r = await portal('open', { method: 'POST', body: { boot_id: f.boot_id } });
-      setWaiting({ commandId: r.command_id, purpose: 'fit' });
-      setDetail(await portal('boot', { query: { id: f.boot_id } }));
-    } catch (x) { setError(x.message); } finally { setBusy(false); }
-  };
-  // One of the three placement photos (PLACEMENT_PHOTOS): stored with the boot, previewed here.
-  const photo = async (file, shot) => {
+  // The one placement photo: stored with the boot, previewed here.
+  const photo = async (file) => {
     if (!file || !f.boot_id) return;
-    setUploading(shot.key); setError('');
+    setUploading(true); setError('');
     try {
-      const path = await uploadBootFile(f.boot_id, file, shot.kind);
-      setF(p => ({ ...editPlacement(p, shot.key, path), [`${shot.key}_preview`]: URL.createObjectURL(file) }));
+      const path = await uploadBootFile(f.boot_id, file, 'lock');
+      setF(p => ({ ...editPlacement(p, 'photo_path', path), photo_preview: URL.createObjectURL(file) }));
     } catch (x) { setError(x.message); } finally { setUploading(false); }
-  };
-  const cancelLock = async () => {
-    setBusy(true); setError('');
-    try {
-      await portal('cancel', { method: 'POST', body: { boot_id: f.boot_id } });
-      setPhase('failed'); setFailText('You cancelled the lock before it reached the boot.'); setWaiting(null); onChanged();
-    } catch (x) { setError(x.message); } finally { setBusy(false); }
   };
 
   const head = (
@@ -210,34 +157,19 @@ function PlaceFlow({ boots, properties, pausesUnknown = false, startBootId, me, 
     </>
   );
 
-  if (phase !== 'form') {
+  if (placed) {
     return (
-      <div className="enf-place" data-testid={`place-${phase}`}>
+      <div className="enf-place" data-testid="place-done">
         {head}
-        {phase === 'locking' && (
-          <>
-            <Notice n={{ tone: 'wait', spin: true, title: 'Locking', text: "Keep your hands clear. The boot locks when it next checks in, usually within a minute. If it hasn't locked in 10 minutes, the lock is cancelled." }} />
-            {delivered
-              ? <p className="ls-note">The boot has the lock. It can no longer be cancelled here.</p>
-              : <button type="button" className="pq-btn" onClick={cancelLock} disabled={busy}>Cancel lock</button>}
-          </>
-        )}
-        {phase === 'done' && (
-          <Notice n={{
-            tone: 'done', title: byHand(picked) ? 'Boot placed' : 'Boot locked',
-            text: `${label} is on ${normPlate(f.plate)}${prop ? ` at ${prop.name}` : ''}. ` + (isKeyed(picked)
-              ? 'The motorist pays by scanning the QR code on the boot, or pays you in cash. Then take it off with its key and mark it removed.'
-              : `The motorist pays the fee by scanning the QR code on the boot${isPuck(picked) ? ' and is then given the combination' : ''}.`),
-          }} />
-        )}
-        {phase === 'failed' && <Notice n={{ tone: 'ready', title: 'Not locked', text: failText }} />}
-        {error && <p className="enf-err" role="alert">{error}</p>}
-        {phase !== 'locking' && <button type="button" className="pq-btn pq-btn--primary" onClick={() => onExit(f.boot_id)}>Open {label}</button>}
+        <Notice n={{
+          tone: 'done', title: 'Boot placed',
+          text: `${label} is on ${normPlate(f.plate)}${prop ? ` at ${prop.name}` : ''}. The motorist pays by scanning the QR code on the boot, or pays you in cash. Then take it off with its key and mark it removed.`,
+        }} />
+        <button type="button" className="pq-btn pq-btn--primary" onClick={() => onExit(f.boot_id)}>Open {label}</button>
       </div>
     );
   }
 
-  const isOpen = picked && (picked.state === 1 || picked.state === 2);
   return (
     <div className="enf-place enf-form" data-testid={`place-step-${f.step}`}>
       {head}
@@ -264,6 +196,7 @@ function PlaceFlow({ boots, properties, pausesUnknown = false, startBootId, me, 
           <div className="enf-form-grid">
             <label className="pq-field"><span className="pq-label">Plate</span>
               <input value={f.plate} onChange={set('plate')} autoComplete="off" autoCapitalize="characters" placeholder="ABC1234" className="enf-mono" />
+              <span className="enf-muted">Type it exactly as it is on the plate.</span>
             </label>
             <label className="pq-field"><span className="pq-label">State</span>
               <input value={f.plate_state} onChange={set('plate_state')} maxLength={2} autoCapitalize="characters" className="enf-mono" />
@@ -280,48 +213,27 @@ function PlaceFlow({ boots, properties, pausesUnknown = false, startBootId, me, 
         <>
           <fieldset className="pq-field enf-bootpick">
             <legend className="pq-label">Which boot</legend>
-            {freeBoots(boots).map(x => {
-              const off = lowBattery(x) || hasFault(x);
-              return (
-                <label key={x.id} className={`enf-check${off ? ' is-off' : ''}`}>
-                  <input type="radio" name="bootpick" value={x.id} checked={f.boot_id === x.id} disabled={off}
-                    onChange={() => setF(p => editPlacement(p, 'boot_id', x.id))} />
-                  <span><b>{x.label}</b> <span className="enf-muted">{isKeyed(x) ? 'Key lock' : <>{isPuck(x) ? `Combination lock${comboKnown(x) ? '' : ' (no combination set)'}` : x.state === 1 || x.state === 2 ? 'Open' : hasFault(x) ? 'Fault' : 'Closed'}, battery {x.battery_pct ?? '—'}%{lowBattery(x) ? ' (too low to lock)' : ''}</>}</span></span>
-                </label>
-              );
-            })}
+            {freeBoots(boots).map(x => (
+              <label key={x.id} className="enf-check">
+                <input type="radio" name="bootpick" value={x.id} checked={f.boot_id === x.id}
+                  onChange={() => setF(p => editPlacement(p, 'boot_id', x.id))} />
+                <span><b>{x.label}</b> <span className="enf-muted">Key lock</span></span>
+              </label>
+            ))}
             {freeBoots(boots).length === 0 && <p className="ls-note">No free boots.</p>}
           </fieldset>
-          {picked && isKeyed(picked) && (
-            <Notice n={{ tone: 'done', title: `${picked.label} locks with its key`, text: 'Fit it on the wheel and lock it, keep the key, then take the three photos.' }} />
+          {picked && (
+            <Notice n={{ tone: 'done', title: `${picked.label} locks with its key`, text: 'Fit it on the wheel and lock it, keep the key, then take the photo.' }} />
           )}
-          {picked && isPuck(picked) && (comboKnown(picked)
-            ? <Notice n={{ tone: 'done', title: `${picked.label} has a combination lock`, text: 'Fit it on the wheel, close the lock and scramble the dial, then take the photos.' }} />
-            : <Notice n={{ tone: 'grey', title: `${picked.label} has no combination on file`, text: 'Fit it on the wheel and close the lock, then take the photos. Once the motorist pays, an agent has to come and take it off.' }} />)}
-          {picked && !byHand(picked) && (isOpen
-            ? <Notice n={{ tone: 'done', title: `${picked.label} is open`, text: 'Fit it on the wheel, then take the photo.' }} />
-            : ctx.opening
-              ? <div data-testid="opening"><Notice n={{ tone: 'wait', spin: true, title: `Opening ${picked.label}`, text: 'Usually within a minute.' }} /></div>
-              : (
-                <>
-                  <Notice n={{ tone: 'grey', title: `${picked.label} is closed`, text: 'Open it so you can fit it on the wheel.' }} />
-                  <button type="button" className="pq-btn" onClick={openPicked} disabled={busy || lowBattery(picked) || hasFault(picked)}>Open {picked.label}</button>
-                </>
-              ))}
-          {PLACEMENT_PHOTOS.map(shot => {
-            const preview = f[`${shot.key}_preview`];
-            return (
-              <label key={shot.key} className={`pq-field enf-shot${preview ? ' is-filled' : ''}`}>
-                <span className="pq-label">{shot.label}</span>
-                {preview
-                  ? <span className="enf-shot-img"><img src={preview} alt="" /><span className="enf-ok">{shot.label} ✓</span></span>
-                  : <span className="enf-muted">{uploading === shot.key ? 'Uploading…' : shot.hint}</span>}
-                <input type="file" accept="image/*" capture="environment" data-testid={`place-photo-${shot.kind}`} disabled={!f.boot_id || !!uploading}
-                  aria-label={`Photo: ${shot.label}`} onChange={e => photo(e.target.files?.[0], shot)} />
-              </label>
-            );
-          })}
-          {!f.boot_id && <p className="ls-note">Pick a boot first: the photos are stored with it.</p>}
+          <label className={`pq-field enf-shot${f.photo_preview ? ' is-filled' : ''}`}>
+            <span className="pq-label">{PLACEMENT_PHOTO.label}</span>
+            {f.photo_preview
+              ? <span className="enf-shot-img"><img src={f.photo_preview} alt="" /><span className="enf-ok">Photo taken ✓</span></span>
+              : <span className="enf-muted">{uploading ? 'Uploading…' : PLACEMENT_PHOTO.hint}</span>}
+            <input type="file" accept="image/*" capture="environment" data-testid="place-photo" disabled={!f.boot_id || uploading}
+              aria-label={`Photo: ${PLACEMENT_PHOTO.label}`} onChange={e => photo(e.target.files?.[0])} />
+          </label>
+          {!f.boot_id && <p className="ls-note">Pick a boot first: the photo is stored with it.</p>}
         </>
       )}
       {f.step === 4 && (
@@ -341,11 +253,11 @@ function PlaceFlow({ boots, properties, pausesUnknown = false, startBootId, me, 
       )}
       {error && <div className="enf-notice enf-notice--ready" role="alert" data-testid="place-error"><div><b>Not done</b><span>{error}</span></div></div>}
       <div className="enf-place-foot">
-        <p className="enf-muted" data-testid="place-missing">{missing.length ? `Still needed: ${missing.join(', ')}` : f.step === 4 && !byHand(picked) ? 'Keep your hands clear when it locks.' : ''}</p>
+        <p className="enf-muted" data-testid="place-missing">{missing.length ? `Still needed: ${missing.join(', ')}` : ''}</p>
         <div className="enf-actions">
           {f.step > 1 && <button type="button" className="pq-btn" onClick={() => { setF(p => ({ ...p, step: p.step - 1 })); setError(''); top(); }}>Back</button>}
-          <button type="button" className={`pq-btn ${f.step === 4 ? 'pq-btn--danger' : 'pq-btn--primary'}`} onClick={next} disabled={missing.length > 0 || busy}>
-            {f.step === 4 ? (busy ? 'Saving…' : byHand(picked) ? 'Sign and place' : 'Lock boot') : 'Continue'}
+          <button type="button" className="pq-btn pq-btn--primary" onClick={next} disabled={missing.length > 0 || busy}>
+            {f.step === 4 ? (busy ? 'Saving…' : 'Sign and place') : 'Continue'}
           </button>
         </div>
       </div>
@@ -368,16 +280,12 @@ function EmergencyForm({ boot, reasons, onDone, onCancel }) {
     try {
       const [photo_path, pos] = await Promise.all([photo ? uploadBootFile(boot.id, photo, 'emergency') : null, getPosition()]);
       const r = await portal('emergency', { method: 'POST', body: { boot_id: boot.id, reason, explanation: explanation.trim(), photo_path: photo_path || undefined, ...pos } });
-      onDone(r, 'emergency');
-    } catch (x) { setErr(x.message || 'Could not send the unlock.'); } finally { setBusy(false); }
+      onDone(r);
+    } catch (x) { setErr(x.message || 'Could not release the boot.'); } finally { setBusy(false); }
   };
   return (
-    <form className="enf-form" onSubmit={submit}>
-      <p className="enf-warn">{isKeyed(boot)
-        ? 'This releases the boot now, paid or not, and is logged permanently. Open it with its key, then mark it removed.'
-        : isPuck(boot)
-        ? 'This releases the boot now, paid or not, and is logged permanently. Open the lock with the combination on this page.'
-        : 'This unlocks the boot now, paid or not, and is logged permanently.'}</p>
+    <form className="enf-form" onSubmit={submit} data-testid="emergency-form">
+      <p className="enf-warn">This releases the boot now, paid or not, and is logged permanently. Open it with its key, then mark it removed.</p>
       <label className="pq-field"><span className="pq-label">Reason</span>
         <select value={reason} onChange={e => setReason(e.target.value)}>
           <option value="">Pick a reason</option>
@@ -392,7 +300,7 @@ function EmergencyForm({ boot, reasons, onDone, onCancel }) {
       </label>
       {err && <p className="enf-err" role="alert">{err}</p>}
       <div className="enf-actions">
-        <button className="pq-btn pq-btn--danger" disabled={busy}>{busy ? 'Sending…' : byHand(boot) ? 'Release now' : 'Unlock now'}</button>
+        <button className="pq-btn pq-btn--danger" disabled={busy}>{busy ? 'Sending…' : 'Release now'}</button>
         <button type="button" className="pq-btn pq-btn--quiet" onClick={onCancel} disabled={busy}>Cancel</button>
       </div>
     </form>
@@ -409,7 +317,7 @@ function WaiveForm({ boot, onDone, onCancel }) {
     setBusy(true); setErr('');
     try {
       const r = await portal('unlock', { method: 'POST', body: { boot_id: boot.id, waive: true, note: note.trim() } });
-      onDone(r, 'release');
+      onDone(r);
     } catch (x) { setErr(x.message || 'Could not release.'); } finally { setBusy(false); }
   };
   return (
@@ -434,7 +342,7 @@ function CashForm({ boot, dep, me, onDone, onCancel }) {
   const [err, setErr] = React.useState('');
   const cents = dollarsToCents(c.amount);
   const missing = cashMissing(c, dep?.fee_cents);
-  const text = motoristReleaseText({
+  const text = cashReleaseText({
     name: c.name.trim(), amountCents: cents ?? 0, plate: dep?.plate_text, bootLabel: boot.label, agent: me?.name,
   });
   // The release names the motorist and the amount, so changing either clears the signature.
@@ -448,7 +356,7 @@ function CashForm({ boot, dep, me, onDone, onCancel }) {
       const r = await portal('cash', {
         method: 'POST', body: { boot_id: boot.id, amount_cents: cents, motorist_name: c.name.trim(), signature_path, ...pos },
       });
-      onDone(r, null);
+      onDone(r);
     } catch (x) { setErr(x.message || 'Could not record the cash.'); } finally { setBusy(false); }
   };
   return (
@@ -464,7 +372,7 @@ function CashForm({ boot, dep, me, onDone, onCancel }) {
       </label>
       <SignaturePad value={c.signature} onSign={(png) => setC(p => ({ ...p, signature: png }))} hint="Motorist signs here" />
       {err && <p className="enf-err" role="alert">{err}</p>}
-      <p className="enf-muted">{missing.length ? `Still needed: ${missing.join(', ')}` : ''}</p>
+      <p className="enf-muted" data-testid="cash-missing">{missing.length ? `Still needed: ${missing.join(', ')}` : ''}</p>
       <div className="enf-actions">
         <button className="pq-btn pq-btn--primary" disabled={busy || missing.length > 0}>{busy ? 'Saving…' : 'Record cash and release'}</button>
         <button type="button" className="pq-btn pq-btn--quiet" onClick={onCancel} disabled={busy}>Cancel</button>
@@ -473,65 +381,70 @@ function CashForm({ boot, dep, me, onDone, onCancel }) {
   );
 }
 
-function ComboForm({ boot, onDone, onCancel }) {
-  const [combo, setCombo] = React.useState('');
-  const [busy, setBusy] = React.useState(false);
-  const [err, setErr] = React.useState('');
-  const submit = async (e) => {
-    e.preventDefault();
-    setBusy(true); setErr('');
-    try {
-      const r = await portal('set-combo', { method: 'POST', body: { boot_id: boot.id, combo } });
-      onDone(r, null);
-    } catch (x) { setErr(x.message || 'Could not save the combination.'); } finally { setBusy(false); }
+// ── a boot's QR sticker ───────────────────────────────────────
+// The motorist scans it to pay (boot-release, the pay page), or types the 8-character code there. Made on this
+// device from the code: no QR service is called. Print opens a window holding only the sticker.
+const STICKER_HINT = 'Scan to pay, or go to boot-release.vercel.app and enter this code';
+
+function BootSticker({ label, qrCode }) {
+  const [png, setPng] = React.useState('');
+  const url = stickerUrl(qrCode);
+  React.useEffect(() => {
+    let live = true;
+    QRCode.toDataURL(url, { errorCorrectionLevel: 'M', margin: 2, width: 512 })
+      .then(p => { if (live) setPng(p); }).catch(() => { if (live) setPng(''); });
+    return () => { live = false; };
+  }, [url]);
+  const print = () => {
+    const w = window.open('', '_blank', 'width=480,height=640');
+    if (!w) return;
+    w.document.write(`<!DOCTYPE html><html><head><title>${esc(label)} sticker</title><style>
+      body{margin:0;font-family:system-ui,sans-serif;display:flex;justify-content:center}
+      .s{width:2.6in;padding:.15in;text-align:center}
+      img{width:2.3in;height:2.3in}
+      .c{font:700 26pt ui-monospace,Menlo,Consolas,monospace;letter-spacing:.12em;margin:.04in 0}
+      .h{font-size:9pt;line-height:1.3}
+      @page{margin:.2in}
+    </style></head><body><div class="s"><img src="${png}" alt=""><div class="c">${esc(qrCode)}</div><div class="h">${esc(STICKER_HINT)}</div></div></body></html>`);
+    w.document.close();
+    w.onload = () => { w.focus(); w.print(); };
   };
   return (
-    <form className="enf-form" onSubmit={submit}>
-      <label className="pq-field"><span className="pq-label">Lock combination</span>
-        <input value={combo} onChange={e => setCombo(e.target.value.replace(/\D/g, '').slice(0, 3))} inputMode="numeric" maxLength={3}
-          autoComplete="off" className="enf-mono" placeholder="3 digits" />
-      </label>
-      <p className="ls-note">Set the lock to this first. The motorist is shown it once they pay.</p>
-      {err && <p className="enf-err" role="alert">{err}</p>}
-      <div className="enf-actions">
-        <button className="pq-btn pq-btn--primary" disabled={busy || combo.length !== 3}>{busy ? 'Saving…' : 'Save combination'}</button>
-        <button type="button" className="pq-btn pq-btn--quiet" onClick={onCancel} disabled={busy}>Cancel</button>
-      </div>
-    </form>
+    <div className="enf-sticker" data-testid="boot-sticker"
+      style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'center', gap: 6, padding: 12, border: '1px dashed var(--border)', borderRadius: 12, background: '#fff', color: '#0F172A', maxWidth: 260, textAlign: 'center' }}>
+      {png
+        ? <img src={png} alt={`QR code for ${label}`} width={180} height={180} data-testid="sticker-qr" />
+        : <span className="enf-muted" style={{ width: 180, height: 180, display: 'grid', placeItems: 'center' }}>Making the QR code…</span>}
+      <span className="enf-mono" data-testid="sticker-code" style={{ fontSize: 28, fontWeight: 700, letterSpacing: '0.12em' }}>{qrCode}</span>
+      <span style={{ fontSize: 12, lineHeight: 1.4 }}>{STICKER_HINT}</span>
+      <button type="button" className="pq-btn pq-btn--small" onClick={print} disabled={!png}>Print sticker</button>
+    </div>
   );
 }
 
-/** LotLogic admins: add a boot to LotLogic's fleet: a keyed boot (name it by the number on it and its key), a boot_00
- *  (optionally with its 3-digit combination), or a motor boot. */
+/** LotLogic admins: add a keyed boot to LotLogic's fleet, named by the number painted on it and its key. */
 function AddBootForm({ onAdded }) {
   const [openForm, setOpenForm] = React.useState(false);
   const [label, setLabel] = React.useState('');
-  const [model, setModel] = React.useState('keyed');
-  const [combo, setCombo] = React.useState('');
   const [busy, setBusy] = React.useState(false);
   const [err, setErr] = React.useState('');
   const [added, setAdded] = React.useState(null);
-  // A puck can go on any boot, so its combination is optional now and set when it goes on one.
-  const ready = label.trim().length >= 2 && (model !== 'boot_00' || combo.length === 0 || combo.length === 3);
   const submit = async (e) => {
     e.preventDefault();
     setBusy(true); setErr('');
     try {
-      const r = await portal('boot-add', { method: 'POST', body: { label: label.trim(), model, combo: model === 'boot_00' && combo ? combo : undefined } });
-      setAdded({ ...r, label: label.trim() }); setLabel(''); setCombo(''); onAdded();
+      const r = await portal('boot-add', { method: 'POST', body: { label: label.trim() } });
+      setAdded({ ...r, label: label.trim() }); setLabel(''); onAdded();
     } catch (x) { setErr(x.message || 'Could not add the boot.'); } finally { setBusy(false); }
   };
   if (added) {
     return (
       <div className="ls-card enf-form" data-testid="boot-added">
-        <p className="enf-ok"><b>{added.label}</b> added · QR <b className="enf-mono">{added.qr_code}</b></p>
-        {added.prov_line ? (
-          <>
-            <p className="enf-warn">Flash this setup line into the boot now. It holds the boot's secret and isn't shown again.</p>
-            <pre className="enf-mono enf-prov">{added.prov_line}</pre>
-          </>
-        ) : <p className="ls-note">Put its QR code sticker on the boot. The motorist scans it to pay by card.</p>}
-        <button type="button" className="pq-btn pq-btn--primary" onClick={() => { setAdded(null); setOpenForm(false); }}>Done</button>
+        <p className="enf-ok"><b>{added.label}</b> added. Print its QR sticker and put it on the boot.</p>
+        <BootSticker label={added.label} qrCode={added.qr_code} />
+        <div className="enf-actions">
+          <button type="button" className="pq-btn pq-btn--primary" onClick={() => { setAdded(null); setOpenForm(false); }}>Done</button>
+        </div>
       </div>
     );
   }
@@ -540,161 +453,19 @@ function AddBootForm({ onAdded }) {
     <form className="ls-card enf-form" onSubmit={submit} data-testid="add-boot-form">
       <label className="pq-field"><span className="pq-label">Name</span>
         <input value={label} onChange={e => setLabel(e.target.value)} placeholder="Boot 07" autoComplete="off" />
-        {model === 'keyed' && <span className="enf-muted">Use the number painted on the boot and its key.</span>}
+        <span className="enf-muted">The number painted on the boot and its key.</span>
       </label>
-      <label className="pq-field"><span className="pq-label">Kind</span>
-        <select value={model} onChange={e => setModel(e.target.value)}>
-          <option value="keyed">Regular boot (key lock)</option>
-          <option value="boot_00">boot_00 (combination lock, sensor puck)</option>
-          <option value="motor">Motor lock</option>
-        </select>
-      </label>
-      {model === 'boot_00' && (
-        <label className="pq-field"><span className="pq-label">Lock combination (optional)</span>
-          <input value={combo} onChange={e => setCombo(e.target.value.replace(/\D/g, '').slice(0, 3))} inputMode="numeric" maxLength={3}
-            autoComplete="off" className="enf-mono" placeholder="3 digits" />
-          <span className="enf-muted">The puck can go on any boot. Set the lock's combination now or when it goes on a boot (Change combination); it has to be on file before placing. The motorist is given it once they pay.</span>
-        </label>
-      )}
       {err && <p className="enf-err" role="alert">{err}</p>}
       <div className="enf-actions">
-        <button className="pq-btn pq-btn--primary" disabled={busy || !ready}>{busy ? 'Adding…' : 'Add boot'}</button>
+        <button className="pq-btn pq-btn--primary" disabled={busy || label.trim().length < 2}>{busy ? 'Adding…' : 'Add boot'}</button>
         <button type="button" className="pq-btn pq-btn--quiet" onClick={() => setOpenForm(false)} disabled={busy}>Cancel</button>
       </div>
     </form>
   );
 }
 
-// ── Sensor puck audio ──
-// The link is asked for only on Play or Download (each is logged server-side) and lasts 5 minutes; an
-// expired link fails to load and Play asks again.
-
-function ClipPlayer({ clip }) {
-  const [url, setUrl] = React.useState(null);
-  const [busy, setBusy] = React.useState(false);
-  const [err, setErr] = React.useState('');
-  const audio = React.useRef(null);
-  const pct = triggerPct(clip);
-
-  const play = async () => {
-    setBusy(true); setErr('');
-    try { setUrl(await clipLink(clip.id, 'play')); } catch (x) { setErr(x.message); } finally { setBusy(false); }
-  };
-  const download = async () => {
-    setBusy(true); setErr('');
-    try { window.location.assign(await clipLink(clip.id, 'download')); } catch (x) { setErr(x.message); } finally { setBusy(false); }
-  };
-  const toTrigger = () => { if (audio.current) { audio.current.currentTime = clipStartAt(clip); audio.current.play().catch(() => {}); } };
-
-  return (
-    <div className="enf-player">
-      {url ? (
-        <>
-          <audio ref={audio} controls autoPlay src={url}
-            onLoadedMetadata={(e) => { e.currentTarget.currentTime = clipStartAt(clip); }}
-            onError={() => { setUrl(null); setErr('The link ran out. Press Play again.'); }} />
-          {pct != null && (
-            <div className="enf-track" aria-hidden="true"><span className="enf-track-mark" style={{ left: `${pct}%` }} /></div>
-          )}
-        </>
-      ) : (
-        <button type="button" className="pq-btn pq-btn--primary" onClick={play} disabled={busy}>{busy ? 'Opening…' : 'Play'}</button>
-      )}
-      <div className="enf-player-acts">
-        {url && <button type="button" className="pq-btn pq-btn--quiet" onClick={toTrigger}>Jump to trigger</button>}
-        <button type="button" className="pq-btn pq-btn--quiet" onClick={download} disabled={busy}>Download</button>
-      </div>
-      {err && <p className="enf-err" role="status">{err}</p>}
-    </div>
-  );
-}
-
-/** Clips newest first. `showBoot` adds the boot's name, the plate and the place (the Audio panel). */
-function AudioClips({ clips, showBoot = false }) {
-  if (!clips?.length) return <p className="ls-note">No audio yet.</p>;
-  return (
-    <ul className="enf-audio">
-      {clips.map(c => {
-        const map = c.fix ? mapUrl(c.fix.lat, c.fix.lon) : null;
-        return (
-          <li key={c.id} className="enf-clip" data-testid="audio-clip">
-            <div className="enf-clip-head">
-              <Chip tone={triggerTone(c.trigger)}>{triggerLabel(c.trigger)}</Chip>
-              <span>{stamp(c.recorded_at)}{c.clock_known === false ? ' (upload time)' : ''}</span>
-              {showBoot && <span className="enf-muted">{c.boot_label}</span>}
-              {showBoot && c.plate_text && <span className="enf-mono">{c.plate_text}{c.plate_state ? ` (${c.plate_state})` : ''}</span>}
-              {showBoot && map && <a href={map} target="_blank" rel="noreferrer">Map</a>}
-              <span className="enf-muted">{Math.round(c.seconds || 0)} s{c.max_dbfs != null ? ` · ${clipLevel(c.max_dbfs)}` : ''}</span>
-            </div>
-            <ClipPlayer clip={c} />
-          </li>
-        );
-      })}
-    </ul>
-  );
-}
-
-const AUDIO_REFRESH_MS = 45000;
-const AUDIO_TRIGGERS = ['motion', 'talking', 'loud', 'test'];
-
-/** Every clip from the boots I can see, with filters; looks again every 45 s for new alerts. */
-function AudioPanel({ boots }) {
-  const pucks = (boots || []).filter(isPuck);
-  const hasPucks = pucks.length > 0;
-  const [f, setF] = React.useState({ bootId: '', from: '', to: '', trigger: '' });
-  const [d, setD] = React.useState(null);
-  const [err, setErr] = React.useState('');
-  const load = React.useCallback(async () => {
-    try { setD(await portal('audio', { query: audioQuery(f) })); setErr(''); } catch (x) { setErr(x.message || 'Could not load the audio.'); }
-  }, [f]);
-  // Only a fleet with a sensor puck has audio: no puck, no request.
-  React.useEffect(() => {
-    if (!hasPucks) return undefined;
-    load();
-    const id = setInterval(load, AUDIO_REFRESH_MS);
-    return () => clearInterval(id);
-  }, [load, hasPucks]);
-  if (!pucks.length) return null;
-  const set = (k) => (e) => setF(prev => ({ ...prev, [k]: e.target.value }));
-
-  return (
-    <section className="ls-card enf-audio-panel" aria-label="Audio" data-testid="audio-panel">
-      <h3 className="ls-card-title">Audio</h3>
-      <p className="ls-note">Clips the sensor pucks record when a boot is moved or someone talks nearby. Every play and download is logged.</p>
-      <div className="enf-filters">
-        <label>Boot
-          <select value={f.bootId} onChange={set('bootId')}>
-            <option value="">All boots</option>
-            {pucks.map(b => <option key={b.id} value={b.id}>{b.label}</option>)}
-          </select>
-        </label>
-        <label>From <input type="date" value={f.from} onChange={set('from')} /></label>
-        <label>To <input type="date" value={f.to} onChange={set('to')} /></label>
-        <label>Trigger
-          <select value={f.trigger} onChange={set('trigger')}>
-            <option value="">Any</option>
-            {AUDIO_TRIGGERS.map(t => <option key={t} value={t}>{triggerLabel(t)}</option>)}
-          </select>
-        </label>
-      </div>
-      {err && <div className="pq-banner" role="status">{err}</div>}
-      {d?.uploading?.map(u => (
-        <p key={u.boot_id} className="enf-warn" role="status">
-          {u.boot_label}: {u.queued === 1 ? 'a clip is' : `${u.queued} clips are`} uploading from the puck…
-        </p>
-      ))}
-      {d === null && !err ? <p className="ls-note">Loading the audio…</p> : d && <AudioClips clips={d.clips} showBoot />}
-    </section>
-  );
-}
-
-// The buttons that send a command straight away, and the route and purpose of each.
-// removed (boot_00) sends no command: it records that the agent took the boot off.
-const SIMPLE = {
-  open: ['open', 'fit'], store: ['store', 'store'], release: ['unlock', 'release'], cancel: ['cancel', 'place'], wifi: ['setup-wifi', null],
-  removed: ['removed', null],
-};
 const ACT_CLASS = { primary: ' pq-btn--primary', danger: ' pq-btn--danger', 'danger-ghost': ' pq-btn--deny-quiet', secondary: '' };
+const RELEASE_VIA = { pay_page: 'Signed on the pay page', agent: "Signed on the agent's phone" };
 
 function BootDetail({ bootId, admin, onChanged, onPlace }) {
   const [d, setD] = React.useState(null);
@@ -702,81 +473,58 @@ function BootDetail({ bootId, admin, onChanged, onPlace }) {
   const [mode, setMode] = React.useState(null);
   const [busy, setBusy] = React.useState(false);
   const [toast, setToast] = React.useState(null);     // {tone, text}
-  const [waiting, setWaiting] = React.useState(null); // {commandId, purpose}: sent, not finished
-  const [wifi, setWifi] = React.useState(null);
 
   const load = React.useCallback(async () => {
     try { const x = await portal('boot', { query: { id: bootId } }); setD(x); setErr(''); return x; } catch (e) { setErr(e.message); return null; }
   }, [bootId]);
-  React.useEffect(() => { setD(null); setMode(null); setToast(null); setWifi(null); setWaiting(null); load(); }, [load]);
-  // Every 15 s; every 5 s while a command is on its way, until it ends.
+  React.useEffect(() => { setD(null); setMode(null); setToast(null); load(); }, [load]);
   React.useEffect(() => {
-    const id = setInterval(async () => {
-      const x = await load();
-      if (!x || !waiting) return;
-      const o = commandOutcome(x, waiting.commandId);
-      if (o.state === 'waiting') return;
-      setToast(outcomeMessage(waiting.purpose, o)); setWaiting(null); onChanged();
-    }, waiting ? POLL_MS : REFRESH_MS);
+    const id = setInterval(load, REFRESH_MS);
     return () => clearInterval(id);
-  }, [load, waiting]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [load]);
 
-  const sent = (r, purpose) => {
+  const done = (r) => {
     setMode(null);
-    if (r?.command_id && purpose) setWaiting({ commandId: r.command_id, purpose });
-    setToast(r?.message ? { tone: 'wait', text: r.message } : null);
+    setToast(r?.message ? { tone: 'done', text: r.message } : null);
     load(); onChanged();
   };
-  const simple = async (key) => {
-    const [route, purpose] = SIMPLE[key];
+  // The agent took the released boot off with its key: record it, with where they were (getPosition gives up after 8 s).
+  const removed = async () => {
     setBusy(true); setToast(null); setErr('');
     try {
-      // Taking a boot off by hand records where the agent was (no wait: getPosition gives up after 8 s).
-      const pos = key === 'removed' ? await getPosition() : {};
-      const r = await portal(route, { method: 'POST', body: { boot_id: bootId, ...pos } });
-      if (key === 'wifi') setWifi(r);
-      sent(r, purpose);
+      const pos = await getPosition();
+      done(await portal('removed', { method: 'POST', body: { boot_id: bootId, ...pos } }));
     } catch (x) { setToast({ tone: 'ready', text: x.message }); } finally { setBusy(false); }
   };
 
   if (!d) return <div className="enf-detail">{err ? <p className="enf-err">{err}</p> : <p className="ls-note">Loading…</p>}</div>;
-  const { boot, deployment: dep, commands } = d;
+  const { boot, deployment: dep } = d;
   const onCar = isOnCar(dep);
-  // Changing a boot's combination is for LotLogic admins here (the server also lets dispatch).
-  const actions = bootActions(d).filter(a => admin || a.act !== 'combo');
-  if (admin && !byHand(boot) && !onCar && !pendingCommand(d)) actions.push({ act: 'wifi', label: 'Setup Wi-Fi', kind: 'secondary' });
-  const keyed = isKeyed(boot);
-  const map = mapUrl(boot.lat, boot.lon);
+  const actions = bootActions(d);
   return (
     <div className="enf-detail" data-testid="boot-detail">
-      {toast && <p className={toast.tone === 'ready' ? 'enf-err' : toast.tone === 'done' ? 'enf-ok' : 'enf-muted'} role="status" data-testid="toast">{toast.text}</p>}
+      {toast && <p className={toast.tone === 'ready' ? 'enf-err' : 'enf-ok'} role="status" data-testid="toast">{toast.text}</p>}
       {bootNotices(d).map((n, i) => <Notice key={i} n={n} />)}
       {err && <p className="enf-err" role="alert">{err}</p>}
-      {wifi?.ssid && <p className="enf-ok">Wi-Fi <b className="enf-mono">{wifi.ssid}</b> · password <b className="enf-mono">{wifi.password}</b> · {wifi.url}</p>}
 
       {!mode && actions.length > 0 && (
         <div className="enf-actions" data-testid="boot-actions">
           {actions.map(a => (
-            <button key={a.act} type="button" className={`pq-btn pq-btn--small${ACT_CLASS[a.kind] || ''}`} disabled={busy || !!a.disabled}
-              onClick={() => (a.act === 'place' ? onPlace(boot.id) : ['waive', 'emergency', 'combo', 'cash'].includes(a.act) ? setMode(a.act) : simple(a.act))}>
+            <button key={a.act} type="button" className={`pq-btn pq-btn--small${ACT_CLASS[a.kind] || ''}`} disabled={busy}
+              onClick={() => (a.act === 'place' ? onPlace(boot.id) : a.act === 'removed' ? removed() : setMode(a.act))}>
               {a.label}
             </button>
           ))}
         </div>
       )}
-      {mode === 'waive' && <WaiveForm boot={boot} onDone={sent} onCancel={() => setMode(null)} />}
-      {mode === 'emergency' && <EmergencyForm boot={boot} reasons={d.emergency_reasons} onDone={sent} onCancel={() => setMode(null)} />}
-      {mode === 'combo' && <ComboForm boot={boot} onDone={sent} onCancel={() => setMode(null)} />}
-      {mode === 'cash' && <CashForm boot={boot} dep={dep} me={d.me} onDone={sent} onCancel={() => setMode(null)} />}
+      {mode === 'waive' && <WaiveForm boot={boot} onDone={done} onCancel={() => setMode(null)} />}
+      {mode === 'emergency' && <EmergencyForm boot={boot} reasons={d.emergency_reasons} onDone={done} onCancel={() => setMode(null)} />}
+      {mode === 'cash' && <CashForm boot={boot} dep={dep} me={d.me} onDone={done} onCancel={() => setMode(null)} />}
 
       <dl className="enf-facts">
-        <div><dt>State</dt><dd>{stateLabel(boot.state, boot.model)}</dd></div>
-        {isPuck(boot) && <div><dt>Combination</dt><dd className="enf-mono">{boot.combo_code || 'Not set'}</dd></div>}
-        {!keyed && <div><dt>Battery</dt><dd><Chip tone={batteryTone(boot.battery_pct)}>{boot.battery_pct ?? '—'}%</Chip> {boot.vbat_mv ? `${(boot.vbat_mv / 1000).toFixed(2)} V` : ''}</dd></div>}
-        {admin && !keyed && <div><dt>Signal</dt><dd>{boot.csq ?? '—'}</dd></div>}
-        {!keyed && <div><dt>Last check-in</dt><dd>{ago(boot.last_report_at)}{typeof boot.online === 'boolean' ? ` · ${boot.online ? 'online' : 'offline'}` : ''}</dd></div>}
-        {!keyed && <div><dt>Location</dt><dd>{map ? <a href={map} target="_blank" rel="noreferrer">Map · {ago(boot.fix_at)}</a> : 'No fix'}</dd></div>}
-        <div><dt>QR</dt><dd className="enf-mono">{boot.qr_code}</dd></div>
+        <div><dt>Lock</dt><dd>Key lock</dd></div>
+        <div><dt>QR code</dt><dd className="enf-mono">{boot.qr_code}</dd></div>
+        {!onCar && boot.stored_at && <div><dt>Last taken off</dt><dd>{stamp(boot.stored_at)}</dd></div>}
       </dl>
 
       {dep && (
@@ -788,41 +536,36 @@ function BootDetail({ bootId, admin, onChanged, onPlace }) {
             <div><dt>Property</dt><dd>{dep.property || '—'}</dd></div>
             {admin && <div className="enf-wide"><dt>Placed at</dt><dd>{placeLine(dep)}{dep.gps && mapUrl(dep.gps.lat, dep.gps.lon) ? <> · <a href={mapUrl(dep.gps.lat, dep.gps.lon)} target="_blank" rel="noreferrer">map</a></> : null}</dd></div>}
             <div><dt>Fee</dt><dd>{money(dep.fee_cents)}{dep.paid_at ? ` · paid ${money(dep.paid_amount_cents)}${dep.release_reason === 'cash' ? ' cash' : ''} ${stamp(dep.paid_at)}` : dep.release_reason === 'waived' ? ' · waived' : ' · unpaid'}</dd></div>
-            {dep.release_reason === 'cash' && <div><dt>Cash</dt><dd>to {dep.cash_received_by || '—'} · signed by {dep.motorist_release_name || '—'} {stamp(dep.motorist_release_at)}</dd></div>}
+            {dep.release_reason === 'cash' && <div><dt>Cash</dt><dd>to {dep.cash_received_by || '—'}</dd></div>}
             <div><dt>Placed</dt><dd>{stamp(dep.lock_confirmed_at || dep.applied_at)}{dep.driver_signed_name ? ` · ${dep.driver_signed_name}` : ''}</dd></div>
-            <div><dt>Released</dt><dd>{dep.released_at ? `${stamp(dep.released_at)} · ${dep.release_reason}` : '—'}{dep.unlocked_at ? ` · opened ${stamp(dep.unlocked_at)}` : ''}</dd></div>
+            <div><dt>Released</dt><dd>{dep.released_at ? `${stamp(dep.released_at)} · ${dep.release_reason}` : '—'}{dep.unlocked_at ? ` · removed ${stamp(dep.unlocked_at)}` : ''}</dd></div>
           </dl>
           {dep.notes && <p className="ls-note enf-notes">{dep.notes}</p>}
-          {dep.emergency_unlocked_at && <p className="enf-warn">Emergency unlock {stamp(dep.emergency_unlocked_at)}: {dep.emergency_reason_label}. {dep.emergency_explanation}</p>}
+          {dep.emergency_unlocked_at && <p className="enf-warn">Emergency release {stamp(dep.emergency_unlocked_at)}: {dep.emergency_reason_label}. {dep.emergency_explanation}</p>}
           <div className="enf-photos">
-            {dep.plate_photo_url && <a href={dep.plate_photo_url} target="_blank" rel="noreferrer"><img src={dep.plate_photo_url} alt={`Plate ${dep.plate_text}`} /></a>}
-            {dep.photo_url && <a href={dep.photo_url} target="_blank" rel="noreferrer"><img src={dep.photo_url} alt={`Boot on ${dep.plate_text}`} /></a>}
-            {dep.scene_photo_url && <a href={dep.scene_photo_url} target="_blank" rel="noreferrer"><img src={dep.scene_photo_url} alt={`${dep.plate_text} where it was parked`} /></a>}
+            {dep.photo_url && <a href={dep.photo_url} target="_blank" rel="noreferrer"><img src={dep.photo_url} alt={`Boot on ${dep.plate_text}`} data-testid="dep-photo" /></a>}
             {dep.signature_url && <img className="enf-sigimg" src={dep.signature_url} alt={`Signature of ${dep.driver_signed_name || 'the agent'}`} />}
-            {dep.motorist_signature_url && <img className="enf-sigimg" src={dep.motorist_signature_url} alt={`Release signed by ${dep.motorist_release_name || 'the motorist'}`} />}
           </div>
-          {dep.motorist_release_text && <p className="enf-attest">{dep.motorist_release_text}</p>}
+          {dep.driver_attestation && <p className="enf-attest">{dep.driver_attestation}</p>}
+          {(dep.motorist_release_text || dep.motorist_signature_url) && (
+            <div className="enf-release" data-testid="motorist-release-record">
+              <h4>Motorist's release</h4>
+              <p className="enf-muted">
+                {dep.motorist_release_name || 'The motorist'} · {stamp(dep.motorist_release_at)}
+                {RELEASE_VIA[dep.motorist_release_via] ? ` · ${RELEASE_VIA[dep.motorist_release_via]}` : ''}
+              </p>
+              {dep.motorist_signature_url && <img className="enf-sigimg" src={dep.motorist_signature_url} alt={`Release signed by ${dep.motorist_release_name || 'the motorist'}`} />}
+              {dep.motorist_release_text && <p className="enf-attest">{dep.motorist_release_text}</p>}
+            </div>
+          )}
         </section>
       )}
 
-      {isPuck(boot) && (
-        <section className="enf-cmds" data-testid="audio-clips">
-          <h4>Audio</h4>
-          <AudioClips clips={d.audio_clips} />
-        </section>
-      )}
-
-      {admin && commands?.length > 0 && (
-        <section className="enf-cmds">
-          <h4>Recent commands</h4>
-          <ul>
-            {commands.map(c => (
-              <li key={c.id}>
-                <span>{commandLabel(c.cmd)}{c.purpose ? ` · ${c.purpose}` : ''}</span>
-                <span className="enf-muted">{c.status} · {stamp(c.created_at)}{c.completed_at ? ` → ${stamp(c.completed_at)}` : ''}</span>
-              </li>
-            ))}
-          </ul>
+      {admin && boot.qr_code && (
+        <section className="enf-cmds" data-testid="sticker-section">
+          <h4>Sticker</h4>
+          <p className="ls-note">Reprint it if the sticker on the boot is lost or worn.</p>
+          <BootSticker label={boot.label} qrCode={boot.qr_code} />
         </section>
       )}
     </div>
@@ -879,9 +622,9 @@ function PaymentRow({ r }) {
           <div><dt>Vehicle</dt><dd>{p.vehicle || '—'}</dd></div>
           <div><dt>Boot</dt><dd>{p.boot || '—'}{p.company ? ` · ${p.company}` : ''}</dd></div>
           <div className="enf-wide"><dt>Location</dt><dd>{placeLine(p)}{map ? <> · <a href={map} target="_blank" rel="noreferrer">map</a></> : null}{p.gps?.accuracy_m ? ` · ±${Math.round(p.gps.accuracy_m)} m` : ''}</dd></div>
-          <div><dt>Driver's property</dt><dd>{p.property || '—'}</dd></div>
+          <div><dt>Agent's property</dt><dd>{p.property || '—'}</dd></div>
           <div><dt>Placed</dt><dd>{stamp(p.applied_at)}{p.driver ? ` · ${p.driver}` : ''}</dd></div>
-          <div><dt>Released</dt><dd>{p.released_at ? `${stamp(p.released_at)} · ${p.release_reason}` : '—'}{p.unlocked_at ? ` · opened ${stamp(p.unlocked_at)}` : ''}</dd></div>
+          <div><dt>Released</dt><dd>{p.released_at ? `${stamp(p.released_at)} · ${p.release_reason}` : '—'}{p.unlocked_at ? ` · removed ${stamp(p.unlocked_at)}` : ''}</dd></div>
           <div><dt>Payer</dt><dd>{[p.payer_phone, p.payer_email || q?.buyer_email].filter(Boolean).join(' · ') || '—'}</dd></div>
           <div><dt>Split</dt><dd>LotLogic {money(p.lotlogic_share_cents)} · partner {money(p.partner_share_cents)}</dd></div>
         </dl>
@@ -1125,7 +868,7 @@ export default function EnforcementPage({ agent = false }) {
           <button type="button" className="ls-refresh" onClick={load}>Refresh</button>
         </div>
       </div>
-      <p className="ls-source">{agent ? `Your boots · ${me?.name || 'LotLogic agent'}` : 'Smart boots · LotLogic admins only'}</p>
+      <p className="ls-source">{agent ? `Your boots · ${me?.name || 'LotLogic agent'}` : 'Keyed boots · LotLogic admins only'}</p>
 
       {err && <div className="pq-banner" role="status">{err}</div>}
       {boots === null && !err && <p className="ls-note">Loading the boots…</p>}
@@ -1137,33 +880,28 @@ export default function EnforcementPage({ agent = false }) {
             <dl className="ls-tiles ls-tiles--wrap" aria-label="Your boots">
               <div className="ls-tile"><dt className="ls-tile-l">Free</dt><dd className="ls-tile-n">{mine.free}</dd></div>
               <div className="ls-tile"><dt className="ls-tile-l">On cars</dt><dd className="ls-tile-n">{mine.onCars}</dd></div>
-              <div className="ls-tile"><dt className="ls-tile-l">Need attention</dt><dd className="ls-tile-n">{mine.attention}</dd></div>
+              <div className="ls-tile"><dt className="ls-tile-l">To take off</dt><dd className="ls-tile-n">{mine.toRemove}</dd></div>
             </dl>
           ) : (
             <dl className="ls-tiles ls-tiles--wrap" aria-label="Fleet">
               <div className="ls-tile"><dt className="ls-tile-l">Boots</dt><dd className="ls-tile-n">{fleet.total}</dd></div>
               <div className="ls-tile"><dt className="ls-tile-l">On a car</dt><dd className="ls-tile-n">{fleet.onCar}</dd></div>
-              <div className="ls-tile"><dt className="ls-tile-l">Need attention</dt><dd className="ls-tile-n">{fleet.attention}</dd></div>
-              <div className="ls-tile"><dt className="ls-tile-l">Online</dt><dd className="ls-tile-n">{fleet.online}</dd></div>
+              <div className="ls-tile"><dt className="ls-tile-l">To take off</dt><dd className="ls-tile-n">{fleet.toRemove}</dd></div>
             </dl>
           )}
 
           {list.length === 0 && <p className="ls-note">{agent ? 'No boots yet. LotLogic issues boots to you.' : 'No boots yet.'}</p>}
           <ul className="enf-list">
             {list.map(b => {
-              const flags = bootFlags(b);
+              const st = bootStatus(b);
               const isOpen = open === b.id;
               return (
                 <li key={b.id} className={`ls-card enf-boot${isOpen ? ' is-open' : ''}`} data-testid="boot-row">
                   <button type="button" className="enf-boot-head" onClick={() => setOpen(isOpen ? null : b.id)} aria-expanded={isOpen}>
                     <span className="enf-boot-name">{b.label}</span>
                     <span className="enf-boot-meta">
-                      <Chip tone={b.state === 0 ? 'info' : b.state === 3 ? 'bad' : 'muted'}>{stateLabel(b.state, b.model)}</Chip>
-                      {!isKeyed(b) && <Chip tone={batteryTone(b.battery_pct)}>{b.battery_pct ?? '—'}%</Chip>}
-                      {b.plate_text && <Chip tone="info">{b.plate_text} · {deploymentLabel(b.deployment_status)}</Chip>}
-                      {b.pending_cmd != null && <Chip tone="warn">{commandLabel(b.pending_cmd)} {b.pending_status}</Chip>}
-                      {flags.map(f => <Chip key={f.key} tone={f.tone}>{f.label}</Chip>)}
-                      {!isKeyed(b) && <span className="enf-muted">checked in {ago(b.last_report_at)}</span>}
+                      {isOnCar({ status: b.deployment_status }) && b.plate_text && <span className="enf-mono">{b.plate_text}</span>}
+                      <Chip tone={STATUS_TONE[st.tone]}>{st.text}</Chip>
                     </span>
                   </button>
                   {isOpen && <BootDetail bootId={b.id} admin={!agent} onChanged={load} onPlace={(id) => { setPlacing(id); window.scrollTo(0, 0); }} />}
@@ -1175,7 +913,6 @@ export default function EnforcementPage({ agent = false }) {
       )}
 
       {properties !== null && <BootRequestsSection properties={properties} />}
-      {boots && <AudioPanel boots={boots} />}
       {agent && <PropertiesCard properties={properties} role={me?.role} error={propsErr} />}
       {!agent && <AgentsPanel />}
       {!agent && <PaymentsLog />}

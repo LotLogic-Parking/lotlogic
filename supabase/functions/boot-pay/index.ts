@@ -1,29 +1,33 @@
-// boot-pay: the motorist side. Public (verify_jwt = false).
-//   GET  /boot-pay?code=XXXXXXXX                  what the QR page shows: plate, property, fee, release progress
-//   POST /boot-pay  {code, action:"checkout", phone?, email?}   -> {checkout_url} (Square payment link)
+// boot-pay: the motorist side, behind the QR pay page (boot-release/index.html). Public (verify_jwt = false).
+// LotLogic fields keyed boots only: once paid, an agent comes and takes the boot off (docs/keyed-boots.md).
+//   GET  /boot-pay?code=XXXXXXXX                  what the pay page shows: plate (masked), property, fee, the release to
+//                                                 sign, and where the release stands
+//   POST /boot-pay  {code, action:"sign", name, signature}   the motorist signs the release of liability (_shared/
+//                                                 release.ts cardReleaseText): signature = a PNG data URL from the pad
+//   POST /boot-pay  {code, action:"checkout", phone?, email?}   -> {checkout_url} (Square payment link). Refused until
+//                                                 the release is signed on this page.
 //   POST /boot-pay/square-webhook                 Square payment.* and refund.* webhooks (signature checked)
 //   POST /boot-pay  {code, action:"dev_pay"}      test-only fake payment; refused on production
-// Paying moves the deployment to release_authorized; the boot picks the unlock up on its next LTE report.
-// A boot_00 (combination lock, boots.model) has nothing to unlock: once released, GET gives the motorist the
-// combination (`combo_code`) and stamps boot_deployments.combo_shown_at, so the lock is re-set before the next car.
-// One placed with no combination on file gets `agent_removes: true` and instructions saying an agent is on the way.
-// So does every keyed boot (an ordinary boot and its key: `lock: "key"`). A motorist who paid the agent in cash sees
-// the placement released (release_reason "cash"); checkout is refused once it is released.
+// Paying moves the placement to release_authorized; the page then says an agent is on the way. A motorist who paid the
+// agent in cash sees it released (release_reason "cash"); checkout is refused once it is released.
 // Processing: the webhook is the main path. If a webhook is late or lost, the page's status poll asks Square for the
-// order directly (at most every 15 s per deployment), so a paid motorist is never stuck waiting on a webhook.
-// Refunds are issued in the Square dashboard; the refund.* webhooks record them. A refund never re-locks a boot.
+// order directly (at most every 15 s per placement), so a paid motorist is never stuck waiting on a webhook.
+// Refunds are issued in the Square dashboard; the refund.* webhooks record them.
 //
 // Edge secrets:
 //   SQUARE_ACCESS_TOKEN, SQUARE_LOCATION_ID, SQUARE_ENV (production|sandbox, default sandbox)
 //   SQUARE_WEBHOOK_SIGNATURE_KEY
 //   SQUARE_WEBHOOK_URL  the exact notification URL registered in Square (default: <SUPABASE_URL>/functions/v1/boot-pay/square-webhook)
-//   BOOT_PAY_PAGE_URL   where Square sends the payer back, e.g. https://pay.lotlogic.example/boot
-import { admin, CORS, hmac, HttpError, isKeyed, isPuck, json } from "../_shared/boot.ts";
+//   BOOT_PAY_PAGE_URL   where Square sends the payer back: https://boot-release.vercel.app
+import { admin, b64ToBytes, CORS, hmac, HttpError, json, PHOTO_BUCKET } from "../_shared/boot.ts";
+import { cardReleaseText, cleanName } from "../_shared/release.ts";
 import type { SupabaseClient } from "npm:@supabase/supabase-js@2.45.4";
 
 const PROD_REF = "nzdkoouoaedbbccraoti";
 const SQUARE_VERSION = "2025-01-23";
 const isProd = () => (Deno.env.get("SUPABASE_URL") ?? "").includes(PROD_REF);
+const MAX_SIGNATURE_BYTES = 300_000;
+const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: CORS });
@@ -34,6 +38,7 @@ Deno.serve(async (req) => {
     if (req.method === "GET") return json(await view(db, url.searchParams.get("code")));
     if (req.method !== "POST") throw new HttpError(405, "method_not_allowed");
     const body = await req.json().catch(() => ({}));
+    if (body.action === "sign") return json(await sign(db, body, req));
     if (body.action === "checkout") return json(await checkout(db, body));
     if (body.action === "dev_pay") return json(await devPay(db, body));
     throw new HttpError(400, "bad_action");
@@ -46,12 +51,10 @@ Deno.serve(async (req) => {
 
 async function findByCode(db: SupabaseClient, code: unknown) {
   if (typeof code !== "string" || !/^[2-9A-HJ-NP-Z]{8}$/i.test(code)) throw new HttpError(404, "unknown_boot");
-  const { data: boot } = await db.from("boots")
-    // "*", not a column list: boots.model arrives with a migration, and a missing column must not break motor boots.
-    .select("*")
+  const { data: boot } = await db.from("boots").select("id, label, qr_code, partner_id, active")
     .eq("qr_code", code.toUpperCase()).maybeSingle();
   if (!boot || !boot.active) throw new HttpError(404, "unknown_boot");
-  // The open deployment, else the most recent one (so the page still shows "released" after the unlock).
+  // The open placement, else the most recent one (so the page still shows "released" after the boot comes off).
   const { data: deps } = await db.from("boot_deployments").select("*").eq("boot_id", boot.id)
     .order("created_at", { ascending: false }).limit(1);
   return { boot, dep: deps?.[0] ?? null };
@@ -61,13 +64,17 @@ function maskPlate(p: string) {
   return p.length <= 3 ? p : p.slice(0, 2) + "•".repeat(p.length - 4) + p.slice(-2);
 }
 
+const onCarUnpaid = (dep: Record<string, any> | null) => !!dep && ["locking", "active"].includes(dep.status) && !dep.paid_at;
+/** The release signed on this page for this placement (a cash release is signed on the agent's phone instead). */
+const signedHere = (dep: Record<string, any>) => dep.motorist_release_via === "pay_page" && !!dep.motorist_release_signature_path;
+const releaseFor = (boot: { label: string }, dep: Record<string, any>, name: string) =>
+  cardReleaseText({ name, feeCents: dep.fee_cents, plate: maskPlate(dep.plate_text), bootLabel: boot.label });
+
 async function view(db: SupabaseClient, code: string | null) {
   const found = await findByCode(db, code);
   const { boot } = found;
   let { dep } = found;
-  if (dep && dep.square_order_id && !dep.paid_at && ["locking", "active"].includes(dep.status)) {
-    dep = (await syncPayment(db, dep)) ?? dep;
-  }
+  if (dep && dep.square_order_id && onCarUnpaid(dep)) dep = (await syncPayment(db, dep)) ?? dep;
   const { data: partner } = await db.from("enforcement_partners").select("company_name, phone").eq("id", boot.partner_id).single();
   const staleClosed = dep && ["unlocked", "cancelled"].includes(dep.status)
     && Date.now() - new Date(dep.updated_at).getTime() > 6 * 3600 * 1000;
@@ -78,18 +85,12 @@ async function view(db: SupabaseClient, code: string | null) {
   if (dep.property_id) {
     property = (await db.from("properties").select("name").eq("id", dep.property_id).maybeSingle()).data;
   }
-  const lastReport = boot.last_report_at ? new Date(boot.last_report_at).getTime() : null;
-  const puck = isPuck(boot);
-  const keyed = isKeyed(boot);
-  const hand = puck || keyed;                    // nothing to unlock by command
-  const combo = puck && dep.status === "release_authorized" ? await revealCombo(db, boot.id, dep) : null;
   return {
     ok: true,
-    status: dep.status,                          // locking | active | release_authorized | unlocked
-    // combination: no unlock to wait for; use combo_code. key: an agent opens it with its key and takes it off.
-    lock: keyed ? "key" : puck ? "combination" : "motor",
+    status: dep.status,                          // active | release_authorized | unlocked
     paid: !!dep.paid_at,
-    release_reason: dep.release_reason,
+    release_reason: dep.release_reason,          // paid (card) | cash | waived | emergency
+    boot: { label: boot.label },
     plate: maskPlate(dep.plate_text),
     vehicle: [dep.vehicle_color, dep.vehicle_make, dep.vehicle_model].filter(Boolean).join(" ") || null,
     property: property?.name ?? null,
@@ -99,39 +100,51 @@ async function view(db: SupabaseClient, code: string | null) {
     applied_at: dep.applied_at,
     released_at: dep.released_at,
     unlocked_at: dep.unlocked_at,
-    // Worst-case wait for the boot to hear about the release on its next LTE check-in (every poll_s, default 60 s).
-    release_eta_s: dep.status === "release_authorized" && lastReport
-      ? Math.max(0, Math.round((lastReport + boot.poll_s * 1000 - Date.now()) / 1000))
-      : boot.poll_s,
-    return_instructions: dep.status === "unlocked" || dep.status === "release_authorized"
-      ? (!hand ? boot.return_instructions : dep.status === "unlocked" ? PUCK_REMOVED : combo ? PUCK_RETURN : PUCK_AGENT_REMOVES)
-      : null,
-    combo_code: combo,                           // boot_00, released only
-    // keyed, or boot_00 placed with no combination on file: nothing for the motorist to open it with, so an agent
-    // comes to take it off.
-    agent_removes: hand && dep.status === "release_authorized" && !combo,
+    // The release to sign before paying by card. `text` has "{name}" where the motorist's printed name goes.
+    release: onCarUnpaid(dep) ? {
+      signed: signedHere(dep),
+      signed_name: signedHere(dep) ? dep.motorist_release_name : null,
+      text: signedHere(dep) ? dep.motorist_release_text : releaseFor(boot, dep, "{name}"),
+    } : null,
+    message: dep.status === "unlocked" ? REMOVED : dep.status === "release_authorized" ? AGENT_COMING : null,
   };
 }
 
-const PUCK_RETURN = "Open the lock with the combination, take the boot off the wheel and leave it on the curb next to your car. " +
-  "Close the lock again so it isn't lost.";
-const PUCK_AGENT_REMOVES = "Paid. A LotLogic agent is on the way to remove the boot. Please stay with your vehicle.";
-const PUCK_REMOVED = "The boot has been removed. You're free to go.";
+const AGENT_COMING = "A LotLogic agent is on the way to remove the boot. Please stay with your vehicle.";
+const REMOVED = "The boot has been removed. You're free to go.";
 
-/** A released boot_00's combination, noting the first time a motorist was shown it. */
-async function revealCombo(db: SupabaseClient, bootId: string, dep: Record<string, any>): Promise<string | null> {
-  const { data: s } = await db.from("boot_secrets").select("combo_code").eq("boot_id", bootId).maybeSingle();
-  if (!s?.combo_code) return null;
-  if (!dep.combo_shown_at) {
-    const { data: first } = await db.from("boot_deployments").update({ combo_shown_at: new Date().toISOString() })
-      .eq("id", dep.id).is("combo_shown_at", null).select("id").maybeSingle();
-    if (first) {
-      await db.from("boot_events").insert({
-        boot_id: bootId, deployment_id: dep.id, source: "web", transport: "web", action: "combo_shown", details: {},
-      });
-    }
+/** The motorist signs the release on this page: printed name and a drawn signature (PNG), before paying by card. */
+async function sign(db: SupabaseClient, body: Record<string, unknown>, req: Request) {
+  const { boot, dep } = await findByCode(db, body.code);
+  if (!onCarUnpaid(dep)) throw new HttpError(409, "nothing_to_sign", "This boot has nothing left to pay.");
+  const name = cleanName(body.name);
+  if (!name) throw new HttpError(400, "name_required", "Print your full name.");
+  const m = typeof body.signature === "string" ? /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(body.signature) : null;
+  if (!m) throw new HttpError(400, "signature_required", "Sign in the box.");
+  const png = b64ToBytes(m[1]);
+  if (png.length > MAX_SIGNATURE_BYTES || png.length < 100 || PNG_MAGIC.some((x, i) => png[i] !== x)) {
+    throw new HttpError(400, "bad_signature", "That signature didn't come through. Clear it and sign again.");
   }
-  return s.combo_code;
+  const path = `${boot.partner_id}/${boot.id}/msig-pay-${new Date().toISOString().replace(/[:.]/g, "-")}-${crypto.randomUUID().slice(0, 8)}.png`;
+  const up = await db.storage.from(PHOTO_BUCKET).upload(path, png, { contentType: "image/png", upsert: false });
+  if (up.error) throw new HttpError(500, "signature_unavailable", "Couldn't save your signature. Try again.");
+  const at = new Date().toISOString();
+  const text = releaseFor(boot, dep!, name);
+  const { data: done, error } = await db.from("boot_deployments").update({
+    motorist_release_name: name, motorist_release_signature_path: `${PHOTO_BUCKET}/${path}`, motorist_release_text: text,
+    motorist_release_at: at, motorist_release_via: "pay_page",
+  }).eq("id", dep!.id).in("status", ["locking", "active"]).is("paid_at", null).select("id").maybeSingle();
+  if (error) throw error;
+  if (!done) throw new HttpError(409, "nothing_to_sign", "This boot has nothing left to pay.");
+  await db.from("boot_events").insert({
+    boot_id: boot.id, deployment_id: dep!.id, source: "web", transport: "web", action: "release_signed",
+    details: {
+      via: "pay_page", name, release_text: text, signature_path: `${PHOTO_BUCKET}/${path}`,
+      ip: (req.headers.get("x-forwarded-for") ?? "").split(",")[0].trim() || null,
+      user_agent: (req.headers.get("user-agent") ?? "").slice(0, 300),
+    },
+  });
+  return { ok: true, signed: true, signed_name: name, text };
 }
 
 function squareBase() {
@@ -166,7 +179,7 @@ async function markPaid(db: SupabaseClient, payment: any) {
   });
 }
 
-/** Fallback when a webhook is late: ask Square whether this deployment's order has been paid. */
+/** Fallback when a webhook is late: ask Square whether this placement's order has been paid. */
 async function syncPayment(db: SupabaseClient, dep: Record<string, any>) {
   if (dep.last_payment_check_at && Date.now() - new Date(dep.last_payment_check_at).getTime() < 15_000) return null;
   if (!Deno.env.get("SQUARE_ACCESS_TOKEN") || String(dep.square_order_id).startsWith("dev-")) return null;
@@ -191,6 +204,7 @@ async function checkout(db: SupabaseClient, body: Record<string, unknown>) {
   const { boot, dep } = await findByCode(db, body.code);
   if (!dep || !["locking", "active"].includes(dep.status)) throw new HttpError(409, "nothing_to_pay");
   if (dep.paid_at) throw new HttpError(409, "already_paid");
+  if (!signedHere(dep)) throw new HttpError(409, "release_required", "Read and sign the release before paying.");
   if (dep.square_checkout_url) return { ok: true, checkout_url: dep.square_checkout_url };
 
   const location = Deno.env.get("SQUARE_LOCATION_ID");
@@ -209,7 +223,7 @@ async function checkout(db: SupabaseClient, body: Record<string, unknown>) {
         location_id: location,
       },
       checkout_options: {
-        redirect_url: pageUrl ? `${pageUrl}?code=${boot.qr_code}&paid=1` : undefined,
+        redirect_url: pageUrl ? `${pageUrl}?c=${boot.qr_code}&paid=1` : undefined,
         accepted_payment_methods: { apple_pay: true, google_pay: true },
         allow_tipping: false,
         ask_for_shipping_address: false,

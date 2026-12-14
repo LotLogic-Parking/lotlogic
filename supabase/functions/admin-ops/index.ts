@@ -74,7 +74,7 @@ async function overview(db: SupabaseClient) {
     return (res.data ?? []) as D;
   };
   const [bootsR, depsR, camsR, propsR, sessR, vpR, rpR, pendVpR, pendRpR, textsR, reqR, emR] = await Promise.all([
-    db.from("boot_health").select("*").order("label"),
+    db.from("boot_health").select("id, label, qr_code, partner_id, deployment_id, deployment_status, plate_text, assigned_member_id, stored_at").order("label"),
     db.from("boot_deployments").select("id, boot_id, property_id, status, plate_text, applied_at, lock_confirmed_at, paid_at, lock_lat, lock_lon").in("status", OPEN_DEPLOYMENT),
     db.from("alpr_cameras").select("id, name, property_id, last_seen_at").eq("active", true),
     db.from("properties").select("id, name, property_type, lat, lng, active").is("archived_at", null).order("name"),
@@ -85,7 +85,7 @@ async function overview(db: SupabaseClient) {
     db.from("resident_plates").select("property_id, created_at").eq("status", "pending"),
     db.from("alpr_violations").select("id, property_id, plate_text, dispatched_at").eq("action_channel", "boot_sms").eq("status", "dispatched").is("action_taken", null).gte("dispatched_at", iso(T.BOOT_TEXT_MAX_H * H)),
     db.from("tow_requests").select("id, property_id, kind, plate_text, created_at, partner_ack_at").eq("status", "active").in("kind", ["tow", "photo"]),
-    db.from("boot_events").select("boot_id, server_ts, details").eq("action", "emergency_unlock").gte("server_ts", iso(T.EMERGENCY_H * H)),
+    db.from("boot_events").select("boot_id, server_ts, details").in("action", ["emergency_release", "emergency_unlock"]).gte("server_ts", iso(T.EMERGENCY_H * H)),
   ]);
   const boots = must(bootsR, "boot_health") as BootRow[];
   const cams = must(camsR, "alpr_cameras") as Omit<CameraRow, "last_read_at">[];

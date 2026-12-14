@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>Boot Release</title>
+  <meta name="robots" content="noindex">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700;800;900&family=Space+Grotesk:wght@700&family=JetBrains+Mono:wght@700&display=swap">
+  <style>
+:root{
+  --ink:#0B0D10; --paper:#FFFFFF; --mute:#5B606B; --line:#D7DAE0; --brand:#0B0D10; --brand-deep:#2A2E35; --tint:#F3F4F6;
+  --bad:#B42318; --good:#067647; --good-tint:#ECFDF3;
+  --display:"Inter",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --grotesk:"Space Grotesk","Inter",system-ui,sans-serif;
+  --mono:"JetBrains Mono","DejaVu Sans Mono",ui-monospace,monospace;
+  color-scheme:light;
+}
+html,body{background:var(--paper);color:var(--ink);margin:0;height:100%}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{font-family:var(--display);min-height:100%;display:flex;flex-direction:column}
+.band{background:var(--ink);color:var(--paper);padding-block:28px 26px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:440px;margin:0 auto;width:100%}
+.band h1{margin:0;font-family:var(--grotesk);font-weight:700;font-size:clamp(38px,11vw,52px);line-height:.95;letter-spacing:-.03em;text-wrap:balance}
+.band p{margin:10px 0 0;font-weight:800;font-size:14px;letter-spacing:.16em;color:#C9CDD3}
+main{flex:1;padding-block:28px 24px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+form,.step{display:flex;flex-direction:column;gap:14px}
+label{font-weight:800;font-size:13px;letter-spacing:.14em}
+.hint{margin:0;color:var(--mute);font-size:15px;line-height:1.45}
+.big{font-family:var(--mono);font-weight:700;font-size:30px;letter-spacing:.18em;text-align:center;text-transform:uppercase;
+  width:100%;padding:14px 0 14px .18em;border:3px solid var(--ink);border-radius:12px;background:var(--paper);color:var(--ink);outline:none}
+.big:focus-visible,.text:focus-visible{border-color:var(--brand);box-shadow:0 0 0 4px rgba(11,13,16,.18)}
+.big[aria-invalid="true"]{border-color:var(--bad)}
+.text{font:inherit;font-size:18px;font-weight:600;width:100%;padding:12px 14px;border:2px solid var(--ink);border-radius:10px;outline:none}
+.err{margin:0;color:var(--bad);font-weight:600;font-size:15px;min-height:1.4em}
+button{font:inherit;font-weight:700;font-size:18px;border-radius:12px;padding:16px 18px;cursor:pointer;border:2px solid var(--brand)}
+button:focus-visible{outline:3px solid var(--brand);outline-offset:3px}
+.primary{background:var(--brand);color:var(--paper)}
+.primary:hover:not(:disabled){background:var(--brand-deep);border-color:var(--brand-deep)}
+.primary:disabled{background:#B9BEC7;border-color:#B9BEC7;cursor:not-allowed}
+.ghost{background:var(--paper);color:var(--brand)}
+.quiet{background:none;border:0;padding:6px 0;color:var(--brand);font-size:15px;font-weight:700;text-decoration:underline;text-underline-offset:3px;align-self:flex-start}
+.quiet:disabled{color:var(--mute);text-decoration:none;cursor:default}
+.card{background:var(--tint);border:1px solid #E1E4E8;border-left:6px solid var(--brand);border-radius:12px;padding:18px}
+.card.good{background:var(--good-tint);border-color:#ABEFC6;border-left-color:var(--good)}
+.card small{display:block;font-weight:800;font-size:12px;letter-spacing:.16em;color:var(--brand)}
+.card.good small{color:var(--good)}
+.card strong{display:block;margin-top:6px;font-family:var(--grotesk);font-size:28px;line-height:1.1;letter-spacing:-.02em;text-wrap:balance}
+.card p{margin:10px 0 0;font-size:16px;line-height:1.45}
+dl{margin:14px 0 0;display:grid;grid-template-columns:auto 1fr;gap:6px 14px;font-size:16px}
+dt{color:var(--mute);font-weight:600}
+dd{margin:0;font-weight:700;overflow-wrap:anywhere}
+dd.mono{font-family:var(--mono);letter-spacing:.08em}
+.fee{display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding:16px 0 4px;border-top:1px solid var(--line)}
+.fee span{font-weight:700;color:var(--mute)}
+.fee b{font-family:var(--grotesk);font-size:36px;letter-spacing:-.02em}
+.release{margin:0;padding:14px;border:1px solid var(--line);border-radius:10px;background:var(--tint);font-size:15px;line-height:1.5}
+.pad{position:relative;border:2px dashed var(--line);border-radius:10px;background:var(--paper);height:160px;touch-action:none}
+.pad canvas{position:absolute;inset:0;width:100%;height:100%;border-radius:10px}
+.pad .ph{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--mute);font-size:15px;pointer-events:none}
+.check{display:flex;gap:10px;align-items:flex-start;font-weight:600;font-size:15px;letter-spacing:0;line-height:1.4}
+.check input{width:22px;height:22px;margin:0;flex:0 0 auto}
+.signed{margin:0;font-weight:700;color:var(--good)}
+.small{margin:0;color:var(--mute);font-size:14px;line-height:1.45}
+@media (prefers-reduced-motion:no-preference){.step{animation:in .18s ease-out}@keyframes in{from{opacity:.4;transform:translateY(4px)}}}
+</style>
+</head>
+<body>
+<header class="band"><div class="wrap">
+  <h1>BOOT RELEASE</h1>
+  <p>PAY TO REMOVE THE BOOT</p>
+</div></header>
+
+<main><div class="wrap">
+  <!-- 1. the code on the boot's sticker (the QR code opens this page with it filled in) -->
+  <form id="enter" class="step" novalidate>
+    <label for="code">BOOT CODE</label>
+    <p class="hint">Scan the QR code on the boot, or type the 8-character code printed under it.</p>
+    <input id="code" class="big" name="code" inputmode="text" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="········" aria-describedby="err">
+    <p id="err" class="err" role="alert"></p>
+    <button id="find" class="primary" type="submit" disabled>Find my vehicle</button>
+  </form>
+
+  <!-- 2. the booted vehicle, the release, then payment -->
+  <section id="booted" class="step" hidden>
+    <div id="card" class="card">
+      <small id="cardKicker">BOOTED VEHICLE</small>
+      <strong id="cardTitle"></strong>
+      <dl id="facts">
+        <dt>Plate</dt><dd id="vPlate" class="mono"></dd>
+        <dt id="vVehicleL">Vehicle</dt><dd id="vVehicle"></dd>
+        <dt id="vPropL">Location</dt><dd id="vProp"></dd>
+        <dt>Boot</dt><dd id="vBoot"></dd>
+      </dl>
+      <p id="cardText" hidden></p>
+    </div>
+
+    <!-- 2a. sign the release of liability: required before paying by card -->
+    <form id="signBox" class="step" novalidate hidden>
+      <label>RELEASE OF LIABILITY</label>
+      <p class="hint">Read this, print your name and sign before you pay.</p>
+      <p id="releaseText" class="release" data-testid="release-text"></p>
+      <label for="name">YOUR FULL NAME</label>
+      <input id="name" class="text" name="name" autocomplete="name" autocapitalize="words" spellcheck="false">
+      <label>SIGN BELOW</label>
+      <div class="pad"><canvas id="pad" aria-label="Signature pad. Sign with your finger."></canvas><div id="padPh" class="ph">Sign here with your finger</div></div>
+      <button id="clearSig" class="quiet" type="button" disabled>Clear signature</button>
+      <label class="check"><input id="agree" type="checkbox"> I have read the release and agree to it.</label>
+      <p id="signErr" class="err" role="alert"></p>
+      <button id="sign" class="primary" type="submit" disabled>Sign and continue</button>
+    </form>
+
+    <div id="payBox" class="step" hidden>
+      <p id="signedLine" class="signed"></p>
+      <div class="fee"><span>Boot fee</span><b id="fee"></b></div>
+      <p class="small">Card, Apple Pay or Google Pay through Square. You'll come back here after paying. Once you have paid, a LotLogic agent comes to remove the boot.</p>
+      <button id="pay" class="primary" type="button">Pay now</button>
+      <p id="payErr" class="err" role="alert"></p>
+    </div>
+
+    <p id="help" class="small"></p>
+    <button id="again" class="ghost" type="button">Wrong vehicle? Enter another code</button>
+  </section>
+</div></main>
+<script>
+// Served as-is to the public from the boot-release Vercel project (see README.md beside this file).
+// The API is the boot-pay edge function (supabase/functions/boot-pay/index.ts).
+const BOOT_PAY = 'https://nzdkoouoaedbbccraoti.supabase.co/functions/v1/boot-pay';
+const POLL_MS = 5000;
+const CODE_LEN = 8;
+
+const $ = id => document.getElementById(id);
+const codeIn = $('code'), nameIn = $('name');
+let current = null;   // the code being shown
+let view = null;      // the last GET answer for it
+let timer = null;
+let paidReturn = false;
+let signature = null; // PNG data URL from the pad
+
+const cleanCode = v => String(v || '').toUpperCase().replace(/[^2-9A-HJ-NP-Z]/g, '').slice(0, CODE_LEN);
+const money = (cents, cur) => (cents / 100).toLocaleString('en-US', { style: 'currency', currency: cur || 'USD' });
+
+function show(id) { for (const s of ['enter', 'booted']) $(s).hidden = s !== id; }
+
+async function api(query, init) {
+  const res = await fetch(BOOT_PAY + (query ? '?' + query : ''), init);
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok || body.ok === false) { const e = new Error(body.message || body.error || 'HTTP ' + res.status); e.code = body.error; e.status = res.status; throw e; }
+  return body;
+}
+const post = (body) => api('', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+
+// ── 1. code ─────────────────────────────────────────────
+codeIn.addEventListener('input', () => {
+  const c = cleanCode(codeIn.value);
+  if (codeIn.value !== c) codeIn.value = c;
+  $('find').disabled = c.length !== CODE_LEN;
+  $('err').textContent = ''; codeIn.removeAttribute('aria-invalid');
+});
+function codeFail(msg) {
+  $('err').textContent = msg; codeIn.setAttribute('aria-invalid', 'true');
+  show('enter'); codeIn.focus(); codeIn.select();
+}
+$('enter').addEventListener('submit', e => { e.preventDefault(); const c = cleanCode(codeIn.value); if (c.length === CODE_LEN) load(c, true); });
+
+// ── 2. the vehicle ──────────────────────────────────────
+async function load(code, fromInput) {
+  const btn = $('find'); if (fromInput) { btn.disabled = true; btn.textContent = 'Finding…'; }
+  try {
+    const v = await api('code=' + encodeURIComponent(code));
+    current = code; view = v;
+    history.replaceState(null, '', '/?c=' + code + (paidReturn ? '&paid=1' : ''));
+    render();
+  } catch (e) {
+    if (e.status === 404) codeFail("That code doesn't match a boot. Check the sticker on the boot and try again.");
+    else codeFail("We couldn't check that code right now. Check your signal and try again.");
+  } finally { btn.textContent = 'Find my vehicle'; btn.disabled = cleanCode(codeIn.value).length !== CODE_LEN; }
+}
+
+function render() {
+  const v = view;
+  show('booted');
+  const card = $('card');
+  const phone = v.company && v.company.phone;
+  $('help').textContent = phone ? `Questions? Call ${phone}.` : '';
+  $('signBox').hidden = true; $('payBox').hidden = true;
+  if (v.status === 'not_deployed') {
+    card.className = 'card'; $('cardKicker').textContent = 'NOTHING TO PAY';
+    $('cardTitle').textContent = 'This boot is not on a vehicle';
+    $('facts').hidden = true;
+    $('cardText').hidden = false; $('cardText').textContent = 'If a boot is on your car, use the code on its sticker.';
+    stopPoll(); return;
+  }
+  $('facts').hidden = false;
+  $('vPlate').textContent = v.plate;
+  $('vVehicle').textContent = v.vehicle || ''; $('vVehicle').hidden = $('vVehicleL').hidden = !v.vehicle;
+  $('vProp').textContent = v.property || ''; $('vProp').hidden = $('vPropL').hidden = !v.property;
+  $('vBoot').textContent = (v.boot && v.boot.label) || '';
+  $('cardText').hidden = true;
+
+  const unpaid = (v.status === 'active' || v.status === 'locking') && !v.paid;
+  if (unpaid && paidReturn) {
+    card.className = 'card'; $('cardKicker').textContent = 'CONFIRMING PAYMENT';
+    $('cardTitle').textContent = 'Checking your payment…';
+    startPoll(); return;
+  }
+  if (unpaid) {
+    card.className = 'card'; $('cardKicker').textContent = 'BOOTED VEHICLE';
+    $('cardTitle').textContent = 'Pay to release the boot';
+    $('fee').textContent = money(v.fee_cents, v.currency);
+    stopPoll();
+    if (v.release && v.release.signed) {
+      $('signedLine').textContent = `Release signed by ${v.release.signed_name}.`;
+      $('payBox').hidden = false;
+    } else {
+      $('signBox').hidden = false; showRelease(); sizePad();
+    }
+    return;
+  }
+  if (v.status === 'release_authorized') {
+    card.className = 'card good'; $('cardKicker').textContent = v.paid ? 'PAID' : 'RELEASED';
+    $('cardTitle').textContent = 'An agent is on the way';
+    $('cardText').hidden = false; $('cardText').textContent = v.message || 'A LotLogic agent is on the way to remove the boot. Please stay with your vehicle.';
+    startPoll(); return;
+  }
+  if (v.status === 'unlocked') {
+    card.className = 'card good'; $('cardKicker').textContent = 'RELEASED';
+    $('cardTitle').textContent = 'The boot has been removed';
+    $('cardText').hidden = false; $('cardText').textContent = "You're free to go.";
+    stopPoll(); return;
+  }
+}
+
+function startPoll() {
+  if (timer) return;
+  timer = setInterval(async () => {
+    try { view = await api('code=' + encodeURIComponent(current)); render(); } catch (_) { /* retried next tick */ }
+  }, POLL_MS);
+}
+function stopPoll() { if (timer) { clearInterval(timer); timer = null; } }
+
+// ── 2a. the release ─────────────────────────────────────
+function showRelease() {
+  const n = nameIn.value.trim().replace(/\s+/g, ' ');
+  $('releaseText').textContent = (view.release && view.release.text || '').replace('{name}', n || '[your name]');
+  signReady();
+}
+function signReady() {
+  $('sign').disabled = !(nameIn.value.trim().length >= 2 && signature && $('agree').checked);
+}
+nameIn.addEventListener('input', showRelease);
+$('agree').addEventListener('change', signReady);
+
+const pad = $('pad');
+const pen = { down: false, last: null, strokes: 0 };
+function sizePad() {
+  const r = pad.getBoundingClientRect(); const dpr = window.devicePixelRatio || 1;
+  if (!r.width) return;
+  pad.width = Math.round(r.width * dpr); pad.height = Math.round(r.height * dpr);
+  const ctx = pad.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.lineWidth = 2.6; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = '#0B0D10';
+  clearSig();
+}
+function clearSig() {
+  pad.getContext('2d').clearRect(0, 0, pad.width, pad.height);
+  pen.strokes = 0; signature = null; $('padPh').hidden = false; $('clearSig').disabled = true; signReady();
+}
+const pt = e => { const b = pad.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
+pad.addEventListener('pointerdown', e => { pen.down = true; pen.last = pt(e); pad.setPointerCapture?.(e.pointerId); $('padPh').hidden = true; });
+pad.addEventListener('pointermove', e => {
+  if (!pen.down) return;
+  const ctx = pad.getContext('2d'); const p = pt(e);
+  ctx.beginPath(); ctx.moveTo(pen.last[0], pen.last[1]); ctx.lineTo(p[0], p[1]); ctx.stroke();
+  pen.last = p; pen.strokes += 1;
+});
+const up = () => {
+  if (!pen.down) return;
+  pen.down = false;
+  if (pen.strokes < 3) return;           // a tap is not a signature
+  signature = pad.toDataURL('image/png'); $('clearSig').disabled = false; signReady();
+};
+pad.addEventListener('pointerup', up); pad.addEventListener('pointercancel', up);
+$('clearSig').addEventListener('click', clearSig);
+window.addEventListener('resize', () => { if (!$('signBox').hidden && !signature) sizePad(); });
+
+$('signBox').addEventListener('submit', async e => {
+  e.preventDefault();
+  if ($('sign').disabled) return;
+  const btn = $('sign'); btn.disabled = true; btn.textContent = 'Saving…'; $('signErr').textContent = '';
+  try {
+    await post({ code: current, action: 'sign', name: nameIn.value.trim(), signature });
+    view = await api('code=' + encodeURIComponent(current)); render();
+  } catch (err) {
+    $('signErr').textContent = err.code === 'nothing_to_sign' ? 'This boot has nothing left to pay.' : (err.message && !/^HTTP/.test(err.message) ? err.message : "We couldn't save your signature. Try again.");
+    btn.disabled = false;
+  } finally { btn.textContent = 'Sign and continue'; }
+});
+
+// ── 2b. pay ─────────────────────────────────────────────
+$('pay').addEventListener('click', async () => {
+  const btn = $('pay'); btn.disabled = true; btn.textContent = 'Opening checkout…'; $('payErr').textContent = '';
+  try {
+    const r = await post({ code: current, action: 'checkout' });
+    location.href = r.checkout_url;
+  } catch (e) {
+    if (e.code === 'already_paid') { paidReturn = true; load(current, false); return; }
+    if (e.code === 'release_required') { load(current, false); return; }
+    $('payErr').textContent = "We couldn't open checkout. Try again in a moment.";
+    btn.disabled = false; btn.textContent = 'Pay now';
+  }
+});
+
+$('again').addEventListener('click', () => {
+  stopPoll(); current = null; view = null; paidReturn = false;
+  history.replaceState(null, '', '/');
+  codeIn.value = ''; $('find').disabled = true; show('enter'); codeIn.focus();
+});
+
+const qs = new URLSearchParams(location.search);
+paidReturn = qs.get('paid') === '1';
+const pre = cleanCode(qs.get('c'));
+if (pre.length === CODE_LEN) { codeIn.value = pre; load(pre, false); }
+</script>
+</body>
+</html>

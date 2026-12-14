@@ -256,12 +256,12 @@ function functions(src: string): Map<string, string> {
 }
 const PAUSE_CALL = /\b(refuseIfPaused|readPauses|lockPauseRefusal|unknownPauseBlocks|annotatePauses)\b/;
 
-Deno.test("routes: open, unlock (release), cancel, store and emergency call the functions they did, and only lock() checks a pause", () => {
-  for (const [route, fn] of [["open", "openBoot"], ["unlock", "unlock"], ["cancel", "cancel"], ["store", "store"], ["emergency", "emergency"], ["lock", "lock"]]) {
+Deno.test("routes: unlock (waive), cash, removed and emergency call the functions they did, and only lock() checks a pause", () => {
+  for (const [route, fn] of [["unlock", "unlock"], ["cash", "cash"], ["removed", "removed"], ["emergency", "emergency"], ["lock", "lock"]]) {
     assertEquals(new RegExp(`route === "${route}"\\) return json\\(await ${fn}\\(`).test(SRC), true, `route ${route} -> ${fn}`);
   }
   const fns = functions(SRC);
-  for (const name of ["openBoot", "unlock", "cancel", "store", "emergency"]) {
+  for (const name of ["unlock", "cash", "removed", "emergency"]) {
     assertEquals(fns.has(name), true, name);
     assertEquals(PAUSE_CALL.test(fns.get(name)!), false, `${name} reads a pause`);
   }

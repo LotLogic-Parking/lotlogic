@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { ago } from '../lib/enforcement.js';
-import { opsFetch, tiles, bootLine, WHERE_LABEL, LOCK_LABEL, assignable, camerasSilentFirst, mapLayout, REFRESH_MS } from '../lib/ops.js';
+import { opsFetch, tiles, bootLine, WHERE_LABEL, assignable, camerasSilentFirst, mapLayout, REFRESH_MS } from '../lib/ops.js';
 
 // ── Admin › Today: is everything working, and what needs us now ───
 // Platform admins only (AdminConsolePage is gated on isPlatformAdmin, and
@@ -99,11 +99,7 @@ function BootDetail({ boot, officers, onAssign, busy, error }) {
     <div style={{ padding: '4px 16px 16px 38px' }} data-testid="boot-detail">
       {kv('Holder', boot.holder?.name || 'Nobody')}
       {boot.car && kv('Car', `${boot.car.plate || '—'}${boot.car.property ? ` at ${boot.car.property}` : ''}${boot.car.since ? `, since ${ago(boot.car.since)}` : ''} · ${boot.car.paid ? 'paid' : 'not paid'}`)}
-      {kv('Lock', LOCK_LABEL[boot.state] ?? 'Unknown')}
-      {kv('Battery', boot.battery_pct != null ? `${boot.battery_pct}%` : null)}
-      {kv('Last check-in', `${ago(boot.last_report_at)}${boot.csq != null ? ` · signal ${boot.csq}` : ''}`)}
-      {pos && kv('Position', <a href={`https://maps.google.com/?q=${pos.lat},${pos.lon}`} target="_blank" rel="noreferrer" style={{ color: 'var(--accent-text)' }}>{pos.source === 'lock' ? 'Where it was locked' : 'Its last GPS fix'}{pos.at ? `, ${ago(pos.at)}` : ''}</a>)}
-      {boot.pending && kv('Waiting', `${boot.pending.cmd === 2 ? 'Lock' : boot.pending.cmd === 1 ? 'Unlock' : 'Command'} ${boot.pending.status}, ${ago(boot.pending.since)}`)}
+      {pos && kv('Position', <a href={`https://maps.google.com/?q=${pos.lat},${pos.lon}`} target="_blank" rel="noreferrer" style={{ color: 'var(--accent-text)' }}>Where it was placed{pos.at ? `, ${ago(pos.at)}` : ''}</a>)}
       {kv('Company', boot.company)}
       {kv('QR code', boot.qr_code)}
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 12, alignItems: 'center' }}>
