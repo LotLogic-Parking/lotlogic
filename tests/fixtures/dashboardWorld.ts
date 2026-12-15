@@ -1536,6 +1536,14 @@ function answerAdminOps(world: World, method: string, rest: string[], body: any)
 function answerBootPortal(world: World, method: string, route: string, q: URLSearchParams, body?: any): { reply: Reply; handledBy: string | null } {
   const b = world.boots;
   const no = (status: number, error: string, message: string): Reply => ({ status, json: { ok: false, error, message } });
+  // Every strip mall, for LotLogic's admins and agents (boot-portal listStripMalls).
+  if (route === 'strip-malls') {
+    const lotlogic = b.admin || String(world.authMe?.company_name ?? '').trim().toLowerCase() === 'lotlogic';
+    if (!lotlogic) return { reply: no(403, 'not_allowed', "The cameras are for LotLogic's team."), handledBy: 'boot-portal.strip-malls' };
+    const properties = world.allProperties.filter((p) => p.is_strip_mall).sort((x, y) => x.name.localeCompare(y.name))
+      .map((p) => ({ id: p.id, name: p.name, address: p.address }));
+    return { reply: ok({ ok: true, properties }), handledBy: 'boot-portal.strip-malls' };
+  }
   // A strip mall's do-not-tow list (boot-portal do_not_tow.ts): LotLogic admins only, strip malls only.
   if (route === 'do-not-tow' || route === 'do-not-tow-add' || route === 'do-not-tow-remove') {
     const pid = method === 'GET' ? q.get('property_id') : body?.property_id;

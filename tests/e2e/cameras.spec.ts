@@ -26,7 +26,7 @@ const PICTURE = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 9"><rec
 const CAMS = [
   { id: '18ef3c3ef671', site: 'Site A', name: 'Main', property_id: MAYFIELD.id, ptz: true },
   { id: '18ef3c11ce77', site: 'Site A', name: 'Dumpster', property_id: MAYFIELD.id, ptz: true },
-  { id: '18ef3cd016f9', site: 'Site B', name: 'Gate', property_id: 'some-other-property', ptz: true },
+  { id: '18ef3cd016f9', site: 'Site B', name: 'Gate', property_id: VOLAIRE.id, ptz: true },
   { id: '18ef3c000000', site: 'Site C', name: 'Spare', property_id: null, ptz: false },
 ];
 
@@ -185,7 +185,7 @@ test.describe('Live cameras @desktop-only', () => {
     await expect(page.getByTestId('pp-cameras-btn')).toHaveCount(0);
   });
 
-  test('a property without cameras has no Live cameras in More', async ({ page }) => {
+  test('another property that is not a strip mall (it has a camera) has no Live cameras in More', async ({ page }) => {
     await open(page, 'admin', `/app?property=${VOLAIRE.id}`);
     await expect(adminScreen(page)).toBeVisible({ timeout: 30_000 });
     await page.waitForLoadState('networkidle');
@@ -224,10 +224,12 @@ test.describe('Live cameras @desktop-only', () => {
     await expect(menu(page)).not.toContainText(/camera/i);
   });
 
-  test('a LotLogic agent opens the cameras from their property in the Enforcement tab', async ({ page }) => {
+  test('a LotLogic agent opens a strip mall\'s cameras from the Strip mall cameras card', async ({ page }) => {
     const { rn } = await open(page, 'agent', '/app');
     await expect(nav(page)).toHaveText(['Enforcement', 'Account'], { timeout: 30_000 });
-    const prop = page.getByTestId('enf-property').filter({ hasText: MAYFIELD.name });
+    // The cameras live in their own card, not on the agent's property list.
+    await expect(page.getByTestId('enf-property').getByTestId('enf-live-cameras')).toHaveCount(0);
+    const prop = page.getByTestId('enf-cam-property').filter({ hasText: MAYFIELD.name });
     await prop.getByTestId('enf-live-cameras').click();
     await expect(prop.getByTestId('camera-pick')).toHaveText(['Main', 'Dumpster']);
     await expect(live(page)).toBeVisible({ timeout: 30_000 });
@@ -235,6 +237,26 @@ test.describe('Live cameras @desktop-only', () => {
     await expect.poll(() => rn.moves.at(-1)).toEqual({ id: '18ef3c3ef671', body: { x: 0, y: -0.15, ms: 100 } });
     await prop.getByTestId('enf-live-cameras').click(); // Close cameras
     await expect(page.getByTestId('live-cameras')).toHaveCount(0);
+  });
+
+  test('every agent sees every strip mall with cameras, even one they are not assigned to', async ({ page }) => {
+    const world = createWorld('agent');
+    world.boots.cameraRunner = RUNNER;
+    markStripMall(world);
+    for (const p of world.allProperties) if (p.id === VOLAIRE.id) p.is_strip_mall = true; // not the agent's
+    const rn: Runner = { moves: [], stops: [], streams: [], lists: 0, offline: false };
+    await signIn(page, world);
+    await mockBackend(page, world);
+    await routeRunner(page, rn);
+    await page.goto(`${server.origin}/app`);
+    const card = page.getByTestId('enf-strip-mall-cameras');
+    await expect(card.getByTestId('enf-cam-property')).toHaveCount(2, { timeout: 30_000 });
+    await expect(card.getByTestId('enf-cam-property').filter({ hasText: VOLAIRE.name })).toHaveCount(1);
+    // The agent still boots only where they are assigned.
+    await expect(page.getByTestId('enf-property')).toHaveCount(1);
+    await card.getByTestId('enf-cam-property').filter({ hasText: VOLAIRE.name }).getByTestId('enf-live-cameras').click();
+    await expect(live(page)).toBeVisible({ timeout: 30_000 });
+    expect(rn.streams.at(-1)).toMatch(/^18ef3cd016f9\?t=pass-1/);
   });
 
   test('a camera that does not answer says so and can be retried', async ({ page }) => {
