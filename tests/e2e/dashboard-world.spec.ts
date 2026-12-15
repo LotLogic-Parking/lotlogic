@@ -264,9 +264,10 @@ test.describe('Dashboard mock world: today\'s screens @desktop-only', () => {
       expect(clients.json.find((r: any) => r.id === PROPERTIES.fortMill.id)).toMatchObject({ unreached_request_count: 1 });
 
       const patched = await api(page, 'PATCH', `/admin/properties/${PROPERTIES.volaire.id}`, { go_live_date: '2027-02-15', units: 96 });
-      expect(patched).toEqual({ status: 200, json: { id: PROPERTIES.volaire.id, go_live_date: '2027-02-15', units: 96 } });
+      expect(patched).toEqual({ status: 200, json: { id: PROPERTIES.volaire.id, go_live_date: '2027-02-15', units: 96, is_strip_mall: false } });
       const unitsOnly = await api(page, 'PATCH', `/admin/properties/${PROPERTIES.volaire.id}`, { units: null });
-      expect(unitsOnly.json).toEqual({ id: PROPERTIES.volaire.id, go_live_date: '2027-02-15', units: null });          // only the keys sent are touched
+      expect(unitsOnly.json).toEqual({ id: PROPERTIES.volaire.id, go_live_date: '2027-02-15', units: null, is_strip_mall: false });          // only the keys sent are touched
+      expect((await api(page, 'PATCH', `/admin/properties/${PROPERTIES.volaire.id}`, { is_strip_mall: null })).status).toBe(422);
       expect((await api(page, 'PATCH', `/admin/properties/${PROPERTIES.volaire.id}`, { units: 0 })).status).toBe(422);
       expect((await api(page, 'PATCH', `/admin/properties/${PROPERTIES.volaire.id}`, { name: 'x' })).status).toBe(422);
       const after = (await api(page, 'GET', '/admin/clients')).json.find((r: any) => r.id === PROPERTIES.volaire.id);
