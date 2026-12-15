@@ -52,6 +52,6 @@ jobs:
             echo "Camera runner secrets not set on GitHub; skipping."
             exit 0
           fi
-          supabase secrets set --project-ref nzdkoouoaedbbccraoti \
+          supabase secrets set --project-ref nzdkoouoaedbbccraoti --yes \
             "CAMERA_RUNNER_URL=$CAMERA_RUNNER_URL" \
             "CAMERA_RUNNER_SECRET=$CAMERA_RUNNER_SECRET"
