@@ -229,7 +229,7 @@ export interface World {
    * answers as the function does when it could not read the pauses: no `paused_until`, and
    * `pauses_unknown: true`.
    */
-  boots: { me: Row; placements: Row[]; properties: Row[]; agents: Row[]; admin: boolean; pausesUnknown?: boolean; cameraRunner?: string };
+  boots: { me: Row; placements: Row[]; properties: Row[]; agents: Row[]; admin: boolean; pausesUnknown?: boolean; cameraRunner?: string; doNotTow?: Row[] };
   /**
    * `enforcement_pauses` rows (backend contract C): `{id, property_id, starts_at, ends_at (planned), reason,
    * created_at, created_by_name, ended_early_at, ended_by_name, cancelled_at, cancelled_by_name}`. Status is
@@ -1533,9 +1533,32 @@ function answerAdminOps(world: World, method: string, rest: string[], body: any)
   return { reply: { status: 404, json: { ok: false, error: 'not_found' } }, handledBy: null };
 }
 
-function answerBootPortal(world: World, method: string, route: string, q: URLSearchParams): { reply: Reply; handledBy: string | null } {
+function answerBootPortal(world: World, method: string, route: string, q: URLSearchParams, body?: any): { reply: Reply; handledBy: string | null } {
   const b = world.boots;
   const no = (status: number, error: string, message: string): Reply => ({ status, json: { ok: false, error, message } });
+  // A strip mall's do-not-tow list (boot-portal do_not_tow.ts): LotLogic admins only, strip malls only.
+  if (route === 'do-not-tow' || route === 'do-not-tow-add' || route === 'do-not-tow-remove') {
+    const pid = method === 'GET' ? q.get('property_id') : body?.property_id;
+    if (!b.admin) return { reply: no(403, 'not_allowed', 'The do-not-tow list is kept by LotLogic.'), handledBy: `boot-portal.${route}` };
+    const p = world.allProperties.find((x) => x.id === pid);
+    if (!p) return { reply: no(404, 'not_found', 'Not found'), handledBy: `boot-portal.${route}` };
+    if (!p.is_strip_mall) return { reply: no(409, 'not_strip_mall', 'Only a strip mall has a do-not-tow list.'), handledBy: `boot-portal.${route}` };
+    const rows = (b.doNotTow ??= []);
+    if (route === 'do-not-tow') {
+      const plates = rows.filter((r) => r.property_id === pid).sort((x, y) => String(x.plate_text).localeCompare(String(y.plate_text)));
+      return { reply: ok({ ok: true, plates }), handledBy: 'boot-portal.do-not-tow' };
+    }
+    if (route === 'do-not-tow-add') {
+      const plate = String(body?.plate_text ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
+      if (plate.length < 2) return { reply: no(400, 'plate_required', 'Type the plate.'), handledBy: 'boot-portal.do-not-tow-add' };
+      let row = rows.find((r) => r.property_id === pid && r.plate_text === plate);
+      if (!row) rows.push(row = { id: `dnt-${rows.length + 1}`, property_id: pid, plate_text: plate, created_at: world.now.toISOString(), created_by: b.me?.email ?? null });
+      row.note = typeof body?.note === 'string' && body.note.trim() ? body.note.trim().slice(0, 200) : null;
+      return { reply: ok({ ok: true, plate: row }), handledBy: 'boot-portal.do-not-tow-add' };
+    }
+    b.doNotTow = rows.filter((r) => !(r.id === body?.id && r.property_id === pid));
+    return { reply: ok({ ok: true }), handledBy: 'boot-portal.do-not-tow-remove' };
+  }
   if (method !== 'GET') return { reply: ok({}), handledBy: null };          // placing, cash and removing live in agent.spec.ts's own fake
   if (route === 'placements') return { reply: ok({ ok: true, me: b.me, placements: b.placements }), handledBy: 'boot-portal.placements' };
   if (route === 'properties') {
@@ -1802,7 +1825,7 @@ export async function mockBackend(page: Page, world: World, opts: { fonts?: Font
       } else if (url.origin === SUPABASE_ORIGIN && url.pathname.startsWith('/functions/v1/admin-ops')) {
         ({ reply, handledBy } = answerAdminOps(world, method, url.pathname.split('/').filter(Boolean).slice(3), body));
       } else if (url.origin === SUPABASE_ORIGIN && url.pathname.startsWith('/functions/v1/boot-portal')) {
-        ({ reply, handledBy } = answerBootPortal(world, method, url.pathname.split('/').pop() ?? '', url.searchParams));
+        ({ reply, handledBy } = answerBootPortal(world, method, url.pathname.split('/').pop() ?? '', url.searchParams, body));
       }
 
       world.calls.push({ method, url: full, path: url.pathname, body, handledBy });

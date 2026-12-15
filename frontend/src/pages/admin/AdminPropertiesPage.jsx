@@ -108,8 +108,9 @@ function EditableFact({ label, what, value, display, type, onSave }) {
 }
 
 /**
- * Strip mall (properties.is_strip_mall): turns on the property's live PTZ cameras on
- * LotLogic's screen and in the agents' Enforcement tab, nothing else (owner, 2026-12-15).
+ * Strip mall (properties.is_strip_mall, owner 2026-12-15): a do-not-tow list instead of
+ * parking passes (no QR codes, no problem reports), and the property's live PTZ cameras
+ * on LotLogic's screen and in the agents' Enforcement tab.
  */
 function StripMallFact({ value, onSave }) {
   const [busy, setBusy] = useState(false);
@@ -125,7 +126,7 @@ function StripMallFact({ value, onSave }) {
     <div className="ap-fact">
       <dt>Strip mall</dt>
       <dd>
-        <span className="ap-fact-v">{on ? 'Yes · live cameras on' : 'No'}</span>
+        <span className="ap-fact-v">{on ? 'Yes · do-not-tow list, no passes' : 'No'}</span>
         <button type="button" className="ap-edit" disabled={busy} onClick={flip} aria-pressed={on}
           aria-label={on ? 'Mark as not a strip mall' : 'Mark as a strip mall'} data-testid="ap-strip-mall">
           {busy ? 'Saving…' : on ? 'Turn off' : 'Turn on'}
@@ -289,7 +290,8 @@ function Details({ row, partners, onOpen, onViewAs, onShowBoot, onSaveFacts, onP
         <button type="button" className="pq-btn pq-btn--primary" onClick={() => onOpen(row.id)}>Open property</button>
         {partner && <button type="button" className="pq-btn" onClick={() => onViewAs(partner)}>View as {tow.name || partner.company_name}</button>}
         {/* A truck plaza has no residents, so no resident link and no button for one. */}
-        {!isPlaza && <button type="button" className="pq-btn" onClick={copy} disabled={!link}>{link ? 'Copy resident link' : 'No link yet'}</button>}
+        {/* Nor a strip mall: it has a do-not-tow list, not parking passes. */}
+        {!isPlaza && row.is_strip_mall !== true && <button type="button" className="pq-btn" onClick={copy} disabled={!link}>{link ? 'Copy resident link' : 'No link yet'}</button>}
         {pause.button}
         {!isPlaza && !link && <p className="ap-hint">This property has no QR code yet.</p>}
         {link && copied && <p className="ap-hint" role="status">{copied}</p>}

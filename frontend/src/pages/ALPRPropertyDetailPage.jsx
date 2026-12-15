@@ -12,6 +12,7 @@ import { registrationLinks } from '../shared/aptEntry.js';
 import { buildSettingsPatch, mergeSavedProperty, settingsSaveErrorMessage, NO_CHANGES_TOAST, PROPERTY_TYPE_READONLY_NOTE } from '../lib/propertySettings.js';
 import { useIntervalFetch, useNowTick, usePropertyCameras } from '../hooks.js';
 import { canSeeEnforcement } from '../lib/enforcement.js';
+import { DoNotTowList } from './property/DoNotTowList.jsx';
 import { ErrorBoundary } from '../ui/ErrorBoundary.jsx';
 import { useToast } from '../ui/Toast.jsx';
 import { FirstRunCard } from './property/FirstRunCard.jsx';
@@ -534,21 +535,23 @@ export function ALPRPropertyDetailPage({
   // (boot-portal's camera-pass checks again), only at a strip mall (properties.is_strip_mall;
   // owner, 2026-12-15: "the only types of lots that will get live view are strip malls"),
   // and only where the property has cameras.
-  const liveCams = usePropertyCameras(propertyId, lotlogic && property?.is_strip_mall === true && canSeeEnforcement(user));
+  // A strip mall: a do-not-tow list instead of parking passes, no QR codes (owner, 2026-12-15).
+  const stripMall = property?.is_strip_mall === true;
+  const liveCams = usePropertyCameras(propertyId, lotlogic && stripMall && canSeeEnforcement(user));
   const hasCams = liveCams.length > 0;
-  const ppRole = { isOwner, isPartner, lotlogic, cameras: hasCams };
+  const ppRole = { isOwner, isPartner, lotlogic, cameras: hasCams, stripMall };
   // The page's tabs: the simplified page's three, or LotLogic's Today | Vehicles.
   const ppTabs = lotlogic ? LOTLOGIC_TABS : TAB_IDS;
   const lastTabRef = useRef('now');
   useEffect(() => { if (ppTabs.includes(pp.view)) lastTabRef.current = pp.view; }, [pp.view, lotlogic]); // eslint-disable-line react-hooks/exhaustive-deps
   const goPp = useCallback((target) => {
-    const next = allowedView(target, { isOwner, isPartner, lotlogic, cameras: hasCams });
+    const next = allowedView(target, { isOwner, isPartner, lotlogic, cameras: hasCams, stripMall });
     setPp(next.view === 'now' || next.view === 'history' ? { ...next, sub: next.sub || (next.view === 'now' ? 'cards' : 'activity') } : next);
     if (next.view === 'now' && target?.filter) setNowFilter(target.filter);
     if (next.view === 'now') setNowQ(target?.q || '');
     if (next.view === 'requests') setOpenRequestId(target?.request ?? null);
     if (next.view === 'settings') setSettingsDraft(settingsBaseline(property));
-  }, [isOwner, isPartner, lotlogic, hasCams, property]);
+  }, [isOwner, isPartner, lotlogic, hasCams, stripMall, property]);
   // Where the keyboard focus goes once a move the person made has drawn:
   // 'place' (the place's title) or a tab id (that tab). A move nobody asked
   // for (a deep link, the remembered tab) leaves the focus alone.
@@ -561,10 +564,10 @@ export function ALPRPropertyDetailPage({
     try { el?.focus({ preventScroll: f === 'place' }); } catch { el?.focus(); }
   }, [pp]);
   const goPpFocused = useCallback((target) => {
-    const next = allowedView(target, { isOwner, isPartner, lotlogic, cameras: hasCams });
+    const next = allowedView(target, { isOwner, isPartner, lotlogic, cameras: hasCams, stripMall });
     focusAfterRef.current = (lotlogic ? LOTLOGIC_TABS : TAB_IDS).includes(next.view) ? next.view : 'place';
     goPp(target);
-  }, [goPp, isOwner, isPartner, lotlogic, hasCams]);
+  }, [goPp, isOwner, isPartner, lotlogic, hasCams, stripMall]);
 
   // Top-of-page section filter. Lets the operator focus on one surface
   // instead of scrolling past everything, and persists across reloads.
@@ -1173,7 +1176,7 @@ export function ALPRPropertyDetailPage({
           {/* Parking rules — apartments only. What the registration forms ask
               for and what the Passes queue checks against; saved through the
               same PATCH as the fields above. */}
-          {settingsDraft.property_type !== 'truck_plaza' && (
+          {settingsDraft.property_type !== 'truck_plaza' && !stripMall && (
             <fieldset style={{border:'none',padding:0,margin:0,display:'flex',flexDirection:'column',gap:8}}>
               <legend style={{fontSize:11,color:'var(--text-muted)',fontWeight:700,letterSpacing:'.04em',textTransform:'uppercase',marginTop:4,padding:0}}>Parking rules</legend>
               <div role="radiogroup" aria-labelledby="pd-rule-shortterm" style={{display:'flex',flexDirection:'column',gap:6}}>
@@ -1543,7 +1546,8 @@ export function ALPRPropertyDetailPage({
       case 'settings': return (
         <>
           {settingsFormEl}
-          {isOwner && property.qr_code_id && qrTilesEl}
+          {/* A strip mall takes no parking passes, so it has no QR codes. */}
+          {isOwner && property.qr_code_id && !stripMall && qrTilesEl}
           {isOwner && features?.qr === false && <UpsellPanel feature="qr" propertyName={property.name} propertyId={propertyId} />}
         </>
       );
@@ -1553,6 +1557,12 @@ export function ALPRPropertyDetailPage({
           <React.Suspense fallback={<SkeletonCards />}>
             <BootRequestsSection properties={[property]} cameraFree remember={false} />
           </React.Suspense>
+        </ErrorBoundary>
+      ) : null;
+      // A strip mall's do-not-tow list, where the others have Parking passes.
+      case 'dnt': return lotlogic && stripMall ? (
+        <ErrorBoundary label="do-not-tow list">
+          <DoNotTowList propertyId={propertyId} />
         </ErrorBoundary>
       ) : null;
       case 'cameras': return lotlogic ? (

@@ -27,6 +27,10 @@
 //                                   to its boot placement, plus cash taken by agents, with the placement GPS matched
 //                                   to the nearest property (payments.ts); ?days= narrows it to the last n days
 //   GET  /boot-portal/camera-pass  LotLogic admins and agents: a 15-minute pass for the PTZ camera runner (cameras.ts)
+//   GET  /boot-portal/do-not-tow?property_id=  LotLogic admins: a strip mall's do-not-tow list (do_not_tow.ts)
+//   POST /boot-portal/do-not-tow-add     {property_id, plate_text, note?}  LotLogic admins
+//   POST /boot-portal/do-not-tow-remove  {property_id, id}                 LotLogic admins
+//        lock refuses a plate on the list at a strip mall (409 do_not_tow)
 //   GET  /boot-portal/agents       LotLogic admins: LotLogic's boot agents (agents.ts), with the properties to pick from
 //   POST /boot-portal/agent-add    {name, email, phone?, role: driver|dispatcher, property_ids}  -> set-password email
 //   POST /boot-portal/agent-resend {member_id}                  -> a new set-password email
@@ -51,6 +55,7 @@ import { joinSquare, logSince, matchProperty, placementPoint, squareDashboardUrl
 import { annotatePauses } from "./pause_gate.ts";
 import { refuseIfPaused } from "./lock_pause.ts";
 import { cameraPass } from "./cameras.ts";
+import { dntNote, dntPlate, refuseIfDoNotTow, type DntReads } from "./do_not_tow.ts";
 import { readPauses } from "../_shared/pause.ts";
 
 const SESSION_H = 12;
@@ -82,6 +87,7 @@ Deno.serve(async (req) => {
       if (route === "properties") return json(annotatePauses(await listProperties(db, me), await readPauses(db, new Date())));
       if (route === "payments") return json(await payments(db, me, url));
       if (route === "camera-pass") return json(await cameraPassFor(me));
+      if (route === "do-not-tow") return json(await listDoNotTow(db, me, url.searchParams.get("property_id")));
     }
     if (req.method === "POST") {
       const body = await req.json().catch(() => ({}));
@@ -98,6 +104,8 @@ Deno.serve(async (req) => {
       if (route === "agent-add") return json(await addAgent(supabaseStore(db), teamCall(dashToken), me, body));
       if (route === "agent-resend") return json(await resendAgent(supabaseStore(db), teamCall(dashToken), me, body));
       if (route === "agent-remove") return json(await removeAgent(supabaseStore(db), teamCall(dashToken), me, body));
+      if (route === "do-not-tow-add") return json(await addDoNotTow(db, me, body));
+      if (route === "do-not-tow-remove") return json(await removeDoNotTow(db, me, body));
     }
     throw new HttpError(404, "not_found");
   } catch (e) {
@@ -240,6 +248,62 @@ async function cameraPassFor(me: Me) {
   });
   if (!pass) throw new HttpError(503, "cameras_not_set_up", "The cameras aren't connected yet.");
   return { ok: true, ...pass };
+}
+
+// ── A strip mall's do-not-tow list (do_not_tow.ts) ──
+// LotLogic's admins only: they keep the list; lock() refuses a listed plate for everyone.
+const DNT_COLS = "id, plate_text, note, created_at, created_by";
+
+function dntReads(db: SupabaseClient): DntReads {
+  return {
+    stripMall: async (pid) => {
+      const { data, error } = await db.from("properties").select("is_strip_mall").eq("id", pid).maybeSingle();
+      return error ? null : data?.is_strip_mall === true;
+    },
+    listed: async (pid, plate) => {
+      const { data, error } = await db.from("property_do_not_tow").select("id").eq("property_id", pid).eq("plate_text", plate).limit(1);
+      return error ? null : (data ?? []).length > 0;
+    },
+  };
+}
+
+/** The property id, checked: a strip mall that exists. Only LotLogic's admins get this far. */
+async function dntProperty(db: SupabaseClient, me: Me, raw: unknown): Promise<string> {
+  if (!me.lotlogic) throw new HttpError(403, "not_allowed", "The do-not-tow list is kept by LotLogic.");
+  const pid = typeof raw === "string" ? raw.trim() : "";
+  if (!UUID.test(pid)) throw new HttpError(400, "bad_property");
+  const { data, error } = await db.from("properties").select("is_strip_mall").eq("id", pid).maybeSingle();
+  if (error) throw error;
+  if (!data) throw new HttpError(404, "not_found");
+  if (data.is_strip_mall !== true) throw new HttpError(409, "not_strip_mall", "Only a strip mall has a do-not-tow list.");
+  return pid;
+}
+
+async function listDoNotTow(db: SupabaseClient, me: Me, rawId: string | null) {
+  const pid = await dntProperty(db, me, rawId);
+  const { data, error } = await db.from("property_do_not_tow").select(DNT_COLS).eq("property_id", pid).order("plate_text");
+  if (error) throw error;
+  return { ok: true, plates: data ?? [] };
+}
+
+async function addDoNotTow(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
+  const pid = await dntProperty(db, me, body.property_id);
+  const plate = dntPlate(body.plate_text);
+  if (!plate) throw new HttpError(400, "plate_required", "Type the plate.");
+  const { data, error } = await db.from("property_do_not_tow")
+    .upsert({ property_id: pid, plate_text: plate, note: dntNote(body.note), created_by: me.email }, { onConflict: "property_id,plate_text" })
+    .select(DNT_COLS).single();
+  if (error) throw error;
+  return { ok: true, plate: data };
+}
+
+async function removeDoNotTow(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
+  const pid = await dntProperty(db, me, body.property_id);
+  const id = typeof body.id === "string" ? body.id : "";
+  if (!UUID.test(id)) throw new HttpError(400, "bad_id");
+  const { error } = await db.from("property_do_not_tow").delete().eq("id", id).eq("property_id", pid);
+  if (error) throw error;
+  return { ok: true };
 }
 
 /** On a car now, plus those taken off in the last 24 h. */
@@ -418,6 +482,8 @@ async function lock(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
     const { properties } = await listProperties(db, me);
     if (!properties.some((p: { id: string }) => p.id === propertyId)) throw new HttpError(403, "property_not_yours", "You can't boot at that property.");
   }
+  // A strip mall's do-not-tow list (do_not_tow.ts): a listed plate is never booted there.
+  await refuseIfDoNotTow(dntReads(db), propertyId, plate);
   // Enforcement pause (lock_pause.ts): no boot at a paused property. The agent's draft is kept by the screen.
   await refuseIfPaused(db, {
     now: new Date(), propertyId, lat: num(body.lat), lon: num(body.lon), plate,

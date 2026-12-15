@@ -125,6 +125,45 @@ test.describe('Live cameras @desktop-only', () => {
     await expect(page.getByTestId('pp-panel-cameras')).toHaveCount(0);
   });
 
+  test('a strip mall: a Do not tow list instead of Parking passes, kept by LotLogic; no QR codes', async ({ page }) => {
+    await open(page, 'admin', `/app?property=${MAYFIELD.id}`);
+    await expect(adminScreen(page)).toBeVisible({ timeout: 30_000 });
+    await more(page).click();
+    await expect(menu(page).getByRole('button')).toHaveText([/^Settings/, /^Requests/, /^Do not tow list/, /^History/, /^Request enforcement/, /^Live cameras/]);
+    await menu(page).getByRole('button', { name: /^Do not tow list/ }).click();
+    const panel = page.getByTestId('pp-panel-dnt');
+    await expect(panel.getByRole('heading', { level: 2, name: 'Do not tow list' })).toBeVisible();
+    await expect(panel.getByTestId('dnt-empty')).toBeVisible({ timeout: 30_000 });
+
+    await panel.getByTestId('dnt-plate').fill('abc-123');
+    await panel.getByTestId('dnt-note').fill("Store owner's car");
+    await panel.getByTestId('dnt-add').click();
+    await expect(panel.getByTestId('dnt-row')).toHaveCount(1);
+    await expect(panel.getByTestId('dnt-row')).toContainText('ABC123');
+    await expect(panel.getByTestId('dnt-row')).toContainText("Store owner's car");
+    await expect(panel.getByTestId('dnt-plate')).toHaveValue('');
+
+    await panel.getByRole('button', { name: 'Remove ABC123 from the do-not-tow list' }).click();
+    await expect(panel.getByTestId('dnt-empty')).toBeVisible();
+
+    // Settings: no QR codes and no parking rules at a strip mall.
+    await panel.getByRole('button', { name: 'Back', exact: true }).click();
+    await more(page).click();
+    await menu(page).getByRole('button', { name: /^Settings/ }).click();
+    const settings = page.getByTestId('pp-panel-settings');
+    await expect(settings.getByRole('heading', { level: 2, name: 'Settings' })).toBeVisible();
+    await expect(settings.locator('.pd-qr-tile')).toHaveCount(0);
+    await expect(settings.getByText('Parking rules')).toHaveCount(0);
+  });
+
+  test('not a strip mall: Parking passes as before, no Do not tow list', async ({ page }) => {
+    await open(page, 'admin', `/app?property=${MAYFIELD.id}`, { mall: false });
+    await expect(adminScreen(page)).toBeVisible({ timeout: 30_000 });
+    await more(page).click();
+    await expect(menu(page)).toContainText('Parking passes');
+    await expect(menu(page)).not.toContainText('Do not tow');
+  });
+
   test('a property without cameras has no Live cameras in More', async ({ page }) => {
     await open(page, 'admin', `/app?property=${VOLAIRE.id}`);
     await expect(adminScreen(page)).toBeVisible({ timeout: 30_000 });
@@ -148,7 +187,8 @@ test.describe('Live cameras @desktop-only', () => {
     const fact = page.getByTestId('ap-panel').locator('.ap-fact', { hasText: 'Strip mall' });
     await expect(fact.locator('.ap-fact-v')).toHaveText('No');
     await fact.getByTestId('ap-strip-mall').click();
-    await expect(fact.locator('.ap-fact-v')).toHaveText('Yes · live cameras on');
+    await expect(fact.locator('.ap-fact-v')).toHaveText('Yes · do-not-tow list, no passes');
+    await expect(page.getByTestId('ap-panel').getByRole('button', { name: 'Copy resident link' })).toHaveCount(0);
     expect(world.allProperties.find((p) => p.id === MAYFIELD.id)?.is_strip_mall).toBe(true);
     await fact.getByTestId('ap-strip-mall').click();
     await expect(fact.locator('.ap-fact-v')).toHaveText('No');

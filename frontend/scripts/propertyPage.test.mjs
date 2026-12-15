@@ -102,6 +102,22 @@ test('allowedView on LotLogic\'s screen: Today, Vehicles and the More places; an
   assert.deepEqual(allowedView(null, L), { view: 'today' });
 });
 
+test('a strip mall: Do not tow list where the others have Parking passes, on LotLogic\'s screen only', () => {
+  const L = { lotlogic: true, isOwner: true };
+  assert.deepEqual(moreItemsFor({ ...L, stripMall: true }).map(i => [i.id, i.label]), [
+    ['settings', 'Settings'],
+    ['requests', 'Requests'],
+    ['dnt', 'Do not tow list'],
+    ['history', 'History'],
+    ['boots', 'Request enforcement'],
+  ]);
+  assert.deepEqual(moreItemsFor({ ...L, stripMall: true, cameras: true }).map(i => i.id).slice(-2), ['boots', 'cameras']);
+  assert.deepEqual(allowedView({ view: 'dnt' }, { ...L, stripMall: true }), { view: 'dnt' });
+  assert.deepEqual(allowedView({ view: 'passes' }, { ...L, stripMall: true }), { view: 'today' });
+  assert.deepEqual(allowedView({ view: 'dnt' }, L), { view: 'today' });
+  assert.ok(!moreItemsFor(L).some(i => i.id === 'dnt'));
+});
+
 test('Live cameras: a LotLogic place only where the property has cameras this login may watch', () => {
   const L = { lotlogic: true, isOwner: true };
   assert.deepEqual(allowedView({ view: 'cameras' }, { ...L, cameras: true }), { view: 'cameras' });
