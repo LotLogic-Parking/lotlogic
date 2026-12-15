@@ -96,7 +96,7 @@ export default function CamerasPage() {
   };
 
   const cam = (cameras || []).find(c => c.id === sel) || null;
-  const src = pass && cam && watching ? streamUrl(pass, cam.id) : '';
+  const src = pass && cam && watching ? streamUrl(pass, cam.id, streamKey) : '';
 
   return (
     <section className="ls ls--blue enf cam" aria-label="Cameras" data-testid="cameras-page">
