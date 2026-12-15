@@ -8,6 +8,7 @@
     { "source": "/agent/:path*", "destination": "/app", "permanent": false }
   ],
   "rewrites": [
+    { "source": "/contracts", "destination": "/contracts/index.html" },
     { "source": "/park", "destination": "/park.html" },
     { "source": "/temp/:path*", "destination": "/visit.html" },
     { "source": "/perm/:path*", "destination": "/resident.html" },
