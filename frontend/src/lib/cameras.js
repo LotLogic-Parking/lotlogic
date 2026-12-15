@@ -1,0 +1,82 @@
+// ── Cameras: live view + pan/tilt of the O-KAM PTZ cameras ────────────
+//
+// Owner, 2026-12-14: "get a ptz live view tab integrated in the enforcement portal".
+// The cameras sit on a private cellular network only the camera runner (Railway,
+// repo victorLotLogic/lotlogic-camera-runner, live_server.py) can reach. The page asks
+// boot-portal for a 15-minute pass (GET /boot-portal/camera-pass: LotLogic's admins and
+// agents only), then talks to the runner with it: the camera list, a live MJPEG stream
+// for an <img>, and short pan/tilt moves.
+//
+// Over 4G the camera's Stop arrives late, so a move is one short step, not press-and-hold
+// (PTZ-NOTES.md): the picture shows where it landed and the next tap corrects.
+// `scripts/cameras.test.mjs` covers the pure half.
+
+import { portal } from './enforcement.js';
+
+/** One tap. Small: about a sixth of the picture on 5015 Main (tested 2026-12-14). */
+export const STEPS = {
+  small: { label: 'Small steps', speed: 0.15, ms: 100 },
+  large: { label: 'Big steps', speed: 0.3, ms: 300 },
+};
+
+const DIRS = { left: [-1, 0], right: [1, 0], up: [0, 1], down: [0, -1] };
+
+/** The move body for a direction and step size: {x, y, ms}; x is pan (+ right), y is tilt (+ up). */
+export function moveBody(dir, step = 'small') {
+  const d = DIRS[dir];
+  const s = STEPS[step] || STEPS.small;
+  if (!d) throw new Error(`unknown direction ${dir}`);
+  return { x: d[0] * s.speed, y: d[1] * s.speed, ms: s.ms };
+}
+
+/** Stop watching after this long without a tap, so a forgotten tab doesn't burn the site's data plan. */
+export const WATCH_MS = 5 * 60_000;
+
+/** A pass is refreshed two minutes before it runs out. */
+export function passStale(pass, now = Date.now()) {
+  if (!pass?.expires_at) return true;
+  return new Date(pass.expires_at).getTime() - now < 2 * 60_000;
+}
+
+export function streamUrl(pass, id) {
+  return `${pass.url}/cam/${encodeURIComponent(id)}/stream?t=${encodeURIComponent(pass.token)}`;
+}
+
+/** [{site, cameras: [...]}] in the runner's order. */
+export function bySite(cameras) {
+  const out = [];
+  for (const c of cameras || []) {
+    let g = out.find(x => x.site === c.site);
+    if (!g) out.push(g = { site: c.site, cameras: [] });
+    g.cameras.push(c);
+  }
+  return out;
+}
+
+// ── API ──────────────────────────────────────────────────────
+
+export class CameraError extends Error {
+  constructor(status, code, message) { super(message || code || `Error ${status}`); this.status = status; this.code = code; }
+}
+
+export const getPass = () => portal('camera-pass');
+
+async function runner(pass, path, { method = 'GET', body } = {}) {
+  let res;
+  try {
+    res = await fetch(`${pass.url}${path}`, {
+      method,
+      headers: { Authorization: `Bearer ${pass.token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  } catch {
+    throw new CameraError(0, 'runner_unreachable', "Can't reach the cameras right now. Try again in a minute.");
+  }
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw new CameraError(res.status, data?.error, data?.message);
+  return data;
+}
+
+export const listCameras = (pass) => runner(pass, '/cameras').then(r => r.cameras || []);
+export const moveCamera = (pass, id, dir, step) => runner(pass, `/cam/${encodeURIComponent(id)}/move`, { method: 'POST', body: moveBody(dir, step) });
+export const stopCamera = (pass, id) => runner(pass, `/cam/${encodeURIComponent(id)}/stop`, { method: 'POST' });

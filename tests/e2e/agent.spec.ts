@@ -205,7 +205,7 @@ test.describe('Enforcement tab for a LotLogic agent @desktop-only', () => {
   test('an agent lands on Enforcement: the boots on cars and today\'s removed ones, the properties they cover, nothing of the admins\'', async ({ page }) => {
     const { install } = world(); await install(page);
     await signIn(page);
-    await expect(nav(page)).toHaveText(['Enforcement', 'Account']);
+    await expect(nav(page)).toHaveText(['Enforcement', 'Cameras', 'Account']);
     await expect(page.getByTestId('placement-row')).toHaveCount(4);
     // released (to take off) first, then on a car, then taken off today; newest first in each
     await expect(page.getByTestId('placement-row').locator('.enf-boot-name')).toHaveText(['TXL9034 NC', 'MWE6012 NC', 'KMD4821 NC', 'ZRT5512 NC']);

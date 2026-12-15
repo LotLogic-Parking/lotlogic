@@ -26,6 +26,7 @@
 //   GET  /boot-portal/payments     LotLogic admins: every Square payment since PAYMENTS_LOG_START (2026-11-15) joined
 //                                   to its boot placement, plus cash taken by agents, with the placement GPS matched
 //                                   to the nearest property (payments.ts); ?days= narrows it to the last n days
+//   GET  /boot-portal/camera-pass  LotLogic admins and agents: a 15-minute pass for the PTZ camera runner (cameras.ts)
 //   GET  /boot-portal/agents       LotLogic admins: LotLogic's boot agents (agents.ts), with the properties to pick from
 //   POST /boot-portal/agent-add    {name, email, phone?, role: driver|dispatcher, property_ids}  -> set-password email
 //   POST /boot-portal/agent-resend {member_id}                  -> a new set-password email
@@ -49,6 +50,7 @@ import { addAgent, isLotLogicAgent, listAgents, removeAgent, resendAgent, supaba
 import { joinSquare, logSince, matchProperty, placementPoint, squareDashboardUrl, squareFeeCents, type PropertyPoint, type SquarePayment } from "./payments.ts";
 import { annotatePauses } from "./pause_gate.ts";
 import { refuseIfPaused } from "./lock_pause.ts";
+import { cameraPass } from "./cameras.ts";
 import { readPauses } from "../_shared/pause.ts";
 
 const SESSION_H = 12;
@@ -79,6 +81,7 @@ Deno.serve(async (req) => {
       if (route === "placement") return json(await placementDetail(db, me, url.searchParams.get("id")));
       if (route === "properties") return json(annotatePauses(await listProperties(db, me), await readPauses(db, new Date())));
       if (route === "payments") return json(await payments(db, me, url));
+      if (route === "camera-pass") return json(await cameraPassFor(me));
     }
     if (req.method === "POST") {
       const body = await req.json().catch(() => ({}));
@@ -225,6 +228,18 @@ async function placingPartner(db: SupabaseClient, me: Me): Promise<string> {
   const id = await supabaseStore(db).lotlogicPartnerId();
   if (!id) throw new HttpError(409, "no_lotlogic_company", "There is no active LotLogic company to boot for.");
   return id;
+}
+
+/** A short-lived pass for the PTZ camera runner: LotLogic's admins and agents only. */
+async function cameraPassFor(me: Me) {
+  if (!me.lotlogic && !isLotLogicAgent(me)) {
+    throw new HttpError(403, "not_allowed", "The cameras are for LotLogic's team.");
+  }
+  const pass = await cameraPass(me.member_id ? `member:${me.member_id}` : `admin:${me.email}`, {
+    url: Deno.env.get("CAMERA_RUNNER_URL"), secret: Deno.env.get("CAMERA_RUNNER_SECRET"),
+  });
+  if (!pass) throw new HttpError(503, "cameras_not_set_up", "The cameras aren't connected yet.");
+  return { ok: true, ...pass };
 }
 
 /** On a car now, plus those taken off in the last 24 h. */
