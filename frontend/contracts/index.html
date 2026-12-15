@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Contracts · LotLogic</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232563EB'/%3E%3Crect x='9' y='7' width='3.5' height='18' rx='1' fill='%23fff'/%3E%3Crect x='15' y='7' width='3.5' height='18' rx='1' fill='%23BFDBFE'/%3E%3Crect x='21' y='7' width='3.5' height='18' rx='1' fill='%23fff'/%3E%3C/svg%3E">
+  <style>
+    :root { color-scheme: light; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: #0f172a; background: #f8fafc; }
+    main { max-width: 640px; margin: 0 auto; padding: 40px 20px 64px; }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 18px; margin-bottom: 28px; }
+    .brand svg { width: 32px; height: 32px; }
+    h1 { font-size: 26px; line-height: 1.2; margin: 0 0 8px; }
+    p.lede { margin: 0 0 28px; color: #475569; }
+    ul { list-style: none; margin: 0; padding: 0; }
+    li a { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 16px 18px; margin-bottom: 10px;
+           background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; color: #0f172a; text-decoration: none; font-weight: 600; }
+    li a:hover { border-color: #2563eb; }
+    li a span { color: #2563eb; font-weight: 500; white-space: nowrap; }
+    .empty { padding: 24px 18px; background: #fff; border: 1px dashed #cbd5e1; border-radius: 12px; color: #64748b; text-align: center; }
+    footer { margin-top: 40px; font-size: 14px; color: #64748b; }
+  </style>
+</head>
+<body>
+<main>
+  <div class="brand">
+    <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#2563EB"/><rect x="9" y="7" width="3.5" height="18" rx="1" fill="#fff"/><rect x="15" y="7" width="3.5" height="18" rx="1" fill="#BFDBFE"/><rect x="21" y="7" width="3.5" height="18" rx="1" fill="#fff"/></svg>
+    LotLogic
+  </div>
+  <h1>Enforcement contracts</h1>
+  <p class="lede">The agreements that authorize LotLogic to enforce parking at the properties we serve.</p>
+
+  <!-- Add one <li> per PDF placed in this folder (frontend/contracts/), e.g.
+       <li><a href="/contracts/property-name.pdf">Property Name <span>View PDF</span></a></li>
+       and remove the .empty paragraph. -->
+  <ul id="contracts"></ul>
+  <p class="empty" id="empty">Contracts are being added. Please check back shortly.</p>
+
+  <footer>Questions? Email <a href="mailto:dispatch@lotlogicparking.com">dispatch@lotlogicparking.com</a>.</footer>
+</main>
+</body>
+</html>
