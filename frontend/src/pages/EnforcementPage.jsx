@@ -514,20 +514,60 @@ function PlacementDetail({ placementId, admin, onChanged }) {
   );
 }
 
-// ── An agent's properties: where they may boot (boot-portal GET /properties) ──
-function PropertiesCard({ properties, role, error }) {
-  // Which of these properties have live cameras (strip malls only, owner 2026-12-15); one open at a time.
-  const [camProps, setCamProps] = React.useState(() => new Set());
+// ── Strip mall cameras: every strip mall with live cameras, for every LotLogic agent ──
+// Owner, 2026-12-15: agents watch every strip mall's cameras, whatever properties they are
+// assigned to. boot-portal GET /strip-malls lists them; lib/cameras.js says which have cameras.
+// The card shows only when at least one does; one property's view open at a time.
+function StripMallCamerasCard() {
+  const [malls, setMalls] = React.useState([]);
   const [openCams, setOpenCams] = React.useState(null);
   React.useEffect(() => {
-    const malls = new Set((properties || []).filter(p => p.is_strip_mall === true).map(p => p.id));
-    if (!malls.size) return undefined;
     let alive = true;
-    loadCameras()
-      .then(({ cameras }) => { if (alive) setCamProps(new Set(cameras.map(c => c.property_id).filter(id => malls.has(id)))); })
-      .catch(() => { /* no cameras reachable: no button, rather than a broken one */ });
+    // The camera list only when there is a strip mall to show it for.
+    portal('strip-malls')
+      .then(async (r) => {
+        const list = r.properties || [];
+        if (!list.length) return;
+        const { cameras } = await loadCameras();
+        if (!alive) return;
+        const withCams = new Set(cameras.map(c => c.property_id).filter(Boolean));
+        setMalls(list.filter(p => withCams.has(p.id)));
+      })
+      .catch(() => { /* no cameras reachable: no card, rather than a broken one */ });
     return () => { alive = false; };
-  }, [properties]);
+  }, []);
+  if (!malls.length) return null;
+  return (
+    <section className="ls-card enf-props" aria-labelledby="enf-cams-title" data-testid="enf-strip-mall-cameras">
+      <div className="ls-card-head">
+        <h3 id="enf-cams-title" className="ls-card-title">Strip mall cameras</h3>
+      </div>
+      <p className="ls-note">Live view of every strip mall's cameras. Each tap on an arrow moves the camera one step.</p>
+      <ul className="enf-prop-list">
+        {malls.map(p => (
+          <li key={p.id} className="enf-prop" data-testid="enf-cam-property">
+            <span className="enf-boot-name">{p.name}</span>
+            {p.address && <span className="enf-muted">{p.address}</span>}
+            <button type="button" className="pq-btn" aria-expanded={openCams === p.id}
+              onClick={() => setOpenCams(o => (o === p.id ? null : p.id))} data-testid="enf-live-cameras">
+              {openCams === p.id ? 'Close cameras' : 'Live cameras'}
+            </button>
+            {openCams === p.id && (
+              <div className="enf-cams">
+                <React.Suspense fallback={<p className="ls-note">Loading the cameras…</p>}>
+                  <LiveCameras propertyId={p.id} />
+                </React.Suspense>
+              </div>
+            )}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+// ── An agent's properties: where they may boot (boot-portal GET /properties) ──
+function PropertiesCard({ properties, role, error }) {
   return (
     <section className="ls-card enf-props" aria-labelledby="enf-props-title" data-testid="enf-properties">
       <div className="ls-card-head">
@@ -548,19 +588,6 @@ function PropertiesCard({ properties, role, error }) {
                 <span className="enf-boot-name">{p.name}</span>
                 {p.address && <span className="enf-muted">{p.address}</span>}
                 {dir && <a href={dir} target="_blank" rel="noreferrer">Directions</a>}
-                {camProps.has(p.id) && (
-                  <button type="button" className="pq-btn" aria-expanded={openCams === p.id}
-                    onClick={() => setOpenCams(o => (o === p.id ? null : p.id))} data-testid="enf-live-cameras">
-                    {openCams === p.id ? 'Close cameras' : 'Live cameras'}
-                  </button>
-                )}
-                {openCams === p.id && (
-                  <div className="enf-cams">
-                    <React.Suspense fallback={<p className="ls-note">Loading the cameras…</p>}>
-                      <LiveCameras propertyId={p.id} />
-                    </React.Suspense>
-                  </div>
-                )}
               </li>
             );
           })}
@@ -874,6 +901,7 @@ export default function EnforcementPage({ agent = false }) {
 
       {properties !== null && <BootRequestsSection properties={properties} />}
       {agent && <PropertiesCard properties={properties} role={me?.role} error={propsErr} />}
+      {agent && <StripMallCamerasCard />}
       {!agent && <PaySticker />}
       {!agent && <AgentsPanel />}
       {!agent && <PaymentsLog />}

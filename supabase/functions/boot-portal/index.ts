@@ -27,6 +27,7 @@
 //                                   to its boot placement, plus cash taken by agents, with the placement GPS matched
 //                                   to the nearest property (payments.ts); ?days= narrows it to the last n days
 //   GET  /boot-portal/camera-pass  LotLogic admins and agents: a 15-minute pass for the PTZ camera runner (cameras.ts)
+//   GET  /boot-portal/strip-malls  LotLogic admins and agents: every strip mall, for its live cameras
 //   GET  /boot-portal/do-not-tow?property_id=  LotLogic admins: a strip mall's do-not-tow list (do_not_tow.ts)
 //   POST /boot-portal/do-not-tow-add     {property_id, plate_text, note?}  LotLogic admins
 //   POST /boot-portal/do-not-tow-remove  {property_id, id}                 LotLogic admins
@@ -88,6 +89,7 @@ Deno.serve(async (req) => {
       if (route === "payments") return json(await payments(db, me, url));
       if (route === "camera-pass") return json(await cameraPassFor(me));
       if (route === "do-not-tow") return json(await listDoNotTow(db, me, url.searchParams.get("property_id")));
+      if (route === "strip-malls") return json(await listStripMalls(db, me));
     }
     if (req.method === "POST") {
       const body = await req.json().catch(() => ({}));
@@ -265,6 +267,18 @@ function dntReads(db: SupabaseClient): DntReads {
       return error ? null : (data ?? []).length > 0;
     },
   };
+}
+
+/**
+ * Every live strip mall, for LotLogic's admins and agents (owner, 2026-12-15: every agent
+ * watches every strip mall's cameras, whatever properties they are assigned to).
+ */
+async function listStripMalls(db: SupabaseClient, me: Me) {
+  if (!me.lotlogic && !isLotLogicAgent(me)) throw new HttpError(403, "not_allowed", "The cameras are for LotLogic's team.");
+  const { data, error } = await db.from("properties").select("id, name, address")
+    .eq("is_strip_mall", true).is("archived_at", null).order("name");
+  if (error) throw error;
+  return { ok: true, properties: data ?? [] };
 }
 
 /** The property id, checked: a strip mall that exists. Only LotLogic's admins get this far. */
