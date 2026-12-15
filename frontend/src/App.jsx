@@ -44,6 +44,7 @@ const AdminConsolePage = lazyPage(() => import('./pages/AdminConsolePage.jsx'));
 const AdminPropertiesPage = lazyPage(() => import('./pages/admin/AdminPropertiesPage.jsx'));
 const MoneyPage        = lazyPage(() => import('./pages/MoneyPage.jsx'));
 const EnforcementPage  = lazyPage(() => import('./pages/EnforcementPage.jsx'));
+const CamerasPage      = lazyPage(() => import('./pages/CamerasPage.jsx'));
 const PartnerRequestsPage = lazyPage(() => import('./pages/PartnerRequestsPage.jsx'));
 const ServiceRequestsPage = lazyPage(() => import('./pages/ServiceRequestsPage.jsx'));
 
@@ -420,8 +421,11 @@ export function App() {
       // The Smart Boot fleet: gabriel@ and victor@lotlogicparking.com only
       // (lib/enforcement.js). The boot-portal function checks the email
       // again on every call; this only decides whether the tab shows.
+      // Cameras (live view + pan/tilt, pages/CamerasPage.jsx) sits beside it for the same people;
+      // boot-portal's camera-pass route checks again.
       ...(enforcementAllowed ? [
         { id: 'enforcement', label: 'Enforcement' },
+        { id: 'cameras', label: 'Cameras' },
       ] : []),
     ]
     : [];
@@ -434,7 +438,7 @@ export function App() {
   const problemsAllowed = problemsEnabled;
   const problemsTab = problemsAllowed ? [{ id: 'problems', label: 'Parking problems' }] : [];
   const navTabs = (() => {
-    if (agentMode) return [{ id: 'enforcement', label: 'Enforcement' }, ...problemsTab, { id: 'account', label: 'Account' }];
+    if (agentMode) return [{ id: 'enforcement', label: 'Enforcement' }, { id: 'cameras', label: 'Cameras' }, ...problemsTab, { id: 'account', label: 'Account' }];
     const base = navTabsFor(isOwner ? 'owner' : 'partner', properties, { partnerRequestsReady, memberRole: truck ? 'driver' : null, managerOnly: isOwner && !isPlatformAdmin && !(properties || []).some(isClassicOffice), platformAdmin: adminTable });
     const account = base.filter(t => t.id === 'account');
     // One property: the tab opens it on Today (spec 2026-11-16 Part 1), so
@@ -1269,6 +1273,7 @@ export function App() {
           {tab === 'invoices' && isOwner && showMoney && <InvoicesPage lots={lots} partners={partners} user={owner} isOwner={isOwner} isPlatformAdmin={isPlatformAdmin} />}
           {tab === 'admin' && isPlatformAdmin && <AdminConsolePage user={owner} />}
           {tab === 'enforcement' && enforcementAllowed && <EnforcementPage agent={agentMode} />}
+          {tab === 'cameras' && enforcementAllowed && <CamerasPage />}
           {tab === 'requests' && isOperator && <PartnerRequestsPage
             pendingJoins={pendingJoins}
             propertyNames={propertyNames}

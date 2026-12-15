@@ -125,7 +125,7 @@ test.describe('Dashboard mock world: today\'s screens @desktop-only', () => {
       test('admin: the Properties table, then Admin > Today with boots, cameras and needs', async ({ page }) => {
         const world = await enter(page, server.origin, 'admin');
         // Spec 2026-11-16 Part 2: Properties · Money · Admin (+ Enforcement for gabriel@) · Account.
-        await expect(nav(page)).toHaveText(['Properties', 'Money', 'Admin', 'Enforcement', 'Account'], { timeout: 30_000 });
+        await expect(nav(page)).toHaveText(['Properties', 'Money', 'Admin', 'Enforcement', 'Cameras', 'Account'], { timeout: 30_000 });
         await expect(page.getByTestId('admin-properties')).toBeVisible();
         // A row on a laptop, a card on a phone: whichever is showing.
         for (const p of Object.values(PROPERTIES)) await expect(page.getByTestId('admin-properties').getByText(p.name, { exact: true }).locator('visible=true').first()).toBeVisible();
@@ -156,7 +156,7 @@ test.describe('Dashboard mock world: today\'s screens @desktop-only', () => {
     test('agent: only Enforcement and Account', async ({ page }) => {
       const world = await enter(page, server.origin, 'agent');
       await expect(page.getByTestId('enforcement-page')).toBeVisible({ timeout: 30_000 });
-      await expect(nav(page)).toHaveText(['Enforcement', 'Account']);
+      await expect(nav(page)).toHaveText(['Enforcement', 'Cameras', 'Account']);
       await expect(page.getByTestId('placement-row')).toHaveCount(3);                  // two boots on cars, one taken off today
       await expect(page.getByTestId('enf-properties')).toContainText(PROPERTIES.mayfield.name);
       await expect(page.getByTestId('enf-agents')).toHaveCount(0);
@@ -251,7 +251,7 @@ test.describe('Dashboard mock world: today\'s screens @desktop-only', () => {
 
     test('admin: /admin/clients carries the new fields, and PATCH /admin/properties/{id} updates the row', async ({ page }) => {
       const world = await enter(page, server.origin, 'admin');
-      await expect(nav(page)).toHaveCount(5, { timeout: 30_000 });
+      await expect(nav(page)).toHaveCount(6, { timeout: 30_000 }); // Properties · Money · Admin · Enforcement · Cameras · Account
       const clients = await api(page, 'GET', '/admin/clients');
       expect(clients.json).toEqual(clientRows(world));
       const volaire = clients.json.find((r: any) => r.id === PROPERTIES.volaire.id);
