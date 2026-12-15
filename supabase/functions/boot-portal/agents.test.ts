@@ -92,11 +92,12 @@ Deno.test("add: invites through the backend for the LotLogic company, then assig
   assertEquals(list.agents.map((a) => [a.name, a.properties.length]), [["Dana Reyes", 1]]);
 });
 
-Deno.test("add: a dispatcher needs no property; a driver needs one", async () => {
+Deno.test("add: no agent needs a property (every agent boots anywhere not paused)", async () => {
   const w = world();
   const r = await addAgent(store(w), backend(w), ADMIN, { ...body, role: "dispatcher", property_ids: [] });
   assertEquals(r.agent.properties, []);
-  await refused(addAgent(store(w), backend(w), ADMIN, { ...body, email: "x@y.com", property_ids: [] }), 400, "properties_required");
+  const d = await addAgent(store(w), backend(w), ADMIN, { ...body, email: "x@y.com", role: "driver", property_ids: [] });
+  assertEquals(d.agent.properties, []);
 });
 
 Deno.test("add: refuses an admin role, a bad email and a property that is not live, before calling the backend", async () => {

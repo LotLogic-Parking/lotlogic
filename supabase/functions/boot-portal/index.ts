@@ -398,16 +398,10 @@ async function listProperties(db: SupabaseClient, me: Me) {
     return { ok: true, properties: data ?? [] };
   }
   if (isLotLogicAgent(me)) {
-    // LotLogic owns no property: a dispatcher works at any live one, a driver only at the ones assigned to them.
-    // is_strip_mall: the tab offers a strip mall's live cameras (owner, 2026-12-15).
-    let q = db.from("properties").select("id, name, address, is_strip_mall").is("archived_at", null).order("name");
-    if (me.role === "driver") {
-      const { data: mine } = await db.from("partner_member_properties").select("property_id").eq("member_id", me.member_id);
-      const assigned = (mine ?? []).map((r) => r.property_id);
-      if (!assigned.length) return { ok: true, properties: [] };
-      q = q.in("id", assigned);
-    }
-    const { data, error } = await q;
+    // LotLogic owns no property: every LotLogic agent, driver or dispatcher, boots at any live
+    // property that isn't paused (owner, 2026-12-15); lock()'s pause check refuses a paused one.
+    // Assignments (partner_member_properties) no longer limit where an agent boots.
+    const { data, error } = await db.from("properties").select("id, name, address, is_strip_mall").is("archived_at", null).order("name");
     if (error) throw error;
     return { ok: true, properties: data ?? [] };
   }
