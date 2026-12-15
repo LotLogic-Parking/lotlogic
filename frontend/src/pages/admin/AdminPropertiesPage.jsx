@@ -107,6 +107,35 @@ function EditableFact({ label, what, value, display, type, onSave }) {
   );
 }
 
+/**
+ * Strip mall (properties.is_strip_mall): turns on the property's live PTZ cameras on
+ * LotLogic's screen and in the agents' Enforcement tab, nothing else (owner, 2026-12-15).
+ */
+function StripMallFact({ value, onSave }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const on = value === true;
+  const flip = async () => {
+    setBusy(true); setError('');
+    const msg = await onSave(!on);
+    setBusy(false);
+    if (msg) setError(msg);
+  };
+  return (
+    <div className="ap-fact">
+      <dt>Strip mall</dt>
+      <dd>
+        <span className="ap-fact-v">{on ? 'Yes · live cameras on' : 'No'}</span>
+        <button type="button" className="ap-edit" disabled={busy} onClick={flip} aria-pressed={on}
+          aria-label={on ? 'Mark as not a strip mall' : 'Mark as a strip mall'} data-testid="ap-strip-mall">
+          {busy ? 'Saving…' : on ? 'Turn off' : 'Turn on'}
+        </button>
+        {error && <p className="ap-error" role="alert">{error}</p>}
+      </dd>
+    </div>
+  );
+}
+
 // A property need already sits on its own property's panel, beside "Open
 // property"; only a boot need gets a button of its own.
 function Needs({ row, onShowBoot }) {
@@ -251,6 +280,9 @@ function Details({ row, partners, onOpen, onViewAs, onShowBoot, onSaveFacts, onP
             }}
           />
         )}
+        {'is_strip_mall' in row && !isPlaza && (
+          <StripMallFact value={row.is_strip_mall} onSave={(v) => onSaveFacts(row.id, { is_strip_mall: v })} />
+        )}
         <div className="ap-fact"><dt>Active passes</dt><dd><span className="ap-fact-v"><Num value={row.active_pass_count} /></span></dd></div>
       </dl>
       <div className="ap-panel-acts">
@@ -357,7 +389,9 @@ export function AdminPropertiesPage({
       const res = await apiFetch(`/admin/properties/${encodeURIComponent(id)}`, {
         method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(patch),
       });
-      const saved = res && typeof res === 'object' && 'id' in res ? { go_live_date: res.go_live_date ?? null, units: res.units ?? null } : patch;
+      const saved = res && typeof res === 'object' && 'id' in res
+        ? { go_live_date: res.go_live_date ?? null, units: res.units ?? null, ...('is_strip_mall' in res ? { is_strip_mall: res.is_strip_mall === true } : {}) }
+        : patch;
       setClients(cur => (cur ? cur.map(r => (r.id === id ? { ...r, ...saved } : r)) : cur));
       loadClients();
       return '';

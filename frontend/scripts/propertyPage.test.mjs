@@ -102,6 +102,16 @@ test('allowedView on LotLogic\'s screen: Today, Vehicles and the More places; an
   assert.deepEqual(allowedView(null, L), { view: 'today' });
 });
 
+test('Live cameras: a LotLogic place only where the property has cameras this login may watch', () => {
+  const L = { lotlogic: true, isOwner: true };
+  assert.deepEqual(allowedView({ view: 'cameras' }, { ...L, cameras: true }), { view: 'cameras' });
+  assert.deepEqual(allowedView({ view: 'cameras' }, L), { view: 'today' });
+  assert.deepEqual(moreItemsFor({ ...L, cameras: true }).map(i => i.id).at(-1), 'cameras');
+  assert.equal(moreItemsFor({ ...L, cameras: true }).at(-1).label, 'Live cameras');
+  assert.ok(!moreItemsFor(L).some(i => i.id === 'cameras'));
+  assert.ok(!moreItemsFor({ isOwner: true, cameras: true }).some(i => i.id === 'cameras'), 'never on the office screen');
+});
+
 test('viewForSection: every old section lands somewhere', () => {
   for (const s of ['passes', 'all', 'log', 'requests', 'lotstatus', 'live', 'traffic', 'qr', 'cameras', 'today', 'history', 'settings']) {
     assert.ok(viewForSection(s), s);

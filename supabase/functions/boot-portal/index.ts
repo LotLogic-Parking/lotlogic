@@ -321,7 +321,8 @@ async function listProperties(db: SupabaseClient, me: Me) {
   }
   if (isLotLogicAgent(me)) {
     // LotLogic owns no property: a dispatcher works at any live one, a driver only at the ones assigned to them.
-    let q = db.from("properties").select("id, name, address").is("archived_at", null).order("name");
+    // is_strip_mall: the tab offers a strip mall's live cameras (owner, 2026-12-15).
+    let q = db.from("properties").select("id, name, address, is_strip_mall").is("archived_at", null).order("name");
     if (me.role === "driver") {
       const { data: mine } = await db.from("partner_member_properties").select("property_id").eq("member_id", me.member_id);
       const assigned = (mine ?? []).map((r) => r.property_id);

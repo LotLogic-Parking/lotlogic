@@ -1,12 +1,13 @@
 import React from 'react';
 import {
-  bySite, getPass, listCameras, moveCamera, passStale, STEPS, stopCamera, streamUrl, WATCH_MS,
+  atProperty, getPass, loadCameras, moveCamera, passStale, STEPS, stopCamera, streamUrl, WATCH_MS,
 } from '../lib/cameras.js';
 
-// ── Cameras ──────────────────────────────────────────────────
-// Live view and pan/tilt of the PTZ cameras, for LotLogic's admins and agents
-// (lib/cameras.js says how it reaches them). One camera plays at a time, and only
-// while the tab is open and in front: every second of video is cellular data.
+// ── Live cameras at one property ─────────────────────────────
+// Live view and pan/tilt of a property's PTZ cameras, for LotLogic's admins (the
+// property page's More → Live cameras) and agents (their properties in the Enforcement
+// tab). lib/cameras.js says how it reaches them. One camera plays at a time, and only
+// while this is open and in front: every second of video is cellular data.
 
 const ARROWS = [
   { dir: 'up', label: 'Tilt up', glyph: '▲' },
@@ -15,7 +16,7 @@ const ARROWS = [
   { dir: 'down', label: 'Tilt down', glyph: '▼' },
 ];
 
-export default function CamerasPage() {
+export default function LiveCameras({ propertyId }) {
   const [pass, setPass] = React.useState(null);
   const [cameras, setCameras] = React.useState(null);
   const [err, setErr] = React.useState('');
@@ -43,8 +44,9 @@ export default function CamerasPage() {
     let alive = true;
     (async () => {
       try {
-        const p = await freshPass();
-        const cams = await listCameras(p);
+        const { pass: p, cameras: all } = await loadCameras();
+        if (!passStale(p)) { passRef.current = p; setPass(p); } else await freshPass();
+        const cams = atProperty(all, propertyId);
         if (!alive) return;
         setCameras(cams);
         setSel(s => s || cams[0]?.id || null);
@@ -53,7 +55,7 @@ export default function CamerasPage() {
       }
     })();
     return () => { alive = false; };
-  }, [freshPass]);
+  }, [freshPass, propertyId]);
 
   // Stop after WATCH_MS without a tap, and whenever the tab goes to the background.
   const poke = React.useCallback(() => {
@@ -99,38 +101,28 @@ export default function CamerasPage() {
   const src = pass && cam && watching ? streamUrl(pass, cam.id, streamKey) : '';
 
   return (
-    <section className="ls ls--blue enf cam" aria-label="Cameras" data-testid="cameras-page">
-      <div className="ls-head">
-        <h2 className="pq-title">Cameras</h2>
-      </div>
-      <p className="ls-source">Live view · pan and tilt</p>
-
+    <div className="cam" aria-label="Live cameras" data-testid="live-cameras">
       {err && <div className="pq-banner" role="status">{err}</div>}
       {cameras === null && !err && <p className="ls-note">Loading the cameras…</p>}
-      {cameras && cameras.length === 0 && !err && <p className="ls-note">No cameras yet.</p>}
+      {cameras && cameras.length === 0 && !err && <p className="ls-note">No cameras at this property yet.</p>}
 
       {cameras && cameras.length > 0 && (
         <>
-          <div className="cam-pick" role="tablist" aria-label="Camera">
-            {bySite(cameras).map(g => (
-              <div key={g.site} className="cam-site">
-                <span className="cam-site-name">{g.site}</span>
-                <div className="enf-actions">
-                  {g.cameras.map(c => (
-                    <button key={c.id} type="button" role="tab" aria-selected={c.id === sel}
-                      className={`pq-btn${c.id === sel ? ' pq-btn--primary' : ''}`} onClick={() => pick(c.id)}
-                      data-testid="camera-pick">{c.name}</button>
-                  ))}
-                </div>
-              </div>
-            ))}
-          </div>
+          {cameras.length > 1 && (
+            <div className="cam-pick enf-actions" role="tablist" aria-label="Camera">
+              {cameras.map(c => (
+                <button key={c.id} type="button" role="tab" aria-selected={c.id === sel}
+                  className={`pq-btn${c.id === sel ? ' pq-btn--primary' : ''}`} onClick={() => pick(c.id)}
+                  data-testid="camera-pick">{c.name}</button>
+              ))}
+            </div>
+          )}
 
           {cam && (
             <div className="ls-card cam-view">
               <div className="cam-frame">
                 {src ? (
-                  <img key={`${cam.id}-${streamKey}`} src={src} alt={`${cam.site}, ${cam.name}: live`}
+                  <img key={`${cam.id}-${streamKey}`} src={src} alt={`${cam.name} camera: live`}
                     onLoad={() => setState('live')} onError={() => setState('offline')} data-testid="camera-stream" />
                 ) : null}
                 {watching && state === 'connecting' && <div className="cam-over">Connecting to the camera…</div>}
@@ -174,6 +166,6 @@ export default function CamerasPage() {
           )}
         </>
       )}
-    </section>
+    </div>
   );
 }

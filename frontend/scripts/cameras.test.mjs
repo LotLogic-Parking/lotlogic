@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { bySite, moveBody, passStale, STEPS, streamUrl } from '../src/lib/cameras.js';
+import { atProperty, moveBody, passStale, STEPS, streamUrl } from '../src/lib/cameras.js';
 
 test('a tap is one short step: pan is x (+ right), tilt is y (+ up)', () => {
   assert.deepEqual(moveBody('right'), { x: STEPS.small.speed, y: 0, ms: STEPS.small.ms });
@@ -35,12 +35,16 @@ test('each restart of the stream gets its own address, so Safari reconnects', ()
   assert.equal(streamUrl(pass, 'c', 2), 'https://r.example/cam/c/stream?t=t&n=2');
 });
 
-test('cameras group by site, in the order they came', () => {
-  const g = bySite([
-    { id: '1', site: '3027 North Tryon', name: 'Main' },
-    { id: '2', site: '3027 North Tryon', name: 'Dumpster' },
-    { id: '3', site: '5015 North Tryon', name: 'Main' },
-  ]);
-  assert.deepEqual(g.map(x => [x.site, x.cameras.map(c => c.id)]), [['3027 North Tryon', ['1', '2']], ['5015 North Tryon', ['3']]]);
-  assert.deepEqual(bySite(null), []);
+test('a property shows only its own cameras, in the order they came', () => {
+  const cams = [
+    { id: '1', property_id: 'p3720', name: 'Main' },
+    { id: '2', property_id: 'p3720', name: 'Dumpster' },
+    { id: '3', property_id: 'p5015', name: 'Main' },
+    { id: '4', property_id: null, name: 'Unassigned' },
+  ];
+  assert.deepEqual(atProperty(cams, 'p3720').map(c => c.id), ['1', '2']);
+  assert.deepEqual(atProperty(cams, 'p5015').map(c => c.id), ['3']);
+  assert.deepEqual(atProperty(cams, 'other'), []);
+  assert.deepEqual(atProperty(cams, null), []);
+  assert.deepEqual(atProperty(null, 'p3720'), []);
 });

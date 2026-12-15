@@ -96,6 +96,8 @@ export interface PropertySeed {
   qr_code_id: string | null;
   go_live_date: string | null;
   units: number | null;
+  /** properties.is_strip_mall: LotLogic's live cameras show here (default false). */
+  is_strip_mall?: boolean;
   lat: number; lng: number;
   /** Tows and boots since Monday 00:00 Eastern (services/property_week.py). */
   week: { tows: number; boots: number };
@@ -227,7 +229,7 @@ export interface World {
    * answers as the function does when it could not read the pauses: no `paused_until`, and
    * `pauses_unknown: true`.
    */
-  boots: { me: Row; placements: Row[]; properties: Row[]; agents: Row[]; admin: boolean; pausesUnknown?: boolean };
+  boots: { me: Row; placements: Row[]; properties: Row[]; agents: Row[]; admin: boolean; pausesUnknown?: boolean; cameraRunner?: string };
   /**
    * `enforcement_pauses` rows (backend contract C): `{id, property_id, starts_at, ends_at (planned), reason,
    * created_at, created_by_name, ended_early_at, ended_by_name, cancelled_at, cancelled_by_name}`. Status is
@@ -509,6 +511,7 @@ function propertyRow(p: PropertySeed, now: Date): Row {
   return {
     id: p.id, name: p.name, address: p.address, address_line1: p.address_line1, city: p.city, state: p.state, postal_code: p.postal_code,
     property_type: p.property_type, owner_id: OWNERS[p.owner].id, partner_id: partner.id, tow_company_id: partner.id,
+    is_strip_mall: !!p.is_strip_mall,
     qr_code_id: p.qr_code_id, app_enabled: true, verification_status: 'verified', verification_note: null, archived_at: null, active: true,
     go_live_date: p.go_live_date, units: p.units, lat: p.lat, lng: p.lng,
     policy_text: p.property_type === 'truck_plaza' ? 'Paid parking only. 24 or 48 hour stays.' : null,
@@ -797,7 +800,7 @@ function buildBootPortal(now: Date, who: Who): World['boots'] {
   return {
     me, admin,
     placements,   // an agent sees every placement of their company, as an admin does
-    properties: [{ id: M.id, name: M.name, address: M.address }],
+    properties: [{ id: M.id, name: M.name, address: M.address, is_strip_mall: false }],
     agents: [
       { id: AGENT.member_id, name: AGENT.name, email: AGENT.email, phone: '(704) 555-0121', role: 'driver', has_password: true, last_login_at: c.ago(3 * HOUR), properties: [{ id: M.id, name: M.name }] },
       { id: uid(6, 2), name: 'Eli Turner', email: 'eli@lotlogic.example', phone: null, role: 'driver', has_password: false, last_login_at: null, properties: [{ id: M.id, name: M.name }] },
@@ -844,7 +847,7 @@ export function clientRows(world: World): Row[] {
       tow_company_id: p.property_type === 'truck_plaza' ? null : partner.id,
       tow_company_name: p.property_type === 'truck_plaza' ? null : partner.company_name,
       active_pass_count: world.guests.filter((g) => g.property_id === p.id && g.status === 'active').length + (p.key === 'plaza' ? 4 : 0),
-      open_violation_count: 0, qr_code_id: p.qr_code_id, go_live_date: p.go_live_date, units: p.units,
+      open_violation_count: 0, qr_code_id: p.qr_code_id, go_live_date: p.go_live_date, units: p.units, is_strip_mall: !!p.is_strip_mall,
       archived_at: null, verification_status: 'verified',
       owner_name: owner.business_name || owner.contact_name,
       pending_registration_count: pending.length, oldest_pending_registration_at: oldest,
@@ -1334,7 +1337,7 @@ const API_ROUTES: ApiRoute[] = [
     if (!world.authMe.is_platform_admin) return detail(403, 'Platform admin required');
     const p = propertyById(world, m[1]);
     if (!p) return detail(404, 'property_not_found');
-    const allowed = ['go_live_date', 'units'];
+    const allowed = ['go_live_date', 'units', 'is_strip_mall'];
     const extra = Object.keys(body ?? {}).filter((k) => !allowed.includes(k));
     if (extra.length) return { status: 422, json: { detail: extra.map((k) => ({ type: 'extra_forbidden', loc: ['body', k], msg: 'Extra inputs are not permitted' })) } };
     if ('units' in (body ?? {}) && body.units !== null && !(Number.isInteger(body.units) && body.units >= 1 && body.units <= 5000)) {
@@ -1343,11 +1346,15 @@ const API_ROUTES: ApiRoute[] = [
     if ('go_live_date' in (body ?? {}) && body.go_live_date !== null && !(typeof body.go_live_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.go_live_date) && !Number.isNaN(Date.parse(body.go_live_date)))) {
       return { status: 422, json: { detail: [{ type: 'date_from_datetime_parsing', loc: ['body', 'go_live_date'], msg: 'Input should be a valid date or datetime' }] } };
     }
+    if ('is_strip_mall' in (body ?? {}) && typeof body.is_strip_mall !== 'boolean') {
+      return { status: 422, json: { ok: false, error: 'invalid_value', field: 'is_strip_mall' } };
+    }
     if ('go_live_date' in (body ?? {})) p.go_live_date = body.go_live_date;
     if ('units' in (body ?? {})) p.units = body.units;
+    if ('is_strip_mall' in (body ?? {})) p.is_strip_mall = body.is_strip_mall;
     for (const me of world.authMe.properties ?? []) if (me.id === p.id) me.go_live_date = p.go_live_date;
-    for (const row of world.tables.properties ?? []) if (row.id === p.id) { row.go_live_date = p.go_live_date; row.units = p.units; }
-    return ok({ id: p.id, go_live_date: p.go_live_date, units: p.units });
+    for (const row of world.tables.properties ?? []) if (row.id === p.id) { row.go_live_date = p.go_live_date; row.units = p.units; row.is_strip_mall = !!p.is_strip_mall; }
+    return ok({ id: p.id, go_live_date: p.go_live_date, units: p.units, is_strip_mall: !!p.is_strip_mall });
   }],
   // routers/admin.py `build_admin_feedback_sql`: id, property_id, property_name, account_type, submitted_by, kind, body, status, created_at.
   ['GET', /^\/admin\/feedback$/, 'admin.feedback', ({ world, q }) => (world.authMe.is_platform_admin
@@ -1537,6 +1544,13 @@ function answerBootPortal(world: World, method: string, route: string, q: URLSea
       ? { ok: true, properties: b.properties, pauses_unknown: true }
       : { ok: true, properties: b.properties.map((p) => ({ ...p, paused_until: activePauseFor(world, p.id)?.ends_at ?? null })) };
     return { reply: ok(json), handledBy: 'boot-portal.properties' };
+  }
+  // Live cameras (frontend/src/lib/cameras.js): not connected unless a spec sets `boots.cameraRunner`,
+  // so no page shows a way in. tests/e2e/cameras.spec.ts sets it and fakes the runner.
+  // `boots.cameraRunner` set: a pass for that runner (the spec fakes the runner itself).
+  if (route === 'camera-pass') {
+    if (b.cameraRunner) return { reply: ok({ ok: true, url: b.cameraRunner, token: 'pass-1', expires_at: new Date(Date.now() + 15 * 60_000).toISOString() }), handledBy: 'boot-portal.camera-pass' };
+    return { reply: no(503, 'cameras_not_set_up', "The cameras aren't connected yet."), handledBy: 'boot-portal.camera-pass' };
   }
   if (route === 'agents') return { reply: b.admin ? ok({ ok: true, agents: b.agents, properties: b.properties }) : no(403, 'not_allowed', 'Managing agents is for LotLogic admins.'), handledBy: 'boot-portal.agents' };
   if (route === 'payments') return { reply: b.admin ? ok({ ok: true, rows: [], square_ok: true, since: '2026-11-15T05:00:00Z' }) : no(403, 'not_allowed', 'Payments are for LotLogic admins.'), handledBy: 'boot-portal.payments' };
