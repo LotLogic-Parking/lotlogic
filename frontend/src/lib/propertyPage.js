@@ -76,6 +76,8 @@ export const PLACE_TITLES = Object.freeze({
   passes: 'Parking passes',
   history: 'History',
   boots: 'Request enforcement',
+  cameras: 'Live cameras',
+  dnt: 'Do not tow list',
 });
 
 /**
@@ -83,6 +85,25 @@ export const PLACE_TITLES = Object.freeze({
  * Gabe, 2026-12-08: "take off plate read to checks and tow notices not sent".
  */
 export const LOTLOGIC_MORE = Object.freeze(['settings', 'requests', 'passes', 'history', 'boots']);
+
+/**
+ * LotLogic's places: More's, plus Live cameras (the PTZ live view and pan/tilt,
+ * pages/LiveCameras.jsx), which More lists last and only for a property with cameras
+ * that LotLogic's camera admins can watch. Owner, 2026-12-15: "they should be accessed
+ * via the properties tab, when I open its assigned property".
+ */
+export const LOTLOGIC_PLACES = Object.freeze([...LOTLOGIC_MORE, 'cameras', 'dnt']);
+
+/**
+ * LotLogic's places at this property, in More's order. A strip mall
+ * (properties.is_strip_mall) has a Do not tow list where the others have Parking
+ * passes (owner, 2026-12-15: "the strip malls will only have a do not tow list no
+ * passes"); Live cameras comes last where there are cameras to watch.
+ */
+export function lotlogicPlacesFor({ cameras = false, stripMall = false } = {}) {
+  const base = stripMall ? LOTLOGIC_MORE.map(id => (id === 'passes' ? 'dnt' : id)) : [...LOTLOGIC_MORE];
+  return cameras ? [...base, 'cameras'] : base;
+}
 
 /** The views inside "On the property now": photo cards, the full list, and (tow company) the lot status. */
 export function nowViewsFor({ isPartner = false } = {}) {
@@ -98,9 +119,13 @@ export function historyViewsFor({ isPartner = false } = {}) {
     : [{ id: 'activity', label: 'Activity' }, { id: 'visits', label: 'Visits and busy hours' }];
 }
 
-/** The "More" menu: the places that are not tabs, for this role (`lotlogic`: LotLogic's screen). */
-export function moreItemsFor({ isPartner = false, isOwner = false, lotlogic = false } = {}) {
-  if (lotlogic) return LOTLOGIC_MORE.map(id => ({ id, label: PLACE_TITLES[id] }));
+/**
+ * The "More" menu: the places that are not tabs, for this role (`lotlogic`: LotLogic's
+ * screen; `cameras`: this property has live cameras this login may watch; `stripMall`:
+ * a do-not-tow list instead of parking passes).
+ */
+export function moreItemsFor({ isPartner = false, isOwner = false, lotlogic = false, cameras = false, stripMall = false } = {}) {
+  if (lotlogic) return lotlogicPlacesFor({ cameras, stripMall }).map(id => ({ id, label: PLACE_TITLES[id] }));
   const items = [{ id: 'requests', label: 'Requests' }];
   if (isOwner && !isPartner) {
     items.push({ id: 'review', label: PLACE_TITLES.review });
@@ -151,10 +176,11 @@ export function viewForSection(section, { lotlogic = false } = {}) {
  * role, as its button always did; what is inside is gated there (QR codes for
  * owners, camera setup for platform admins).
  */
-export function allowedView(target, { isOwner = false, isPartner = false, lotlogic = false } = {}) {
+export function allowedView(target, { isOwner = false, isPartner = false, lotlogic = false, cameras = false, stripMall = false } = {}) {
   const t = target && typeof target === 'object' ? target : null;
   if (lotlogic) {
-    if (!t || !(LOTLOGIC_TABS.includes(t.view) || LOTLOGIC_MORE.includes(t.view))) return { view: 'today' };
+    const places = lotlogicPlacesFor({ cameras, stripMall });
+    if (!t || !(LOTLOGIC_TABS.includes(t.view) || places.includes(t.view))) return { view: 'today' };
     if (t.view === 'history' && !historyViewsFor({}).some(v => v.id === t.sub)) return { ...t, sub: 'activity' };
     return t;
   }

@@ -119,3 +119,20 @@ export function useNowTick(everyMs = 30000) {
   }, [everyMs]);
   return t;
 }
+
+// ── Live cameras at a property ───────────────────────────────
+// The property's cameras (lib/cameras.js: shared pass + list, cached), so a page can
+// show its way to the live view only where there is something to watch. [] while
+// off, loading, or when the cameras can't be reached: no way in rather than a broken one.
+export function usePropertyCameras(propertyId, enabled = true) {
+  const [cams, setCams] = useState([]);
+  useEffect(() => {
+    if (!enabled || !propertyId) { setCams([]); return undefined; }
+    let alive = true;
+    import('./lib/cameras.js')
+      .then(m => m.loadCameras().then(({ cameras }) => { if (alive) setCams(m.atProperty(cameras, propertyId)); }))
+      .catch(() => { if (alive) setCams([]); });
+    return () => { alive = false; };
+  }, [propertyId, enabled]);
+  return cams;
+}

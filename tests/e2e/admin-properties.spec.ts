@@ -63,7 +63,7 @@ test.describe('Admin › Properties @desktop-only', () => {
     test('the nav is Properties · Money · Admin · Enforcement · Account, and Properties is one table, most urgent first', async ({ page }) => {
       const world = await enter(page, server.origin, 'admin');
       await landed(page);
-      await expect(nav(page)).toHaveText(['Properties', 'Money', 'Admin', 'Enforcement', 'Cameras', 'Account']);
+      await expect(nav(page)).toHaveText(['Properties', 'Money', 'Admin', 'Enforcement', 'Account']);
       await expect(page.getByRole('heading', { level: 1, name: 'Properties' })).toBeVisible();
       await expect(rows(page)).toHaveCount(5);
       await expect(rows(page).locator('td.ap-name')).toHaveText(ORDER.map(([n]) => n));
@@ -286,7 +286,7 @@ test.describe('Admin › Properties @desktop-only', () => {
     test('a LotLogic agent still gets only Enforcement · Account', async ({ page }) => {
       const world = await enter(page, server.origin, 'agent');
       await expect(page.getByTestId('enforcement-page')).toBeVisible({ timeout: 30_000 });
-      await expect(nav(page)).toHaveText(['Enforcement', 'Cameras', 'Account']);
+      await expect(nav(page)).toHaveText(['Enforcement', 'Account']);
       await expect(table(page)).toHaveCount(0);
       await settle(page, world);
       expectClean(world);
@@ -371,7 +371,7 @@ test.describe('Admin › Properties @desktop-only', () => {
     test('cards, most urgent first; the chosen card opens in place with the panel\'s facts and buttons', async ({ page }) => {
       const world = await enter(page, server.origin, 'admin');
       await landed(page);
-      await expect(nav(page)).toHaveText(['Properties', 'Money', 'Admin', 'Enforcement', 'Cameras', 'Account']);
+      await expect(nav(page)).toHaveText(['Properties', 'Money', 'Admin', 'Enforcement', 'Account']);
       await expect(cards(page).locator('.ap-card-name')).toHaveText(ORDER.map(([n]) => n));
       await expect(rows(page).first()).toBeHidden();
       await expect(cards(page).filter({ hasText: 'Mayfield' }).locator('.ap-card-stat', { hasText: 'Boots on cars' })).toContainText('1');

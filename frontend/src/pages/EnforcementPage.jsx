@@ -12,6 +12,11 @@ import {
 import { fmtETStamp } from '../lib/holdTime.js';
 import { PauseIcon } from './office/PauseBanners.jsx';
 import BootRequestsSection from './enforcement/BootRequestsSection.jsx';
+import { lazyPage } from '../lib/lazyPage.js';
+import { loadCameras } from '../lib/cameras.js';
+
+// An agent's way to a property's live cameras (Owner, 2026-12-15: agents keep camera access).
+const LiveCameras = lazyPage(() => import('./LiveCameras.jsx'));
 
 // ── Enforcement ──────────────────────────────────────────────
 // LotLogic's keyed boots: ordinary numbered boots and their keys, with no
@@ -511,6 +516,18 @@ function PlacementDetail({ placementId, admin, onChanged }) {
 
 // ── An agent's properties: where they may boot (boot-portal GET /properties) ──
 function PropertiesCard({ properties, role, error }) {
+  // Which of these properties have live cameras (strip malls only, owner 2026-12-15); one open at a time.
+  const [camProps, setCamProps] = React.useState(() => new Set());
+  const [openCams, setOpenCams] = React.useState(null);
+  React.useEffect(() => {
+    const malls = new Set((properties || []).filter(p => p.is_strip_mall === true).map(p => p.id));
+    if (!malls.size) return undefined;
+    let alive = true;
+    loadCameras()
+      .then(({ cameras }) => { if (alive) setCamProps(new Set(cameras.map(c => c.property_id).filter(id => malls.has(id)))); })
+      .catch(() => { /* no cameras reachable: no button, rather than a broken one */ });
+    return () => { alive = false; };
+  }, [properties]);
   return (
     <section className="ls-card enf-props" aria-labelledby="enf-props-title" data-testid="enf-properties">
       <div className="ls-card-head">
@@ -531,6 +548,19 @@ function PropertiesCard({ properties, role, error }) {
                 <span className="enf-boot-name">{p.name}</span>
                 {p.address && <span className="enf-muted">{p.address}</span>}
                 {dir && <a href={dir} target="_blank" rel="noreferrer">Directions</a>}
+                {camProps.has(p.id) && (
+                  <button type="button" className="pq-btn" aria-expanded={openCams === p.id}
+                    onClick={() => setOpenCams(o => (o === p.id ? null : p.id))} data-testid="enf-live-cameras">
+                    {openCams === p.id ? 'Close cameras' : 'Live cameras'}
+                  </button>
+                )}
+                {openCams === p.id && (
+                  <div className="enf-cams">
+                    <React.Suspense fallback={<p className="ls-note">Loading the cameras…</p>}>
+                      <LiveCameras propertyId={p.id} />
+                    </React.Suspense>
+                  </div>
+                )}
               </li>
             );
           })}

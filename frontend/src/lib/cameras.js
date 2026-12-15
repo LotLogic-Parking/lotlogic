@@ -1,6 +1,10 @@
 // ── Cameras: live view + pan/tilt of the O-KAM PTZ cameras ────────────
 //
 // Owner, 2026-12-14: "get a ptz live view tab integrated in the enforcement portal".
+// Owner, 2026-12-15: "instead of a separate tab they should be accessed via the properties
+// tab, when I open its assigned property". Each camera carries its property_id (the
+// runner's site list says which); admins open them from the property page's More menu,
+// LotLogic's agents from their properties in the Enforcement tab.
 // The cameras sit on a private cellular network only the camera runner (Railway,
 // repo victorLotLogic/lotlogic-camera-runner, live_server.py) can reach. The page asks
 // boot-portal for a 15-minute pass (GET /boot-portal/camera-pass: LotLogic's admins and
@@ -44,15 +48,9 @@ export function streamUrl(pass, id, n) {
   return n == null ? base : `${base}&n=${n}`;
 }
 
-/** [{site, cameras: [...]}] in the runner's order. */
-export function bySite(cameras) {
-  const out = [];
-  for (const c of cameras || []) {
-    let g = out.find(x => x.site === c.site);
-    if (!g) out.push(g = { site: c.site, cameras: [] });
-    g.cameras.push(c);
-  }
-  return out;
+/** The cameras at one property, in the runner's order. */
+export function atProperty(cameras, propertyId) {
+  return propertyId ? (cameras || []).filter(c => c.property_id === propertyId) : [];
 }
 
 // ── API ──────────────────────────────────────────────────────
@@ -82,3 +80,21 @@ async function runner(pass, path, { method = 'GET', body } = {}) {
 export const listCameras = (pass) => runner(pass, '/cameras').then(r => r.cameras || []);
 export const moveCamera = (pass, id, dir, step) => runner(pass, `/cam/${encodeURIComponent(id)}/move`, { method: 'POST', body: moveBody(dir, step) });
 export const stopCamera = (pass, id) => runner(pass, `/cam/${encodeURIComponent(id)}/stop`, { method: 'POST' });
+
+// One pass + camera list for the whole dashboard, kept a few minutes: the property page
+// and the agent's property list only ask "are there cameras here?" before showing the way in.
+const LIST_MS = 5 * 60_000;
+let listed = null;
+
+/** {pass, cameras}: shared and cached; `refresh` asks again. A failure is not cached. */
+export function loadCameras({ refresh = false } = {}) {
+  if (!listed || refresh || Date.now() - listed.at > LIST_MS) {
+    const promise = (async () => {
+      const pass = await getPass();
+      return { pass, cameras: await listCameras(pass) };
+    })();
+    listed = { at: Date.now(), promise };
+    promise.catch(() => { if (listed?.promise === promise) listed = null; });
+  }
+  return listed.promise;
+}
