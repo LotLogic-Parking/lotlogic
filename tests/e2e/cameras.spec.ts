@@ -164,6 +164,27 @@ test.describe('Live cameras @desktop-only', () => {
     await expect(menu(page)).not.toContainText('Do not tow');
   });
 
+  test('a strip mall with cameras has a Cameras button in the header: one tap in, one tap out', async ({ page }) => {
+    const { rn } = await open(page, 'admin', `/app?property=${MAYFIELD.id}`);
+    await expect(adminScreen(page)).toBeVisible({ timeout: 30_000 });
+    const btn = adminScreen(page).getByTestId('pp-cameras-btn');
+    await expect(btn).toBeVisible({ timeout: 30_000 });
+    await btn.click();
+    await expect(page.getByTestId('pp-panel-cameras')).toBeVisible();
+    await expect(btn).toHaveAttribute('aria-pressed', 'true');
+    await expect(live(page)).toBeVisible({ timeout: 30_000 });
+    expect(rn.streams.at(-1)).toMatch(/^18ef3c3ef671\?t=pass-1/);
+    await btn.click();
+    await expect(page.getByTestId('pp-panel-cameras')).toHaveCount(0);
+  });
+
+  test('no Cameras button where live view does not apply', async ({ page }) => {
+    await open(page, 'admin', `/app?property=${MAYFIELD.id}`, { mall: false });
+    await expect(adminScreen(page)).toBeVisible({ timeout: 30_000 });
+    await page.waitForLoadState('networkidle');
+    await expect(page.getByTestId('pp-cameras-btn')).toHaveCount(0);
+  });
+
   test('a property without cameras has no Live cameras in More', async ({ page }) => {
     await open(page, 'admin', `/app?property=${VOLAIRE.id}`);
     await expect(adminScreen(page)).toBeVisible({ timeout: 30_000 });

@@ -1629,6 +1629,13 @@ export function ALPRPropertyDetailPage({
         {onBack && <button onClick={onBack} style={{background:'none',border:'none',color: 'var(--accent-text)',fontSize:13,fontWeight:700,cursor:'pointer',padding:0,marginBottom:12}}>← {backLabel}</button>}
         {officeHeadEl(onToday, <>
           <MoreMenu items={moreItems} onPick={(id) => goPpFocused({ view: id })} className="ot-more" />
+          {/* A strip mall's live cameras, one tap from the header (owner, 2026-12-15: "add the cameras button"). */}
+          {hasCams && (
+            <button type="button" className="pq-btn ot-more ot-cams" aria-pressed={pp.view === 'cameras'}
+              onClick={() => (pp.view === 'cameras' ? backToTab() : goPpFocused({ view: 'cameras' }))} data-testid="pp-cameras-btn">
+              Cameras
+            </button>
+          )}
           <div className="pq-segments ot-switch" role="group" aria-label="Show">
             {[['today', 'Today'], ['vehicles', 'On Property']].map(([id, label]) => (
               <button
