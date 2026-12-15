@@ -38,8 +38,10 @@ export function passStale(pass, now = Date.now()) {
   return new Date(pass.expires_at).getTime() - now < 2 * 60_000;
 }
 
-export function streamUrl(pass, id) {
-  return `${pass.url}/cam/${encodeURIComponent(id)}/stream?t=${encodeURIComponent(pass.token)}`;
+/** `n` makes each restart a new address: Safari would otherwise show the old, frozen picture. */
+export function streamUrl(pass, id, n) {
+  const base = `${pass.url}/cam/${encodeURIComponent(id)}/stream?t=${encodeURIComponent(pass.token)}`;
+  return n == null ? base : `${base}&n=${n}`;
 }
 
 /** [{site, cameras: [...]}] in the runner's order. */

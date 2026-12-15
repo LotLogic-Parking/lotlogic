@@ -29,6 +29,12 @@ test('the stream URL carries the pass as ?t= (an <img> sends no headers)', () =>
     'https://r.example/cam/18ef3cd016f9/stream?t=a.b%2Bc');
 });
 
+test('each restart of the stream gets its own address, so Safari reconnects', () => {
+  const pass = { url: 'https://r.example', token: 't' };
+  assert.notEqual(streamUrl(pass, 'c', 1), streamUrl(pass, 'c', 2));
+  assert.equal(streamUrl(pass, 'c', 2), 'https://r.example/cam/c/stream?t=t&n=2');
+});
+
 test('cameras group by site, in the order they came', () => {
   const g = bySite([
     { id: '1', site: '3027 North Tryon', name: 'Main' },
