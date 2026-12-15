@@ -208,7 +208,7 @@ export function agentBody(form) {
   if (name.length < 2) return { error: "Enter the agent's name." };
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return { error: 'Enter a valid email address.' };
   if (!AGENT_ROLES.includes(role)) return { error: 'Pick driver or dispatcher.' };
-  if (role === 'driver' && property_ids.length === 0) return { error: 'Pick at least one property this driver covers.' };
+  // No property is required: every agent boots at any property that isn't paused (owner, 2026-12-15).
   return { body: { name, email, phone: phone || undefined, role, property_ids } };
 }
 
@@ -220,8 +220,7 @@ export function agentStatus(a, now = Date.now()) {
 }
 
 /** "Every property" for a dispatcher, the names for a driver. */
-export function agentCoverage(a) {
-  if (a?.role === 'dispatcher' || a?.role === 'admin') return 'Every property';
-  const names = (a?.properties || []).map(p => p.name);
-  return names.length ? names.join(', ') : 'No properties: cannot boot anywhere';
+export function agentCoverage() {
+  // Every agent boots at any property that isn't paused (owner, 2026-12-15); assignments no longer limit it.
+  return 'Every property not paused';
 }

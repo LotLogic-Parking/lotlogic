@@ -252,8 +252,6 @@ test.describe('Live cameras @desktop-only', () => {
     const card = page.getByTestId('enf-strip-mall-cameras');
     await expect(card.getByTestId('enf-cam-property')).toHaveCount(2, { timeout: 30_000 });
     await expect(card.getByTestId('enf-cam-property').filter({ hasText: VOLAIRE.name })).toHaveCount(1);
-    // The agent still boots only where they are assigned.
-    await expect(page.getByTestId('enf-property')).toHaveCount(1);
     await card.getByTestId('enf-cam-property').filter({ hasText: VOLAIRE.name }).getByTestId('enf-live-cameras').click();
     await expect(live(page)).toBeVisible({ timeout: 30_000 });
     expect(rn.streams.at(-1)).toMatch(/^18ef3cd016f9\?t=pass-1/);

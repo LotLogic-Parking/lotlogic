@@ -193,7 +193,7 @@ function PlaceFlow({ properties, pausesUnknown = false, me, onExit, onChanged })
             {prop?.address && <span className="enf-muted">{prop.address}</span>}
           </label>
         )
-        : <p className="enf-warn">No properties are assigned to you yet. Ask LotLogic to assign the properties you cover.</p>)}
+        : <p className="enf-warn">No properties are live yet.</p>)}
       {f.step === 2 && (
         <>
           <div className="enf-form-grid">
@@ -566,19 +566,18 @@ function StripMallCamerasCard() {
   );
 }
 
-// ── An agent's properties: where they may boot (boot-portal GET /properties) ──
-function PropertiesCard({ properties, role, error }) {
+// ── Where an agent may boot (boot-portal GET /properties) ──
+// Owner, 2026-12-15: "an agent should be able to boot at any property not paused".
+function PropertiesCard({ properties, error }) {
   return (
     <section className="ls-card enf-props" aria-labelledby="enf-props-title" data-testid="enf-properties">
       <div className="ls-card-head">
-        <h3 id="enf-props-title" className="ls-card-title">Your properties</h3>
+        <h3 id="enf-props-title" className="ls-card-title">Where you can boot</h3>
       </div>
-      <p className="ls-note">{role === 'dispatcher' || role === 'admin'
-        ? 'As a dispatcher you can boot at every LotLogic property.'
-        : 'The properties LotLogic assigned you. You can boot only at these.'}</p>
+      <p className="ls-note">Every LotLogic property. You can't boot at one while its enforcement is paused.</p>
       {error && <p className="enf-err" role="alert">{error}</p>}
-      {properties === null && !error && <p className="ls-note">Loading your properties…</p>}
-      {properties?.length === 0 && <p className="enf-warn">No properties are assigned to you yet. Ask LotLogic to assign the properties you cover.</p>}
+      {properties === null && !error && <p className="ls-note">Loading the properties…</p>}
+      {properties?.length === 0 && <p className="enf-warn">No properties are live yet.</p>}
       {properties?.length > 0 && (
         <ul className="enf-prop-list">
           {properties.map(p => {
@@ -685,12 +684,11 @@ function PaymentsLog() {
 // ── Agents: who can sign in to place and release LotLogic's boots ──
 const EMPTY_AGENT = { name: '', email: '', phone: '', role: 'driver', property_ids: [] };
 
-function AddAgentForm({ properties, onDone, onCancel }) {
+function AddAgentForm({ onDone, onCancel }) {
   const [f, setF] = React.useState(EMPTY_AGENT);
   const [busy, setBusy] = React.useState(false);
   const [err, setErr] = React.useState('');
   const set = (k) => (e) => setF(v => ({ ...v, [k]: e.target.value }));
-  const toggle = (id) => setF(v => ({ ...v, property_ids: v.property_ids.includes(id) ? v.property_ids.filter(x => x !== id) : [...v.property_ids, id] }));
   const submit = async (e) => {
     e.preventDefault();
     const { body, error } = agentBody(f);
@@ -715,16 +713,7 @@ function AddAgentForm({ properties, onDone, onCancel }) {
           </select>
         </label>
       </div>
-      <fieldset className="pq-field enf-agent-props">
-        <legend className="pq-label">{f.role === 'dispatcher' ? 'Properties (a dispatcher works at every property)' : 'Properties this driver covers'}</legend>
-        {properties.length === 0 && <p className="ls-note">No live properties.</p>}
-        {properties.map(p => (
-          <label key={p.id} className="enf-check">
-            <input type="checkbox" checked={f.property_ids.includes(p.id)} onChange={() => toggle(p.id)} disabled={f.role === 'dispatcher'} />
-            <span>{p.name}</span>
-          </label>
-        ))}
-      </fieldset>
+      <p className="ls-note">Every agent can boot at any property that isn't paused.</p>
       <p className="ls-note">LotLogic emails them a link to set a password. They then sign in at lotlogicparking.com/app with that email and work from this tab.</p>
       {err && <p className="enf-err" role="alert">{err}</p>}
       <div className="enf-actions">
@@ -771,7 +760,7 @@ function AgentsPanel() {
       {err && <p className="enf-err" role="alert">{err}</p>}
       {!d && !err && <p className="ls-note">Loading agents…</p>}
       {adding && d && (
-        <AddAgentForm properties={d.properties || []} onCancel={() => setAdding(false)} onDone={(m) => { setAdding(false); setMsg(m); load(); }} />
+        <AddAgentForm onCancel={() => setAdding(false)} onDone={(m) => { setAdding(false); setMsg(m); load(); }} />
       )}
       {d && agents.length === 0 && !adding && <p className="ls-note">No agents yet. Add one so a driver or dispatcher can sign in.</p>}
       <ul className="enf-agent-list">
@@ -900,7 +889,7 @@ export default function EnforcementPage({ agent = false }) {
       )}
 
       {properties !== null && <BootRequestsSection properties={properties} />}
-      {agent && <PropertiesCard properties={properties} role={me?.role} error={propsErr} />}
+      {agent && <PropertiesCard properties={properties} error={propsErr} />}
       {agent && <StripMallCamerasCard />}
       {!agent && <PaySticker />}
       {!agent && <AgentsPanel />}

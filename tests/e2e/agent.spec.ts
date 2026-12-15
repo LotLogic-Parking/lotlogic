@@ -223,7 +223,8 @@ test.describe('Enforcement tab for a LotLogic agent @desktop-only', () => {
       await expect(page.getByTestId('enforcement-page')).not.toContainText(word);
     }
     const props = page.getByTestId('enf-properties');
-    await expect(props).toContainText('Your properties');
+    await expect(props).toContainText('Where you can boot');
+    await expect(props).toContainText("Every LotLogic property. You can't boot at one while its enforcement is paused.");
     await expect(props.getByTestId('enf-property')).toHaveCount(1);
     await expect(props).toContainText(MAYFIELD);
     await expect(props).toContainText('4912 Daybreak Dr, Charlotte, NC 28269');
@@ -236,10 +237,10 @@ test.describe('Enforcement tab for a LotLogic agent @desktop-only', () => {
     await shot(page, '02-agent-properties');
   });
 
-  test('an agent with no property assigned is told who to ask', async ({ page }) => {
+  test('no live property at all: the agent is told so', async ({ page }) => {
     const { w, install } = world(); w.properties = []; await install(page);
     await signIn(page);
-    await expect(page.getByTestId('enf-properties')).toContainText('No properties are assigned to you yet. Ask LotLogic to assign the properties you cover.');
+    await expect(page.getByTestId('enf-properties')).toContainText('No properties are live yet.');
   });
 
   test('a placement: each notice and the actions it offers', async ({ page }) => {

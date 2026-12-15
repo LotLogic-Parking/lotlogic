@@ -127,15 +127,16 @@ test('agentBody: what to fix, first problem first', () => {
   assert.equal(agentBody({}).error, "Enter the agent's name.");
   assert.equal(agentBody({ name: 'Al', email: 'nope', role: 'driver' }).error, 'Enter a valid email address.');
   assert.equal(agentBody({ name: 'Al', email: 'a@b.co', role: 'admin' }).error, 'Pick driver or dispatcher.');
-  assert.equal(agentBody({ name: 'Al', email: 'a@b.co', role: 'driver', property_ids: [] }).error, 'Pick at least one property this driver covers.');
+  // No property is required: every agent boots at any property that isn't paused (owner, 2026-12-15).
+  assert.deepEqual(agentBody({ name: 'Al', email: 'a@b.co', role: 'driver', property_ids: [] }).body.property_ids, []);
 });
 
 test('agentStatus and agentCoverage', () => {
   assert.equal(agentStatus({ has_password: false }).label, 'Invited · no password yet');
   assert.equal(agentStatus({ has_password: true, last_login_at: null }).label, 'Password set · never signed in');
   assert.equal(agentStatus({ has_password: true, last_login_at: '2026-11-15T12:00:00Z' }, NOW).label, 'Signed in 3 h ago');
-  assert.equal(agentCoverage({ role: 'dispatcher', properties: [] }), 'Every property');
-  assert.equal(agentCoverage({ role: 'driver', properties: [{ name: 'A' }, { name: 'B' }] }), 'A, B');
-  assert.equal(agentCoverage({ role: 'driver', properties: [] }), 'No properties: cannot boot anywhere');
+  for (const a of [{ role: 'dispatcher', properties: [] }, { role: 'driver', properties: [{ name: 'A' }] }, { role: 'driver', properties: [] }]) {
+    assert.equal(agentCoverage(a), 'Every property not paused');
+  }
   assert.equal(agentRoleLabel('dispatcher'), 'Dispatcher');
 });
