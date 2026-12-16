@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.177.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { hasSmsConsent, makeSmsGate } from "../_shared/sms_consent.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -133,6 +134,13 @@ serve(async (req) => {
   if (!partner.active) return json({ error: "Tow company inactive" }, 409);
   if (!partner.phone) return json({ error: "Tow company has no phone number" }, 409);
 
+  // SMS consent (Twilio toll-free verification, 2026-12-16): no text without the
+  // partner's own opt-in on record. Checked before the claim so the violation is not
+  // marked dispatched by SMS; the email path is separate and unaffected.
+  if (!(await hasSmsConsent(supabase, partner.phone))) {
+    return json({ error: "no_sms_consent", detail: "Tow company has not opted in to text alerts" }, 409);
+  }
+
   // Atomic claim: flip sms_sent_at NULL→now BEFORE Twilio so two concurrent
   // invocations can't both send. Only the winner (whoever flips it) proceeds.
   const claimTs = new Date().toISOString();
@@ -175,7 +183,7 @@ serve(async (req) => {
   const firstSeenAgo = firstSeen ? humanDuration(now - new Date(firstSeen).getTime()) : "?";
 
   const lines: string[] = [];
-  lines.push(`[TOW] ${property.name || "Property"}`);
+  lines.push(`LotLogic: [TOW] ${property.name || "Property"}`);
   lines.push(`Plate: ${violation.plate_text}`);
   if (property.address) lines.push(`Addr: ${property.address}`);
   lines.push(`First seen: ${formatLocal(firstSeen)} (${firstSeenAgo} ago)`);
@@ -201,12 +209,24 @@ serve(async (req) => {
 
   const mediaUrls = triggerEvent?.image_url ? [triggerEvent.image_url] : [];
 
+  // Re-checked at send time (STOP may have landed since) and decorated: "LotLogic:"
+  // prefix, periodic "Reply STOP to opt out".
+  const allowed = await makeSmsGate(supabase)(partner.phone, message);
+  if (!allowed) {
+    await supabase
+      .from("alpr_violations")
+      .update({ sms_sent_at: null, status: violation.status, dispatched_at: null })
+      .eq("id", violation.id)
+      .eq("sms_sent_at", claimTs);
+    return json({ error: "no_sms_consent" }, 409);
+  }
+
   const twilioRes = await twilioSend({
     accountSid,
     authToken,
     from: fromNumber,
-    to: partner.phone,
-    body: message,
+    to: allowed.to,
+    body: allowed.body,
     mediaUrls,
   });
 
@@ -229,7 +249,7 @@ serve(async (req) => {
       status: "sent",
       to: partner.phone,
       violation_id: violation.id,
-      message_preview: message,
+      message_preview: allowed.body,
       twilio_status: twilioRes.status,
     },
     200,
