@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { apiFetch } from '../lib/api.js';
 import { TodayPanel } from './TodayPanel.jsx';
 import { AdminAuthorizationsTab } from './admin/AdminAuthorizationsTab.jsx';
+import { AdminPhoneLineTab } from './admin/AdminPhoneLineTab.jsx';
 
 // ── Platform-admin console (folded in from admin.html) ────────────
 // Cross-tenant client overview, one-transaction onboarding, and feedback
@@ -253,12 +254,14 @@ export function AdminConsolePage({ user }) {
         {tabBtn('onboard', 'Onboard')}
         {tabBtn('authorizations', 'Authorizations')}
         {tabBtn('feedback', 'Feedback')}
+        {tabBtn('phone', 'Phone line')}
       </div>
       {sub === 'today' && <TodayPanel />}
       {sub === 'clients' && <AdminClientsTab />}
       {sub === 'onboard' && <AdminOnboardTab />}
       {sub === 'authorizations' && <AdminAuthorizationsTab />}
       {sub === 'feedback' && <AdminFeedbackTab />}
+      {sub === 'phone' && <AdminPhoneLineTab />}
     </div>
   );
 }
