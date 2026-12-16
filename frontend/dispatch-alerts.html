@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Dispatch Alert Preferences — LotLogic Enforcement Partners</title>
+  <meta name="theme-color" content="#FFFFFF">
+  <meta name="description" content="LotLogic enforcement partners: choose how to receive verified violation alerts. Dashboard and email alerts are included; text message alerts are optional.">
+  <link rel="canonical" href="https://lotlogicparking.com/dispatch-alerts.html">
+  <meta name="recaptcha-site-key" content="6LdaAb4sAAAAACd5g-pYqnQBWHdvMmGCufwtEQnE">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232563EB'/%3E%3Crect x='9' y='7' width='3.5' height='18' rx='1' fill='%23fff'/%3E%3Crect x='15' y='7' width='3.5' height='18' rx='1' fill='%23BFDBFE'/%3E%3Crect x='21' y='7' width='3.5' height='18' rx='1' fill='%23fff'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Inter+Tight:wght@600;700&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles/brand.css">
+  <link rel="stylesheet" href="/styles/site.css">
+  <link rel="stylesheet" href="/styles/dispatch-alerts.css">
+  <script src="https://www.google.com/recaptcha/api.js?render=6LdaAb4sAAAAACd5g-pYqnQBWHdvMmGCufwtEQnE" async defer></script>
+  <script type="module" src="/dispatch-alerts.js"></script>
+</head>
+<body>
+  <header class="nav">
+    <div class="wrap">
+      <a href="/" class="logo" aria-label="LotLogic home">
+        <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#2563EB"/><rect x="9" y="7" width="3.5" height="18" rx="1" fill="#fff"/><rect x="15" y="7" width="3.5" height="18" rx="1" fill="#BFDBFE"/><rect x="21" y="7" width="3.5" height="18" rx="1" fill="#fff"/></svg>
+        LotLogic
+      </a>
+      <nav class="navlinks" aria-label="Primary">
+        <a href="/services.html" class="hide-sm">Services</a>
+        <a href="/pitch-apartments.html" class="hide-sm">Apartments</a>
+        <a href="/#commercial" class="hide-sm">Commercial</a>
+        <a href="/blog/" class="hide-sm">Blog</a>
+        <a href="/pitch-tow.html" class="btn primary sm">Enforcement partners</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="da">
+    <div class="da-card">
+      <p class="eyebrow">Enforcement partners</p>
+      <h1>Dispatch Alert Preferences</h1>
+      <p class="da-intro">LotLogic sends verified violation alerts to contracted towing and enforcement partners. Every partner can get alerts in the LotLogic dashboard and by email. Text message alerts are optional.</p>
+
+      <form id="prefs" novalidate>
+        <div class="da-field">
+          <label for="full_name">Full name</label>
+          <input id="full_name" name="full_name" type="text" autocomplete="name" required aria-required="true" aria-describedby="full_name-error" maxlength="120">
+          <p class="da-error" id="full_name-error" role="alert"></p>
+        </div>
+
+        <div class="da-field">
+          <label for="company_name">Company name</label>
+          <input id="company_name" name="company_name" type="text" autocomplete="organization" required aria-required="true" aria-describedby="company_name-error" maxlength="160">
+          <p class="da-error" id="company_name-error" role="alert"></p>
+        </div>
+
+        <div class="da-field">
+          <label for="email">Email</label>
+          <input id="email" name="email" type="email" autocomplete="email" required aria-required="true" aria-describedby="email-error" maxlength="254">
+          <p class="da-error" id="email-error" role="alert"></p>
+        </div>
+
+        <div class="da-field">
+          <label for="phone">Mobile number <span class="da-opt">(optional)</span></label>
+          <input id="phone" name="phone" type="tel" autocomplete="tel" inputmode="tel" placeholder="(704) 555-0123" aria-describedby="phone-hint phone-error" maxlength="40">
+          <p class="da-hint" id="phone-hint">Optional. Needed only for text message alerts.</p>
+          <p class="da-error" id="phone-error" role="alert"></p>
+        </div>
+
+        <fieldset class="da-channels">
+          <legend>How to receive alerts</legend>
+
+          <div class="da-channel da-included">
+            <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="10" fill="#DCFCE7"/><path d="M6 10.5l2.5 2.5L14 7.5" fill="none" stroke="#15803D" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <div><b>Dashboard + email</b> <span class="tag ok">Included</span><br><span class="da-sub">Always on for every partner.</span></div>
+          </div>
+
+          <div class="da-channel da-sms">
+            <input id="sms_opt_in" name="sms_opt_in" type="checkbox" value="yes" aria-describedby="sms-disclosure">
+            <label for="sms_opt_in" id="sms-disclosure">Yes, send me tow dispatch alerts by text message from LotLogic LLC at the mobile number above. Message frequency varies with violations at the properties I service (typically 0–10 per day). Message and data rates may apply. Reply HELP for help, STOP to opt out. Consent to receive texts is optional and is not a condition of any agreement, partnership, or service with LotLogic. See our <a href="/terms.html#sms">Terms</a> and <a href="/privacy.html#sms">Privacy Policy</a>.</label>
+          </div>
+        </fieldset>
+
+        <button type="submit" id="submit" class="btn primary">Save preferences</button>
+        <p class="da-status" id="form-status" role="alert"></p>
+        <p class="da-note">You can receive all alerts in the dashboard and by email without opting in to text messages.</p>
+      </form>
+
+      <div id="done" class="da-done" tabindex="-1" hidden>
+        <h2>Preferences saved</h2>
+        <p></p>
+        <p class="da-sub">To change your choice later, submit this form again, turn text alerts off in your dashboard settings, or reply STOP to any LotLogic text.</p>
+      </div>
+
+      <p class="da-help">Questions? Email <a href="mailto:gabriel@lotlogicparking.com">gabriel@lotlogicparking.com</a> or call <a href="tel:+19712957521">(971) 295-7521</a>.</p>
+    </div>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      <div class="top">
+        <div class="brand">
+          <span class="logo"><svg width="28" height="28" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#2563EB"/><rect x="9" y="7" width="3.5" height="18" rx="1" fill="#fff"/><rect x="15" y="7" width="3.5" height="18" rx="1" fill="#BFDBFE"/><rect x="21" y="7" width="3.5" height="18" rx="1" fill="#fff"/></svg>LotLogic</span>
+          <span>LotLogic LLC · NC SOSID 3232134<br>3019 Nevin Place Dr, Charlotte NC 28269</span>
+          <span>Enforcement partner: N Style Towing LLC<br>5224 Rozzelles Ferry Rd, Charlotte NC 28216 · <a href="tel:+17043912788">(704) 391-2788</a></span>
+        </div>
+        <div class="cols">
+          <div class="col"><b>Properties</b><a href="/pitch-apartments.html">Apartments</a><a href="/#commercial">Commercial</a></div>
+          <div class="col"><b>Company</b><a href="/services.html">Services</a><a href="/pitch-tow.html">Enforcement partners</a><a href="/blog/">Blog</a><a href="/#demo">Contact</a><a href="/app">Sign in</a></div>
+          <div class="col"><b>Legal</b><a href="/privacy.html">Privacy</a><a href="/terms.html">Terms</a><a href="/dispatch-alerts.html">SMS Alerts</a></div>
+        </div>
+      </div>
+      <div class="bottom">© 2026 LotLogic LLC · Parking management &amp; enforcement · Charlotte, NC</div>
+    </div>
+  </footer>
+</body>
+</html>
