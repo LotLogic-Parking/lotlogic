@@ -48,6 +48,58 @@ export function streamUrl(pass, id, n) {
   return n == null ? base : `${base}&n=${n}`;
 }
 
+// ── Zoom: on the screen, not the lens ────────────────────────
+// The O-KAM cameras list ONVIF zoom but have no zoom lens: a full-speed zoom-in for 3 s
+// left the picture unchanged (5015 Main, 2026-12-15). So zoom is a scale of the picture
+// on the screen; it shows the 640x360 substream bigger, softer past about 2x.
+// `pan` is how far the picture is shifted, as a fraction of its width/height before
+// scaling (CSS `scale(z) translate(x*100%, y*100%)`): the edge of the picture may never
+// come into view, so each axis stays within ±(z-1)/(2z).
+
+export const ZOOMS = [1, 1.5, 2, 3, 4];
+export const MAX_ZOOM = ZOOMS[ZOOMS.length - 1];
+
+export function clampZoom(z) {
+  return Number.isFinite(z) ? Math.min(MAX_ZOOM, Math.max(1, z)) : 1;
+}
+
+/** The next zoom stop in (+1) or out (-1) from z. */
+export function stepZoom(z, dir) {
+  const cur = clampZoom(z);
+  if (dir > 0) return ZOOMS.find(s => s > cur + 1e-6) ?? MAX_ZOOM;
+  return [...ZOOMS].reverse().find(s => s < cur - 1e-6) ?? 1;
+}
+
+export function clampPan(pan, z) {
+  const lim = (clampZoom(z) - 1) / (2 * clampZoom(z));
+  const c = (v) => Math.min(lim, Math.max(-lim, Number.isFinite(v) ? v : 0)) + 0; // + 0: no -0
+  return { x: c(pan?.x), y: c(pan?.y) };
+}
+
+/** A drag of (dx, dy) pixels on a picture `w` x `h` pixels on screen, zoomed z: the new pan. */
+export function dragPan(pan, dx, dy, w, h, z) {
+  const s = clampZoom(z);
+  return clampPan({ x: (pan?.x || 0) + (w ? dx / (w * s) : 0), y: (pan?.y || 0) + (h ? dy / (h * s) : 0) }, s);
+}
+
+/** The pan that puts a spot of the picture in the middle of the screen at zoom z; fx, fy
+ *  are where it is on the unzoomed picture, from -0.5 (left/top) to 0.5 (right/bottom). */
+export function centerOn(fx, fy, z) {
+  return clampPan({ x: -fx, y: -fy }, z);
+}
+
+/** The CSS transform for a zoom and pan. */
+export function zoomTransform(z, pan) {
+  const s = clampZoom(z);
+  if (s === 1) return 'none';
+  const p = clampPan(pan, s);
+  const pct = (v) => `${Math.round(v * 10000) / 100}%`;
+  return `scale(${s}) translate(${pct(p.x)}, ${pct(p.y)})`;
+}
+
+/** "2×", "1.5×": how the zoom reads on the button. */
+export const zoomLabel = (z) => `${Math.round(clampZoom(z) * 10) / 10}×`;
+
 /** The cameras at one property, in the runner's order. */
 export function atProperty(cameras, propertyId) {
   return propertyId ? (cameras || []).filter(c => c.property_id === propertyId) : [];
