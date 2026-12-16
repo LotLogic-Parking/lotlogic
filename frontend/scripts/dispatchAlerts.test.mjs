@@ -110,3 +110,10 @@ test('every page with a Privacy/Terms footer also links SMS Alerts', () => {
     assert.ok(readFileSync(p, 'utf8').includes(legal + '<a href="/dispatch-alerts.html">SMS Alerts</a>'), p);
   }
 });
+
+test('the dashboard toggle is off by default and shows the same disclosure', () => {
+  const jsx = readFileSync(path.join(ROOT, 'src/pages/account/SmsAlertsSection.jsx'), 'utf8');
+  assert.match(jsx, /useState\(false\)/);
+  const p = jsx.match(/<p id="sms-alerts-disclosure"[^>]*>([\s\S]*?)<\/p>/)[1];
+  assert.equal(textOf(p), SMS_DISCLOSURE);
+});

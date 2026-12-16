@@ -9,6 +9,7 @@ import { AddPropertyForm } from '../ui/AddPropertyForm.jsx';
 import { Sheet } from '../ui/Sheet.jsx';
 import { SlackSection } from './account/SlackSection.jsx';
 import { PartnerTeamSection } from './account/PartnerTeamSection.jsx';
+import { SmsAlertsSection } from './account/SmsAlertsSection.jsx';
 import { isTruck } from '../lib/partnerTeam.js';
 import { passwordError, PASSWORD_MIN } from '../lib/signupValidation.js';
 
@@ -348,6 +349,10 @@ export function AccountPage({ user, isImpersonating, onLogout, autoRefresh, setA
 
       {/* The tow company's Team (spec 2026-10-18-tow-company-team §1.4), next
           to Slack. Hides itself when `/partner/team` 404s. */}
+      {/* Text message alerts: the partner's own SMS opt-in, OFF by default (Twilio
+          toll-free verification, 2026-12-16). Not shown while an admin views as the partner. */}
+      {!isOwner && !isImpersonating && <SmsAlertsSection />}
+
       {!isOwner && <PartnerTeamSection user={user} />}
 
       {/* Slack: Connect Slack + Slack people (spec §5.7, §6.1). Hides itself
