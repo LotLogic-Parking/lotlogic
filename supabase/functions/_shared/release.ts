@@ -1,6 +1,6 @@
-// The release of liability a motorist signs before a boot comes off, shared by boot-portal (cash, signed on the agent's
-// phone) and boot-pay (card, signed on the QR pay page before checkout). Pure, so release.test.ts covers the wording.
-// frontend/src/agent/logic.js mirrors cashReleaseText; boot-release/index.html shows cardReleaseText as boot-pay
+// What a motorist agrees to before a boot comes off: boot-portal's cash release (signed on the agent's phone) and
+// boot-pay's card Terms and Services (ticked on the QR pay page before checkout). Pure, so release.test.ts covers the
+// wording. frontend/src/agent/logic.js mirrors cashReleaseText; boot-release/index.html shows cardTermsText as boot-pay
 // returns it. DRAFT: pending review by LotLogic's counsel. Change any wording only together with RELEASE_VERSION:
 // every stored release carries the version it was signed under.
 
@@ -24,14 +24,19 @@ export function cashReleaseText(
     `inspected the vehicle and its wheel. ${LIABILITY} (Release ${RELEASE_VERSION})`;
 }
 
+/** Version of the card Terms and Services; versioned apart from the cash release, which is unchanged. */
+export const CARD_TERMS_VERSION = "draft-2026-12-16.1";
+
 /**
- * Card payment on the pay page: signed before checkout. The plate is the masked one the public page shows, so the
- * stored text is exactly what the motorist read. The time is not in the text: motorist_release_at records it.
+ * Card payment on the pay page: the "Terms and Services" the motorist ticks before checkout (no name, no signature;
+ * owner, 2026-12-16). The plate is the masked one the public page shows, so the stored text is exactly what the
+ * motorist read. The time is not in the text: motorist_release_at records it.
  */
-export function cardReleaseText(r: { name: string; feeCents: number; plate: string; bootNumber?: string | null }): string {
-  return `I, ${r.name}, agree to pay ${dollars(r.feeCents)} by card to have ${theBoot(r.bootNumber)} removed from the vehicle ` +
-    `with plate ${r.plate}. I understand a LotLogic agent will come and remove the boot once I have paid, and I will ` +
-    `inspect the vehicle and its wheel when it is removed. ${LIABILITY} (Release ${RELEASE_VERSION})`;
+export function cardTermsText(r: { feeCents: number; plate: string; bootNumber?: string | null }): string {
+  return `By ticking this box and paying, I agree to pay ${dollars(r.feeCents)} by card to have ${theBoot(r.bootNumber)} ` +
+    `removed from the vehicle with plate ${r.plate}. I understand a LotLogic agent will come and remove the boot once I ` +
+    `have paid, and I will inspect the vehicle and its wheel when it is removed. ${LIABILITY} ` +
+    `(Terms and Services ${CARD_TERMS_VERSION})`;
 }
 
 /** The motorist's printed name, tidied; "" when too short to be a name. */

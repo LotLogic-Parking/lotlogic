@@ -5,9 +5,10 @@ boots are not registered. The motorist types the plate of the booted car and the
 
 - One static file, `index.html`, with no build step. Its API is the `boot-pay` edge function
   (`supabase/functions/boot-pay/index.ts`).
-- Flow: enter the plate → read the release of liability (`_shared/release.ts` `cardReleaseText`), print a name, sign,
-  tick "I agree" → **Pay now** (Square checkout) → back here: "An agent is on the way" → "The boot has been removed".
-  boot-pay refuses checkout until the release is signed on this page.
+- Flow: enter the plate → read the **Terms and Services** (`_shared/release.ts` `cardTermsText`) and tick "I agree to
+  the Terms and Services" (no name, no signature) → **Pay now** (Square checkout) → back here: "An agent is on the way" →
+  "The boot has been removed". The tick goes with the checkout request (`agree: true`); boot-pay records it and refuses
+  checkout without it.
 - It is its own Vercel project, `boot-release` (team `gabebs1-2452s-projects`), not part of the dashboard's `lotlogic`
   project, so the sticker URL stays short. It is **not** deployed by merging to `main`: deploy this folder to that
   project after each change (Vercel CLI from the repo root, `vercel deploy --prod`, linked to `boot-release`: the
