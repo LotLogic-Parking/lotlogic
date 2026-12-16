@@ -31,9 +31,8 @@ label{font-weight:800;font-size:13px;letter-spacing:.14em}
 .hint{margin:0;color:var(--mute);font-size:15px;line-height:1.45}
 .big{font-family:var(--mono);font-weight:700;font-size:30px;letter-spacing:.18em;text-align:center;text-transform:uppercase;
   width:100%;padding:14px 0 14px .18em;border:3px solid var(--ink);border-radius:12px;background:var(--paper);color:var(--ink);outline:none}
-.big:focus-visible,.text:focus-visible{border-color:var(--brand);box-shadow:0 0 0 4px rgba(11,13,16,.18)}
+.big:focus-visible{border-color:var(--brand);box-shadow:0 0 0 4px rgba(11,13,16,.18)}
 .big[aria-invalid="true"]{border-color:var(--bad)}
-.text{font:inherit;font-size:18px;font-weight:600;width:100%;padding:12px 14px;border:2px solid var(--ink);border-radius:10px;outline:none}
 .err{margin:0;color:var(--bad);font-weight:600;font-size:15px;min-height:1.4em}
 button{font:inherit;font-weight:700;font-size:18px;border-radius:12px;padding:16px 18px;cursor:pointer;border:2px solid var(--brand)}
 button:focus-visible{outline:3px solid var(--brand);outline-offset:3px}
@@ -41,8 +40,6 @@ button:focus-visible{outline:3px solid var(--brand);outline-offset:3px}
 .primary:hover:not(:disabled){background:var(--brand-deep);border-color:var(--brand-deep)}
 .primary:disabled{background:#B9BEC7;border-color:#B9BEC7;cursor:not-allowed}
 .ghost{background:var(--paper);color:var(--brand)}
-.quiet{background:none;border:0;padding:6px 0;color:var(--brand);font-size:15px;font-weight:700;text-decoration:underline;text-underline-offset:3px;align-self:flex-start}
-.quiet:disabled{color:var(--mute);text-decoration:none;cursor:default}
 .card{background:var(--tint);border:1px solid #E1E4E8;border-left:6px solid var(--brand);border-radius:12px;padding:18px}
 .card.good{background:var(--good-tint);border-color:#ABEFC6;border-left-color:var(--good)}
 .card small{display:block;font-weight:800;font-size:12px;letter-spacing:.16em;color:var(--brand)}
@@ -57,12 +54,8 @@ dd.mono{font-family:var(--mono);letter-spacing:.08em}
 .fee span{font-weight:700;color:var(--mute)}
 .fee b{font-family:var(--grotesk);font-size:36px;letter-spacing:-.02em}
 .release{margin:0;padding:14px;border:1px solid var(--line);border-radius:10px;background:var(--tint);font-size:15px;line-height:1.5}
-.pad{position:relative;border:2px dashed var(--line);border-radius:10px;background:var(--paper);height:160px;touch-action:none}
-.pad canvas{position:absolute;inset:0;width:100%;height:100%;border-radius:10px}
-.pad .ph{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--mute);font-size:15px;pointer-events:none}
 .check{display:flex;gap:10px;align-items:flex-start;font-weight:600;font-size:15px;letter-spacing:0;line-height:1.4}
 .check input{width:22px;height:22px;margin:0;flex:0 0 auto}
-.signed{margin:0;font-weight:700;color:var(--good)}
 .small{margin:0;color:var(--mute);font-size:14px;line-height:1.45}
 @media (prefers-reduced-motion:no-preference){.step{animation:in .18s ease-out}@keyframes in{from{opacity:.4;transform:translateY(4px)}}}
 </style>
@@ -97,26 +90,14 @@ dd.mono{font-family:var(--mono);letter-spacing:.08em}
       <p id="cardText" hidden></p>
     </div>
 
-    <!-- 2a. sign the release of liability: required before paying by card -->
-    <form id="signBox" class="step" novalidate hidden>
-      <label>RELEASE OF LIABILITY</label>
-      <p class="hint">Read this, print your name and sign before you pay.</p>
-      <p id="releaseText" class="release" data-testid="release-text"></p>
-      <label for="name">YOUR FULL NAME</label>
-      <input id="name" class="text" name="name" autocomplete="name" autocapitalize="words" spellcheck="false">
-      <label>SIGN BELOW</label>
-      <div class="pad"><canvas id="pad" aria-label="Signature pad. Sign with your finger."></canvas><div id="padPh" class="ph">Sign here with your finger</div></div>
-      <button id="clearSig" class="quiet" type="button" disabled>Clear signature</button>
-      <label class="check"><input id="agree" type="checkbox"> I have read the release and agree to it.</label>
-      <p id="signErr" class="err" role="alert"></p>
-      <button id="sign" class="primary" type="submit" disabled>Sign and continue</button>
-    </form>
-
+    <!-- 2a. the Terms and Services, ticked, then payment by card -->
     <div id="payBox" class="step" hidden>
-      <p id="signedLine" class="signed"></p>
+      <label>TERMS AND SERVICES</label>
+      <p id="releaseText" class="release" data-testid="release-text"></p>
+      <label class="check"><input id="agree" type="checkbox"> I agree to the Terms and Services.</label>
       <div class="fee"><span>Boot fee</span><b id="fee"></b></div>
       <p class="small">Card, Apple Pay or Google Pay through Square. You'll come back here after paying. Once you have paid, a LotLogic agent comes to remove the boot.</p>
-      <button id="pay" class="primary" type="button">Pay now</button>
+      <button id="pay" class="primary" type="button" disabled>Pay now</button>
       <p id="payErr" class="err" role="alert"></p>
     </div>
 
@@ -131,12 +112,11 @@ const BOOT_PAY = 'https://nzdkoouoaedbbccraoti.supabase.co/functions/v1/boot-pay
 const POLL_MS = 5000;
 
 const $ = id => document.getElementById(id);
-const plateIn = $('plate'), nameIn = $('name');
+const plateIn = $('plate');
 let current = null;   // the id of the placement being shown
 let view = null;      // the last GET answer for it
 let timer = null;
 let paidReturn = false;
-let signature = null; // PNG data URL from the pad
 
 const cleanPlate = v => String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10);
 const money = (cents, cur) => (cents / 100).toLocaleString('en-US', { style: 'currency', currency: cur || 'USD' });
@@ -187,7 +167,7 @@ function render() {
   const card = $('card');
   const phone = v.company && v.company.phone;
   $('help').textContent = phone ? `Questions? Call ${phone}.` : '';
-  $('signBox').hidden = true; $('payBox').hidden = true;
+  $('payBox').hidden = true;
   $('vPlate').textContent = v.plate;
   $('vVehicle').textContent = v.vehicle || ''; $('vVehicle').hidden = $('vVehicleL').hidden = !v.vehicle;
   $('vProp').textContent = v.property || ''; $('vProp').hidden = $('vPropL').hidden = !v.property;
@@ -205,12 +185,8 @@ function render() {
     $('cardTitle').textContent = 'Pay to release the boot';
     $('fee').textContent = money(v.fee_cents, v.currency);
     stopPoll();
-    if (v.release && v.release.signed) {
-      $('signedLine').textContent = `Release signed by ${v.release.signed_name}.`;
-      $('payBox').hidden = false;
-    } else {
-      $('signBox').hidden = false; showRelease(); sizePad();
-    }
+    $('releaseText').textContent = (v.terms && v.terms.text) || '';
+    $('payBox').hidden = false; payReady();
     return;
   }
   if (v.status === 'release_authorized') {
@@ -235,74 +211,21 @@ function startPoll() {
 }
 function stopPoll() { if (timer) { clearInterval(timer); timer = null; } }
 
-// ── 2a. the release ─────────────────────────────────────
-function showRelease() {
-  const n = nameIn.value.trim().replace(/\s+/g, ' ');
-  $('releaseText').textContent = (view.release && view.release.text || '').replace('{name}', n || '[your name]');
-  signReady();
-}
-function signReady() {
-  $('sign').disabled = !(nameIn.value.trim().length >= 2 && signature && $('agree').checked);
-}
-nameIn.addEventListener('input', showRelease);
-$('agree').addEventListener('change', signReady);
+// ── 2a. Terms and Services, then pay ────────────────────
+// Ticking the box is the agreement: boot-pay records it with the checkout request and refuses checkout without it.
+function payReady() { $('pay').disabled = !$('agree').checked; }
+$('agree').addEventListener('change', payReady);
 
-const pad = $('pad');
-const pen = { down: false, last: null, strokes: 0 };
-function sizePad() {
-  const r = pad.getBoundingClientRect(); const dpr = window.devicePixelRatio || 1;
-  if (!r.width) return;
-  pad.width = Math.round(r.width * dpr); pad.height = Math.round(r.height * dpr);
-  const ctx = pad.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.lineWidth = 2.6; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = '#0B0D10';
-  clearSig();
-}
-function clearSig() {
-  pad.getContext('2d').clearRect(0, 0, pad.width, pad.height);
-  pen.strokes = 0; signature = null; $('padPh').hidden = false; $('clearSig').disabled = true; signReady();
-}
-const pt = e => { const b = pad.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
-pad.addEventListener('pointerdown', e => { pen.down = true; pen.last = pt(e); pad.setPointerCapture?.(e.pointerId); $('padPh').hidden = true; });
-pad.addEventListener('pointermove', e => {
-  if (!pen.down) return;
-  const ctx = pad.getContext('2d'); const p = pt(e);
-  ctx.beginPath(); ctx.moveTo(pen.last[0], pen.last[1]); ctx.lineTo(p[0], p[1]); ctx.stroke();
-  pen.last = p; pen.strokes += 1;
-});
-const up = () => {
-  if (!pen.down) return;
-  pen.down = false;
-  if (pen.strokes < 3) return;           // a tap is not a signature
-  signature = pad.toDataURL('image/png'); $('clearSig').disabled = false; signReady();
-};
-pad.addEventListener('pointerup', up); pad.addEventListener('pointercancel', up);
-$('clearSig').addEventListener('click', clearSig);
-window.addEventListener('resize', () => { if (!$('signBox').hidden && !signature) sizePad(); });
-
-$('signBox').addEventListener('submit', async e => {
-  e.preventDefault();
-  if ($('sign').disabled) return;
-  const btn = $('sign'); btn.disabled = true; btn.textContent = 'Saving…'; $('signErr').textContent = '';
-  try {
-    await post({ d: current, action: 'sign', name: nameIn.value.trim(), signature });
-    view = await reload(); render();
-  } catch (err) {
-    $('signErr').textContent = err.code === 'nothing_to_sign' ? 'This boot has nothing left to pay.' : (err.message && !/^HTTP/.test(err.message) ? err.message : "We couldn't save your signature. Try again.");
-    btn.disabled = false;
-  } finally { btn.textContent = 'Sign and continue'; }
-});
-
-// ── 2b. pay ─────────────────────────────────────────────
 $('pay').addEventListener('click', async () => {
+  if (!$('agree').checked) return;
   const btn = $('pay'); btn.disabled = true; btn.textContent = 'Opening checkout…'; $('payErr').textContent = '';
   try {
-    const r = await post({ d: current, action: 'checkout' });
+    const r = await post({ d: current, action: 'checkout', agree: true });
     location.href = r.checkout_url;
   } catch (e) {
     if (e.code === 'already_paid') { paidReturn = true; load('d=' + current, false); return; }
-    if (e.code === 'release_required') { load('d=' + current, false); return; }
-    $('payErr').textContent = "We couldn't open checkout. Try again in a moment.";
-    btn.disabled = false; btn.textContent = 'Pay now';
+    $('payErr').textContent = e.code === 'terms_required' ? 'Tick the box to agree to the Terms and Services.' : "We couldn't open checkout. Try again in a moment.";
+    btn.textContent = 'Pay now'; payReady();
   }
 });
 

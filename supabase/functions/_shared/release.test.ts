@@ -1,5 +1,5 @@
 import { assertEquals, assertMatch } from "https://deno.land/std@0.224.0/assert/mod.ts";
-import { cardReleaseText, cashReleaseText, cleanName, RELEASE_VERSION } from "./release.ts";
+import { CARD_TERMS_VERSION, cardTermsText, cashReleaseText, cleanName, RELEASE_VERSION } from "./release.ts";
 
 Deno.test("cashReleaseText names the payer, amount, agent, boot, plate, Charlotte time and version", () => {
   const t = cashReleaseText({
@@ -11,11 +11,12 @@ Deno.test("cashReleaseText names the payer, amount, agent, boot, plate, Charlott
   assertMatch(t, new RegExp(`\\(Release ${RELEASE_VERSION}\\)$`));
 });
 
-Deno.test("cardReleaseText: fee, the boot (no number), the plate as given, no time, version", () => {
-  const t = cardReleaseText({ name: "Jane Doe", feeCents: 25000, plate: "AB•••34" });
-  assertMatch(t, /^I, Jane Doe, agree to pay \$250\.00 by card to have the boot removed from the vehicle with plate AB•••34\./);
+Deno.test("cardTermsText: no name, fee, the boot (no number), the plate as given, no time, Terms version", () => {
+  const t = cardTermsText({ feeCents: 25000, plate: "AB•••34" });
+  assertMatch(t, /^By ticking this box and paying, I agree to pay \$250\.00 by card to have the boot removed from the vehicle with plate AB•••34\./);
   assertMatch(t, /a LotLogic agent will come and remove the boot once I have paid/);
-  assertMatch(t, new RegExp(`\\(Release ${RELEASE_VERSION}\\)$`));
+  assertMatch(t, /I release LotLogic, its agents and the property from any claim of damage/);
+  assertMatch(t, new RegExp(`\\(Terms and Services ${CARD_TERMS_VERSION}\\)$`));
 });
 
 Deno.test("cleanName: trimmed, single spaces, at least 2 characters", () => {
