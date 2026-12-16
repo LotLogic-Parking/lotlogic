@@ -299,3 +299,87 @@ test.describe('Live cameras @desktop-only', () => {
     await expect(page.getByTestId('enf-live-cameras')).toHaveCount(0);
   });
 });
+
+// Owner, 2026-12-15: "I want a full screen mode on these cams and the zoom function". The cameras have no
+// zoom lens (lib/cameras.js), so zoom scales the picture on the screen: + / -, the level (back to 1x), a
+// double tap, a pinch, and a drag to look around while zoomed. Full screen covers the window.
+test.describe('Camera full screen and zoom', () => {
+  const layer = (page: Page) => page.getByTestId('camera-zoom-layer');
+  const frame = (page: Page) => page.locator('.cam-frame');
+  const openCams = async (page: Page) => {
+    const opened = await open(page, 'agent', '/app');
+    await page.getByTestId('enf-live-cameras').click({ timeout: 30_000 });
+    await expect(live(page)).toBeVisible({ timeout: 30_000 });
+    return opened;
+  };
+
+  test('zoom by the buttons, a double click and a drag @desktop-only', async ({ page }) => {
+    const { rn } = await openCams(page);
+    const level = page.getByTestId('camera-zoom-level');
+    await expect(level).toHaveText('1×');
+    await expect(page.getByTestId('camera-zoom-out')).toBeDisabled();
+    await page.getByTestId('camera-zoom-in').click();
+    await expect(level).toHaveText('1.5×');
+    await expect(layer(page)).toHaveAttribute('style', /scale\(1\.5\)/);
+    for (const want of ['2×', '3×', '4×']) {
+      await page.getByTestId('camera-zoom-in').click();
+      await expect(level).toHaveText(want);
+    }
+    await expect(page.getByTestId('camera-zoom-in')).toBeDisabled();
+    await page.getByTestId('camera-zoom-out').click();
+    await expect(level).toHaveText('3×');
+    // The level button goes back to the whole picture.
+    await level.click();
+    await expect(level).toHaveText('1×');
+    await expect(layer(page)).toHaveAttribute('style', /transform: none/);
+
+    // Double click on the middle: 2x on that spot; drag to look left; double click again: whole picture.
+    const box = (await frame(page).boundingBox())!;
+    const cx = box.x + box.width / 2, cy = box.y + box.height / 2;
+    await page.mouse.dblclick(cx, cy);
+    await expect(level).toHaveText('2×');
+    await expect(layer(page)).toHaveAttribute('style', /scale\(2\) translate\(0%, 0%\)/);
+    await page.mouse.move(cx, cy);
+    await page.mouse.down();
+    await page.mouse.move(cx + box.width / 2, cy, { steps: 5 });
+    await page.mouse.up();
+    // Dragged right as far as it goes: the picture's left edge, never past it.
+    await expect(layer(page)).toHaveAttribute('style', /scale\(2\) translate\(25%, 0%\)/);
+    await page.mouse.dblclick(cx, cy);
+    await expect(level).toHaveText('1×');
+    expect(rn.moves).toEqual([]); // zooming never moves the camera
+  });
+
+  test('full screen covers the window, still steps the camera, and closes', async ({ page }) => {
+    const { rn } = await openCams(page);
+    const view = page.getByTestId('camera-view');
+    await page.getByTestId('camera-full').click();
+    await expect(view).toHaveClass(/is-full/);
+    await expect(page.getByRole('dialog', { name: /full screen/ })).toBeVisible();
+    const vp = page.viewportSize()!;
+    const box = (await view.boundingBox())!;
+    expect(Math.round(box.width)).toBe(vp.width);
+    expect(Math.round(box.height)).toBe(vp.height);
+    // The picture stays 16:9 and as wide as fits.
+    const pic = (await layer(page).boundingBox())!;
+    expect(Math.abs(pic.width / pic.height - 16 / 9)).toBeLessThan(0.02);
+    expect(Math.round(Math.min(pic.width, vp.width))).toBe(Math.round(pic.width));
+
+    await page.getByTestId('ptz-right').click();
+    await expect.poll(() => rn.moves.length).toBe(1);
+    await page.getByTestId('camera-zoom-in').click();
+    await expect(page.getByTestId('camera-zoom-level')).toHaveText('1.5×');
+
+    await page.getByRole('button', { name: 'Exit full screen' }).click();
+    await expect(view).not.toHaveClass(/is-full/);
+    await expect(live(page)).toBeVisible();
+  });
+
+  test('Escape leaves full screen @desktop-only', async ({ page }) => {
+    await openCams(page);
+    await page.getByTestId('camera-full').click();
+    await expect(page.getByTestId('camera-view')).toHaveClass(/is-full/);
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('camera-view')).not.toHaveClass(/is-full/);
+  });
+});
