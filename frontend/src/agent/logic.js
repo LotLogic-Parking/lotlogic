@@ -1,5 +1,5 @@
 // The boot agent's rules, used by the dashboard's Enforcement tab
-// (pages/EnforcementPage.jsx: the placement page and the four-step "Boot a car"), with
+// (pages/EnforcementPage.jsx: the placement page and "Boot a car"), with
 // no DOM and no network, so `scripts/agentLogic.test.mjs` can cover them. They
 // came from Victor's /agent screen, which now redirects to /app. LotLogic fields
 // keyed boots only: ordinary numbered boots opened with their key, with no
@@ -141,22 +141,31 @@ export function placementActions(p) {
   ];
 }
 
-// ── boot a car: 4 steps ────────────────────────────────────────────────────
-export const STEP_NAMES = ['Where', 'Vehicle', 'Photo', 'Sign'];
+// ── boot a car: one page, then sign ────────────────────────────────────────
+// Owner, 2026-12-18: property, place the boot, two photos on the same page (the plate; then the boot on the car with
+// the sticker on the window), submit, then sign as the confirmation. The plate, state and car are read from the plate
+// photo (boot-portal read-plate): the agent checks them and types only what could not be read.
 /** boot_deployments.boot_number: 1 to 20 characters (migration 20261214160000). */
 export const BOOT_NUMBER_MAX = 20;
 
-/** The one placement photo (POST /photo-url kind "lock"): the whole car with the boot on the wheel. */
+/** The first photo (POST /photo-url kind "plate"), read for the plate and the car. */
+export const PLATE_PHOTO = {
+  label: 'Photo of the plate',
+  hint: 'Close up, the whole plate in the frame',
+  missing: 'photo of the plate',
+};
+/** The placement photo (kind "lock"): the whole car with the boot on the wheel and the sticker on the window. */
 export const PLACEMENT_PHOTO = {
-  label: 'Wide photo of the boot on the car',
-  hint: 'Step back: the whole car, with the boot on the wheel and its number in view',
-  missing: 'wide photo of the boot on the car',
+  label: 'Boot on the car, sticker on the window',
+  hint: 'Step back: the whole car, the boot on the wheel and the sticker on the window',
+  missing: 'photo of the boot on the car',
 };
 
 export function newPlacement() {
   return {
-    step: 1, property_id: '', plate: '', plate_state: 'NC', make: '', model: '', color: '', spot: '', notes: '',
-    boot_number: '', photo_path: '', photo_preview: '', signed_name: '', signature: null, signed_at: null, resign: false,
+    stage: 'form', property_id: '', plate: '', plate_state: 'NC', make: '', model: '', color: '', spot: '', notes: '',
+    boot_number: '', plate_photo_path: '', plate_photo_preview: '', plate_read: '', photo_path: '', photo_preview: '',
+    signed_name: '', signature: null, signed_at: null, resign: false,
   };
 }
 
@@ -167,7 +176,7 @@ export function cleanBootNumber(v) {
 
 /** The fields a signature vouches for. Changing any of them after signing clears the signature. */
 export const SIGNED_FIELDS = ['property_id', 'plate', 'plate_state', 'make', 'model', 'color', 'spot', 'notes', 'boot_number',
-  'photo_path', 'signed_name'];
+  'plate_photo_path', 'photo_path', 'signed_name'];
 
 /** The placement with one field changed. A changed signed field clears the signature, and the page asks again. */
 export function editPlacement(f, key, value) {
@@ -181,36 +190,53 @@ export function signPlacement(f, pngDataUrl, at = new Date().toISOString()) {
 }
 
 /**
- * What still stops a step from going on, in words for "Still needed: …".
- * ctx: {properties}. The boot number is optional: keyed boots are not registered.
+ * The plate photo's read (boot-portal read-plate `read`) put into the form: the plate, its state and the car. What
+ * could not be read keeps what is there. `plate_read` keeps the reader's plate, so the record shows a correction.
  */
-export function stepMissing(f, step, ctx = {}) {
+export function applyPlateRead(f, read) {
+  const r = read || {};
+  const plate = normPlate(r.plate);
+  let next = { ...f, plate_read: plate };
+  for (const [k, v] of [['plate', plate], ['plate_state', String(r.state || '').toUpperCase()], ['make', r.make], ['model', r.model], ['color', r.color]]) {
+    if (v) next = editPlacement(next, k, v);
+  }
+  return next;
+}
+
+/** "White Toyota Camry", or "" when nothing is known about the car. */
+export function vehicleLine(f) {
+  return [f?.color, f?.make, f?.model].map((x) => String(x || '').trim()).filter(Boolean).join(' ');
+}
+
+/**
+ * What still stops Submit, in words for "Still needed: …". ctx: {properties}. The boot number is optional: keyed boots
+ * are not registered. The plate is asked for only once its photo is in (it is read from it).
+ */
+export function placementMissing(f, ctx = {}) {
   const m = [];
-  // A paused property does not stop a step. boot-portal lock() decides: it
-  // accepts a boot of a car LotLogic texted the drivers to boot before the
-  // pause started (spec Part 3; pause_gate.ts dispatchedBeforePause), which
-  // this screen cannot see, and refuses any other. bootPauseNotice warns first.
-  if (step === 1) {
-    if (!(ctx.properties || []).length) m.push('a property assigned to you (ask LotLogic)');
-    else if (!f.property_id) m.push('property');
-  }
-  if (step === 2) {
-    if (normPlate(f.plate).length < 2) m.push('plate');
-    if (!/^[A-Z]{2}$/.test(String(f.plate_state || '').trim().toUpperCase())) m.push('plate state');
-  }
-  if (step === 3) {
-    if (!f.photo_path) m.push(PLACEMENT_PHOTO.missing);
-  }
-  if (step === 4) {
-    if (String(f.signed_name || '').trim().length < 2) m.push('your full name');
-    if (!f.signature) m.push('signature');
-  }
+  // A paused property does not stop the page. boot-portal lock() decides: it accepts a boot of a car LotLogic texted
+  // the drivers to boot before the pause started (spec Part 3; pause_gate.ts dispatchedBeforePause), which this
+  // screen cannot see, and refuses any other. bootPauseNotice warns first.
+  if (!(ctx.properties || []).length) m.push('a property assigned to you (ask LotLogic)');
+  else if (!f.property_id) m.push('property');
+  if (!f.plate_photo_path) m.push(PLATE_PHOTO.missing);
+  else if (normPlate(f.plate).length < 2) m.push('plate');
+  if (!/^[A-Z]{2}$/.test(String(f.plate_state || '').trim().toUpperCase())) m.push('plate state');
+  if (!f.photo_path) m.push(PLACEMENT_PHOTO.missing);
+  return m;
+}
+
+/** What still stops Sign and place. */
+export function signMissing(f) {
+  const m = [];
+  if (String(f.signed_name || '').trim().length < 2) m.push('your full name');
+  if (!f.signature) m.push('signature');
   return m;
 }
 
 /**
- * The enforcement pause at the property picked in step 1, said before the
- * photo and the signature (spec 2026-11-16 Part 3). boot-portal GET
+ * The enforcement pause at the property picked, said before the
+ * photos and the signature (spec 2026-11-16 Part 3). boot-portal GET
  * /properties gives each property `paused_until` (the running pause's end,
  * ISO, or null), or, when it could not read the pauses, no field and a
  * top-level `pauses_unknown: true`. The server refuses a lock at a paused
@@ -294,6 +320,8 @@ export function lockBody(f, signaturePath, pos = {}) {
     plate_state: String(f.plate_state || '').trim().toUpperCase().slice(0, 4) || undefined,
     property_id: f.property_id || undefined,
     boot_number: cleanBootNumber(f.boot_number) || undefined,
+    plate_photo_path: f.plate_photo_path || undefined,
+    plate_read: f.plate_read || undefined,
     photo_path: f.photo_path,
     signature_path: signaturePath,
     signed_name: String(f.signed_name || '').trim(),

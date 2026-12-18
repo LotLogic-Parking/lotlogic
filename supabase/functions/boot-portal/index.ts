@@ -10,12 +10,16 @@
 //   GET  /boot-portal/placements                                -> boots on cars now, and those taken off in the last 24 h
 //   GET  /boot-portal/placement?id=                             -> one placement, with the evidence
 //   GET  /boot-portal/properties                                -> properties I can boot at
-//   POST /boot-portal/photo-url    {content_type, kind, deployment_id?} -> signed upload URL. kind lock | signature: for a
-//                                   new placement (no deployment_id); motorist | emergency: for an existing one
-//   POST /boot-portal/lock         {plate_text, plate_state?, property_id?, boot_number?, photo_path, signature_path,
-//                                   signed_name, vehicle_*?, lat?, lon?, accuracy_m?, notes?}  -> place a boot: one wide
-//                                   photo of the boot on the car, the plate typed in, the agent's signed attestation, and
-//                                   the number on the boot if they typed it. One open placement per plate.
+//   POST /boot-portal/photo-url    {content_type, kind, deployment_id?} -> signed upload URL. kind plate | lock | signature:
+//                                   for a new placement (no deployment_id); motorist | emergency: for an existing one
+//   POST /boot-portal/read-plate   {photo_path}  -> the plate photo read by Plate Recognizer (plate_read.ts): {read: {plate,
+//                                   state, make, model, color}}, all null when nothing could be read (the agent types it)
+//   POST /boot-portal/lock         {plate_text, plate_state?, property_id?, boot_number?, plate_photo_path?, plate_read?,
+//                                   photo_path, signature_path, signed_name, vehicle_*?, lat?, lon?, accuracy_m?, notes?}
+//                                   -> place a boot: the photo of the plate, one wide photo of the boot on the car with the
+//                                   sticker on the window, the plate (read from the photo, checked by the agent), the
+//                                   agent's signed attestation, and the number on the boot if they typed it. One open
+//                                   placement per plate.
 //   POST /boot-portal/unlock       {deployment_id, waive: true, note}  -> admin/dispatch: release without payment
 //   POST /boot-portal/cash         {deployment_id, amount_cents, motorist_name, signature_path, lat?, lon?, accuracy_m?}
 //                                   -> any agent of the company: the motorist paid them in cash and signed the release
@@ -58,6 +62,7 @@ import { refuseIfPaused } from "./lock_pause.ts";
 import { cameraPass } from "./cameras.ts";
 import { dntNote, dntPlate, refuseIfDoNotTow, type DntReads } from "./do_not_tow.ts";
 import { readPauses } from "../_shared/pause.ts";
+import { NO_READ, readPlate } from "./plate_read.ts";
 
 const SESSION_H = 12;
 // bcrypt of a random string: compared against when the email is unknown, so timing doesn't reveal accounts.
@@ -69,6 +74,7 @@ type Me = {
 };
 const ADMIN_EMAILS = adminEmails(Deno.env.get("BOOT_ADMIN_EMAILS"));
 const DASHBOARD_API = (Deno.env.get("LOTLOGIC_API_URL") ?? DEFAULT_DASHBOARD_API).replace(/\/+$/, "");
+const PR_TOKEN = Deno.env.get("PLATE_RECOGNIZER_TOKEN") ?? "";
 /** Who did it, for the audit details: the admin's email when there is no member id to point at. */
 const by = (me: Me) => (me.lotlogic ? { admin_email: me.email } : {});
 
@@ -98,6 +104,7 @@ Deno.serve(async (req) => {
         return json({ ok: true });
       }
       if (route === "photo-url") return json(await photoUrl(db, me, body));
+      if (route === "read-plate") return json(await readPlatePhoto(db, me, body));
       if (route === "lock") return json(await lock(db, me, body));
       if (route === "unlock") return json(await unlock(db, me, body));
       if (route === "cash") return json(await cash(db, me, body));
@@ -352,8 +359,9 @@ async function listPlacements(db: SupabaseClient, me: Me) {
 
 async function placementDetail(db: SupabaseClient, me: Me, id: string | null) {
   const dep = await myPlacement(db, me, id);
-  const [photo_url, signature_url, motorist_signature_url] = await Promise.all([
-    signedRead(db, dep.lock_photo_url), signedRead(db, dep.driver_signature_path), signedRead(db, dep.motorist_release_signature_path),
+  const [photo_url, plate_photo_url, signature_url, motorist_signature_url] = await Promise.all([
+    signedRead(db, dep.lock_photo_url), signedRead(db, dep.plate_photo_path), signedRead(db, dep.driver_signature_path),
+    signedRead(db, dep.motorist_release_signature_path),
   ]);
   let cash_received_by_name: string | null = null;
   if (dep.cash_received_by) {
@@ -370,7 +378,7 @@ async function placementDetail(db: SupabaseClient, me: Me, id: string | null) {
       property, property_id: dep.property_id, vehicle: vehicleOf(dep),
       fee_cents: dep.fee_cents, applied_at: dep.applied_at ?? dep.created_at, lock_confirmed_at: dep.lock_confirmed_at,
       paid_at: dep.paid_at, paid_amount_cents: dep.paid_amount_cents, release_reason: dep.release_reason,
-      released_at: dep.released_at, unlocked_at: dep.unlocked_at, cancelled_at: dep.cancelled_at, notes: dep.notes, photo_url,
+      released_at: dep.released_at, unlocked_at: dep.unlocked_at, cancelled_at: dep.cancelled_at, notes: dep.notes, photo_url, plate_photo_url,
       driver_signed_name: dep.driver_signed_name, driver_signed_at: dep.driver_signed_at, driver_attestation: dep.driver_attestation,
       signature_url, cash_received_by: cash_received_by_name, motorist_release_name: dep.motorist_release_name ?? null,
       motorist_release_at: dep.motorist_release_at ?? null, motorist_release_text: dep.motorist_release_text ?? null,
@@ -419,11 +427,12 @@ async function listProperties(db: SupabaseClient, me: Me) {
 }
 
 // ---------------------------------------------------------------- photo
-// The kind asked for -> the file-name prefix checkUpload later insists on. lock: the wide photo of the boot on the car;
-// sig: the agent's signature (both before the placement exists, so under <partner>/placing/); msig: the motorist's
-// (cash release); emergency: an emergency release (both under <partner>/<placement id>/).
-type UploadKind = "lock" | "sig" | "msig" | "emergency";
-const UPLOAD_KIND: Record<string, UploadKind> = { lock: "lock", signature: "sig", motorist: "msig", emergency: "emergency" };
+// The kind asked for -> the file-name prefix checkUpload later insists on. plate: the photo of the plate; lock: the wide
+// photo of the boot on the car; sig: the agent's signature (all three before the placement exists, so under
+// <partner>/placing/); msig: the motorist's (cash release); emergency: an emergency release (both under
+// <partner>/<placement id>/).
+type UploadKind = "plate" | "lock" | "sig" | "msig" | "emergency";
+const UPLOAD_KIND: Record<string, UploadKind> = { plate: "plate", lock: "lock", signature: "sig", motorist: "msig", emergency: "emergency" };
 const PLACING = "placing";
 async function photoUrl(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
   const type = str(body.content_type, 40) ?? "image/jpeg";
@@ -432,7 +441,7 @@ async function photoUrl(db: SupabaseClient, me: Me, body: Record<string, unknown
   const kind = UPLOAD_KIND[typeof body.kind === "string" ? body.kind : ""] ?? "lock";
   if ((kind === "sig" || kind === "msig") && type !== "image/png") throw new HttpError(400, "bad_signature_type", "The signature must be a PNG.");
   let folder: string;
-  if (kind === "lock" || kind === "sig") {
+  if (kind === "plate" || kind === "lock" || kind === "sig") {
     folder = `${await placingPartner(db, me)}/${PLACING}`;
   } else {
     const dep = await myPlacement(db, me, body.deployment_id);
@@ -454,6 +463,26 @@ async function checkUpload(db: SupabaseClient, folder: string, path: string | nu
   return !!objs?.some((o) => o.name === name);
 }
 
+// ---------------------------------------------------------------- read the plate photo
+// The agent photographs the plate instead of typing it (plate_read.ts). A reader that is down or finds nothing is not
+// an error: the screen asks the agent to type the plate.
+async function readPlatePhoto(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
+  const folder = `${await placingPartner(db, me)}/${PLACING}`;
+  const photo = str(body.photo_path, 300);
+  if (!(await checkUpload(db, folder, photo, "plate"))) {
+    throw new HttpError(400, "photo_required", "Take the photo of the plate first (or it didn't finish uploading).");
+  }
+  if (!PR_TOKEN) return { ok: true, read: NO_READ };
+  const { data: image } = await db.storage.from(PHOTO_BUCKET).download(photo!.slice(PHOTO_BUCKET.length + 1));
+  if (!image) return { ok: true, read: NO_READ };
+  try {
+    return { ok: true, read: await readPlate(image, { token: PR_TOKEN }) };
+  } catch (e) {
+    console.error("read-plate", e);
+    return { ok: true, read: NO_READ };
+  }
+}
+
 // ---------------------------------------------------------------- place a boot on a car
 async function lock(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
   const partnerId = await placingPartner(db, me);
@@ -462,12 +491,17 @@ async function lock(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
   const number = bootNumber(body.boot_number);
   const photo = str(body.photo_path, 300);
   const sig = str(body.signature_path, 300);
+  const platePhoto = str(body.plate_photo_path, 300);
+  const plateRead = str(body.plate_read, 12);
   const signedName = str(body.signed_name, 80);
   if (!plate) throw new HttpError(400, "plate_required", "Type the plate.");
   if (!signedName || signedName.length < 2) throw new HttpError(400, "name_required", "Type your name to sign.");
   // The evidence trail: one wide photo with the boot on the wheel and the car in view, and the agent's signature.
   const folder = `${partnerId}/${PLACING}`;
-  const [hasPhoto, hasSig] = await Promise.all([checkUpload(db, folder, photo, "lock"), checkUpload(db, folder, sig, "sig")]);
+  const [hasPhoto, hasSig, hasPlatePhoto] = await Promise.all([
+    checkUpload(db, folder, photo, "lock"), checkUpload(db, folder, sig, "sig"), platePhoto ? checkUpload(db, folder, platePhoto, "plate") : true,
+  ]);
+  if (!hasPlatePhoto) throw new HttpError(400, "plate_photo_required", "The photo of the plate didn't finish uploading. Take it again.");
   if (!hasPhoto) throw new HttpError(400, "photo_required", "Take the wide photo of the boot on the car first (or it didn't finish uploading).");
   if (!hasSig) throw new HttpError(400, "signature_required", "Sign in the box first.");
   const { data: already } = await db.from("boot_deployments").select("id").eq("plate_text", plate).in("status", OPEN).limit(1).maybeSingle();
@@ -507,7 +541,7 @@ async function lock(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
     status: "active", lock_confirmed_at: signedAt.toISOString(), applied_at: signedAt.toISOString(),
     boot_id: null, boot_number: number, partner_id: partnerId, property_id: propertyId, plate_text: plate, plate_state: plateState,
     vehicle_make: str(body.vehicle_make, 40), vehicle_model: str(body.vehicle_model, 40), vehicle_color: str(body.vehicle_color, 30),
-    lock_photo_url: photo, lock_lat: num(body.lat), lock_lon: num(body.lon), lock_accuracy_m: num(body.accuracy_m),
+    lock_photo_url: photo, plate_photo_path: platePhoto, lock_lat: num(body.lat), lock_lon: num(body.lon), lock_accuracy_m: num(body.accuracy_m),
     applied_by: me.member_id, fee_cents: fee, notes: [str(body.notes, 1000), geoNote].filter(Boolean).join("\n") || null,
     driver_signature_path: sig, driver_signed_name: signedName, driver_signed_at: signedAt.toISOString(), driver_attestation: attest,
   }).select("id").single();
@@ -518,7 +552,11 @@ async function lock(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
   await db.from("boot_events").insert({
     boot_id: null, deployment_id: dep.id, source: "server", transport: "web", action: "driver_signed", actor_member_id: me.member_id,
     lat: num(body.lat), lon: num(body.lon), gps_accuracy_m: num(body.accuracy_m), photo_url: photo,
-    details: { signed_name: signedName, attestation: attest, signature_path: sig, boot_number: number, ...by(me) },
+    details: {
+      signed_name: signedName, attestation: attest, signature_path: sig, boot_number: number, plate_photo: platePhoto,
+      // What Plate Recognizer read, when the agent changed it before signing.
+      ...(plateRead && plateRead !== plate ? { plate_read: plateRead } : {}), ...by(me),
+    },
   });
   return {
     ok: true, deployment_id: dep.id, attestation: attest,

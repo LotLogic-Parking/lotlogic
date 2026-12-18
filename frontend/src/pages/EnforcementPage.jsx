@@ -2,12 +2,13 @@ import React from 'react';
 import QRCode from 'qrcode';
 import {
   addressMapUrl, AGENT_ROLES, agentBody, agentCoverage, agentRoleLabel, agentStatus, ago, dataUrlToBlob, deploymentLabel,
-  mapUrl, money, paymentFlags, paymentsSummary, placeLine, portal, uploadPlacementFile,
+  mapUrl, money, paymentFlags, paymentsSummary, placeLine, portal, shrinkPhoto, uploadPlacementFile,
 } from '../lib/enforcement.js';
 import {
-  attestation, BOOT_NUMBER_MAX, bootNo, bootPauseNotice, cashMissing, cashReleaseText, cleanBootNumber, dollarsToCents,
-  editPlacement, esc, lockBody, newPlacement, normPlate, onCar, PAY_PAGE, PLACEMENT_PHOTO, placementActions, placementCounts,
-  placementNotices, placementStatus, signPlacement, sortPlacements, STEP_NAMES, stepMissing,
+  applyPlateRead, attestation, BOOT_NUMBER_MAX, bootNo, bootPauseNotice, cashMissing, cashReleaseText, cleanBootNumber,
+  dollarsToCents, editPlacement, esc, lockBody, newPlacement, normPlate, onCar, PAY_PAGE, PLACEMENT_PHOTO, PLATE_PHOTO,
+  placementActions, placementCounts, placementMissing, placementNotices, placementStatus, signMissing, signPlacement,
+  sortPlacements, vehicleLine,
 } from '../agent/logic.js';
 import { fmtETStamp } from '../lib/holdTime.js';
 import { PauseIcon } from './office/PauseBanners.jsx';
@@ -24,7 +25,7 @@ const LiveCameras = lazyPage(() => import('./LiveCameras.jsx'));
 // placement. LotLogic's two admins see every placement, the agents, the payments
 // and the one pay sticker; a LotLogic boot agent sees their company's placements
 // and the properties they cover (lib/enforcement.js says how each is scoped).
-// Booting a car is the agent screen's four steps (agent/logic.js holds its rules).
+// Booting a car is one page and a signature (agent/logic.js holds its rules).
 // Everything goes through the boot-portal edge function, which records what the
 // agent did: nothing here talks to a boot. Boot requests (asking a property
 // office about one car) are the backend's `/boot-approvals*` routes instead:
@@ -108,74 +109,88 @@ function SignaturePad({ value, onSign, hint }) {
   );
 }
 
-// ── boot a car: 4 steps ───────────────────────────────────────
-// The agent fits any boot and locks it with its key; the record is the typed plate, one wide photo of the boot on the
-// car, the number painted on the boot if they want to note it, and the agent's signed attestation. Keyed boots are
-// not registered (docs/keyed-boots.md): the boot is on the car as soon as boot-portal accepts the placement.
+// ── boot a car: one page, then sign ───────────────────────────
+// Owner, 2026-12-18: the property, then the agent fits the boot and puts the sticker on the window, takes two photos on
+// this page (the plate; the boot on the car with the sticker), submits, and signs to confirm. The plate, its state and
+// the car are read from the plate photo (boot-portal read-plate), so the agent types only what the reader missed.
+// Keyed boots are not registered (docs/keyed-boots.md): the boot is on the car as soon as boot-portal accepts it, and
+// the agent lands on the new placement.
+const LAST_PROPERTY = 'lotlogic_boot_property';
+
+function PhotoField({ testid, photo, preview, uploading, onFile }) {
+  return (
+    <label className={`pq-field enf-shot${preview ? ' is-filled' : ''}`}>
+      <span className="pq-label">{photo.label}</span>
+      {preview
+        ? <span className="enf-shot-img"><img src={preview} alt="" /><span className="enf-ok">Photo taken ✓ · tap to retake</span></span>
+        : <span className="enf-muted">{uploading ? 'Uploading…' : photo.hint}</span>}
+      <input type="file" accept="image/*" capture="environment" data-testid={testid} disabled={uploading}
+        aria-label={`Photo: ${photo.label}`} onChange={e => { onFile(e.target.files?.[0]); e.target.value = ''; }} />
+    </label>
+  );
+}
+
 function PlaceFlow({ properties, pausesUnknown = false, me, onExit, onChanged }) {
   const [f, setF] = React.useState(() => ({ ...newPlacement(), signed_name: me?.name || '' }));
-  const [placed, setPlaced] = React.useState(null); // the new placement's id
   const [error, setError] = React.useState('');
   const [busy, setBusy] = React.useState(false);
-  const [uploading, setUploading] = React.useState(false);
+  const [uploading, setUploading] = React.useState({ plate: false, lock: false });
+  const [reading, setReading] = React.useState('');   // '' | 'reading' | 'read' | 'unread'
+
+  // Start on the agent's only property, else the one they last booted at.
+  React.useEffect(() => {
+    if (f.property_id || !properties.length) return;
+    let last = '';
+    try { last = localStorage.getItem(LAST_PROPERTY) || ''; } catch { /* private mode */ }
+    const pick = properties.length === 1 ? properties[0].id : properties.find(p => p.id === last)?.id;
+    if (pick) setF(p => (p.property_id ? p : { ...p, property_id: pick }));
+  }, [properties, f.property_id]);
 
   const prop = properties.find(p => p.id === f.property_id);
   const number = cleanBootNumber(f.boot_number);
-  // Enforcement paused at the picked property: said before the photo and the signature, on every step.
   const pauseNote = bootPauseNotice(prop, pausesUnknown);
-  const missing = stepMissing(f, f.step, { properties });
+  const signing = f.stage === 'sign';
+  const missing = signing ? signMissing(f) : placementMissing(f, { properties });
   const set = (key) => (e) => setF(prev => editPlacement(prev, key, e.target.value));
-
   const top = () => window.scrollTo(0, 0);
-  const next = async () => {
+
+  const photo = async (file, kind) => {
+    if (!file) return;
+    setUploading(u => ({ ...u, [kind]: true })); setError('');
+    try {
+      const path = await uploadPlacementFile(kind === 'plate' ? await shrinkPhoto(file) : file, kind);
+      const preview = URL.createObjectURL(file);
+      if (kind === 'lock') { setF(p => ({ ...editPlacement(p, 'photo_path', path), photo_preview: preview })); return; }
+      setF(p => ({ ...editPlacement(p, 'plate_photo_path', path), plate_photo_preview: preview }));
+      setReading('reading');
+      let read = null;
+      try { read = (await portal('read-plate', { method: 'POST', body: { photo_path: path } })).read; } catch { /* the agent types it */ }
+      setF(p => applyPlateRead(p, read));
+      setReading(read?.plate ? 'read' : 'unread');
+    } catch (x) { setError(x.message); } finally { setUploading(u => ({ ...u, [kind]: false })); }
+  };
+
+  const submit = () => {
     if (missing.length || busy) return;
-    if (f.step < 4) { setF(p => ({ ...p, step: p.step + 1 })); setError(''); top(); return; }
+    setF(p => ({ ...p, stage: 'sign' })); setError(''); top();
+  };
+  const place = async () => {
+    if (missing.length || busy) return;
     setBusy(true); setError('');
     try {
       const [sigPath, pos] = await Promise.all([uploadPlacementFile(dataUrlToBlob(f.signature), 'signature'), getPosition()]);
       const r = await portal('lock', { method: 'POST', body: lockBody(f, sigPath, pos) });
-      setPlaced(r.deployment_id || ''); onChanged();
+      try { localStorage.setItem(LAST_PROPERTY, f.property_id); } catch { /* private mode */ }
+      onChanged();
+      onExit(r.deployment_id || null);
     } catch (x) {
       setError(x.message || 'Could not record the boot.'); // already booted, paused property, no fee: as the server says it
-    } finally { setBusy(false); top(); }
-  };
-  // The one placement photo, previewed here.
-  const photo = async (file) => {
-    if (!file) return;
-    setUploading(true); setError('');
-    try {
-      const path = await uploadPlacementFile(file, 'lock');
-      setF(p => ({ ...editPlacement(p, 'photo_path', path), photo_preview: URL.createObjectURL(file) }));
-    } catch (x) { setError(x.message); } finally { setUploading(false); }
+      setBusy(false); top();
+    }
   };
 
-  const head = (
+  const pause = (
     <>
-      <button type="button" className="enf-back" onClick={() => onExit(placed || null)}>‹ Boots on cars</button>
-      <h3 className="enf-place-title">Boot a car</h3>
-      <ol className="enf-steps">
-        {STEP_NAMES.map((n, i) => <li key={n} className={i + 1 === f.step ? 'is-on' : i + 1 < f.step ? 'is-done' : ''}>{n}</li>)}
-      </ol>
-    </>
-  );
-
-  if (placed !== null) {
-    const which = bootNo(number);
-    return (
-      <div className="enf-place" data-testid="place-done">
-        {head}
-        <Notice n={{
-          tone: 'done', title: 'Boot placed',
-          text: `${which ? which.charAt(0).toUpperCase() + which.slice(1) : 'The boot'} is on ${normPlate(f.plate)}${prop ? ` at ${prop.name}` : ''}. The motorist pays by scanning the QR code on the boot, or pays you in cash. Then take it off with its key and mark it removed.`,
-        }} />
-        <button type="button" className="pq-btn pq-btn--primary" onClick={() => onExit(placed || null)}>Open {normPlate(f.plate)}</button>
-      </div>
-    );
-  }
-
-  return (
-    <div className="enf-place enf-form" data-testid={`place-step-${f.step}`}>
-      {head}
       {pauseNote?.kind === 'paused' && (
         <div className="ot-pause is-active is-compact" role="status" data-testid="place-pause">
           <PauseIcon size={18} />
@@ -183,77 +198,101 @@ function PlaceFlow({ properties, pausesUnknown = false, me, onExit, onChanged })
         </div>
       )}
       {pauseNote?.kind === 'unknown' && <p className="enf-muted" role="status" data-testid="place-pause">{pauseNote.text}</p>}
-      {f.step === 1 && (properties.length
+    </>
+  );
+  const errorBox = error && <div className="enf-notice enf-notice--ready" role="alert" data-testid="place-error"><div><b>Not done</b><span>{error}</span></div></div>;
+  const foot = (button) => (
+    <div className="enf-place-foot">
+      <p className="enf-muted" data-testid="place-missing">{missing.length ? `Still needed: ${missing.join(', ')}` : ''}</p>
+      <div className="enf-actions">{button}</div>
+    </div>
+  );
+
+  if (signing) {
+    return (
+      <div className="enf-place enf-form" data-testid="place-sign">
+        <button type="button" className="enf-back" onClick={() => { setF(p => ({ ...p, stage: 'form' })); setError(''); top(); }}>‹ Back to the photos</button>
+        <h3 className="enf-place-title">Sign to confirm</h3>
+        {pause}
+        <dl className="enf-facts">
+          <div><dt>Property</dt><dd>{prop?.name || '—'}</dd></div>
+          <div><dt>Plate</dt><dd className="enf-mono">{normPlate(f.plate)} {String(f.plate_state).toUpperCase()}</dd></div>
+          <div><dt>Vehicle</dt><dd>{vehicleLine(f) || '—'}</dd></div>
+          {number && <div><dt>Boot number</dt><dd>{number}</dd></div>}
+        </dl>
+        <div className="enf-photos">
+          {f.plate_photo_preview && <img src={f.plate_photo_preview} alt={`Plate ${normPlate(f.plate)}`} />}
+          {f.photo_preview && <img src={f.photo_preview} alt={`Boot on ${normPlate(f.plate)}`} />}
+        </div>
+        <p className="enf-attest" data-testid="attestation">{attestation(f.signed_name.trim(), number, f.plate, f.plate_state, f.signed_at || new Date())}</p>
+        {!me?.name && <label className="pq-field"><span className="pq-label">Full name</span><input value={f.signed_name} onChange={set('signed_name')} autoComplete="name" /></label>}
+        <SignaturePad value={f.signature} onSign={(png) => setF(p => signPlacement(p, png))}
+          hint={f.resign ? 'You changed the details, so please sign again' : `Sign here${me?.name ? `, ${me.name}` : ''}`} />
+        {errorBox}
+        {foot(
+          <button type="button" className="pq-btn pq-btn--primary" onClick={place} disabled={missing.length > 0 || busy}>
+            {busy ? 'Saving…' : 'Sign and place'}
+          </button>,
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="enf-place enf-form" data-testid="place-form">
+      <button type="button" className="enf-back" onClick={() => onExit(null)}>‹ Boots on cars</button>
+      <h3 className="enf-place-title">Boot a car</h3>
+      {properties.length
         ? (
           <label className="pq-field"><span className="pq-label">Property</span>
             <select value={f.property_id} onChange={set('property_id')} aria-label="Property">
               <option value="">Select property</option>
               {properties.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
             </select>
-            {prop?.address && <span className="enf-muted">{prop.address}</span>}
           </label>
         )
-        : <p className="enf-warn">No properties are live yet.</p>)}
-      {f.step === 2 && (
-        <>
-          <div className="enf-form-grid">
-            <label className="pq-field"><span className="pq-label">Plate</span>
-              <input value={f.plate} onChange={set('plate')} autoComplete="off" autoCapitalize="characters" placeholder="ABC1234" className="enf-mono" />
-              <span className="enf-muted">Type it exactly as it is on the plate.</span>
-            </label>
-            <label className="pq-field"><span className="pq-label">State</span>
-              <input value={f.plate_state} onChange={set('plate_state')} maxLength={2} autoCapitalize="characters" className="enf-mono" />
-            </label>
-            <label className="pq-field"><span className="pq-label">Make</span><input value={f.make} onChange={set('make')} placeholder="Toyota" /></label>
-            <label className="pq-field"><span className="pq-label">Model</span><input value={f.model} onChange={set('model')} placeholder="Camry" /></label>
-            <label className="pq-field"><span className="pq-label">Color</span><input value={f.color} onChange={set('color')} placeholder="White" /></label>
-          </div>
-          <label className="pq-field"><span className="pq-label">Location on property</span><input value={f.spot} onChange={set('spot')} placeholder="Building C, row 2" /></label>
-          <label className="pq-field"><span className="pq-label">Notes</span><textarea rows={2} value={f.notes} onChange={set('notes')} placeholder="Anything LotLogic or the office should know" /></label>
-        </>
-      )}
-      {f.step === 3 && (
-        <>
-          <Notice n={{ tone: 'done', title: 'Fit the boot and lock it with its key', text: 'Keep the key, then take the photo.' }} />
-          <label className={`pq-field enf-shot${f.photo_preview ? ' is-filled' : ''}`}>
-            <span className="pq-label">{PLACEMENT_PHOTO.label}</span>
-            {f.photo_preview
-              ? <span className="enf-shot-img"><img src={f.photo_preview} alt="" /><span className="enf-ok">Photo taken ✓</span></span>
-              : <span className="enf-muted">{uploading ? 'Uploading…' : PLACEMENT_PHOTO.hint}</span>}
-            <input type="file" accept="image/*" capture="environment" data-testid="place-photo" disabled={uploading}
-              aria-label={`Photo: ${PLACEMENT_PHOTO.label}`} onChange={e => photo(e.target.files?.[0])} />
+        : <p className="enf-warn">No properties are live yet.</p>}
+      {pause}
+      <p className="enf-muted">Put the boot on and the sticker on the window, then take the two photos.</p>
+      <PhotoField testid="place-plate-photo" photo={PLATE_PHOTO} preview={f.plate_photo_preview} uploading={uploading.plate}
+        onFile={(file) => photo(file, 'plate')} />
+      {f.plate_photo_path && (
+        <div className="enf-form-grid" data-testid="place-plate">
+          <p className="enf-muted enf-form-wide" role="status" data-testid="place-plate-read">
+            {reading === 'reading' ? 'Reading the plate…'
+              : reading === 'unread' ? "Couldn't read the plate. Type it, or retake the photo."
+                : `Read from the photo${vehicleLine(f) ? `: ${vehicleLine(f)}` : ''}. Fix the plate if it's wrong.`}
+          </p>
+          <label className="pq-field"><span className="pq-label">Plate</span>
+            <input value={f.plate} onChange={set('plate')} autoComplete="off" autoCapitalize="characters" placeholder="ABC1234" className="enf-mono" disabled={reading === 'reading'} />
           </label>
-          <label className="pq-field"><span className="pq-label">Boot number (optional)</span>
-            <input value={f.boot_number} onChange={set('boot_number')} maxLength={BOOT_NUMBER_MAX} autoComplete="off" placeholder="7" className="enf-mono" />
-            <span className="enf-muted">The number painted on the boot, so the right key goes back to it.</span>
+          <label className="pq-field"><span className="pq-label">State</span>
+            <input value={f.plate_state} onChange={set('plate_state')} maxLength={2} autoCapitalize="characters" className="enf-mono" />
           </label>
-        </>
-      )}
-      {f.step === 4 && (
-        <>
-          <dl className="enf-facts">
-            <div><dt>Property</dt><dd>{prop?.name || '—'}</dd></div>
-            <div><dt>Plate</dt><dd className="enf-mono">{normPlate(f.plate)} {String(f.plate_state).toUpperCase()}</dd></div>
-            <div><dt>Vehicle</dt><dd>{[f.color, f.make, f.model].filter(x => String(x).trim()).join(' ') || '—'}</dd></div>
-            {f.spot.trim() && <div><dt>Location</dt><dd>{f.spot}</dd></div>}
-            <div><dt>Boot number</dt><dd>{number || '—'}</dd></div>
-          </dl>
-          <p className="enf-attest" data-testid="attestation">{attestation(f.signed_name.trim(), number, f.plate, f.plate_state, f.signed_at || new Date())}</p>
-          <label className="pq-field"><span className="pq-label">Full name</span><input value={f.signed_name} onChange={set('signed_name')} autoComplete="name" /></label>
-          <SignaturePad value={f.signature} onSign={(png) => setF(p => signPlacement(p, png))}
-            hint={f.resign ? 'You changed the details, so please sign again' : 'Sign here'} />
-        </>
-      )}
-      {error && <div className="enf-notice enf-notice--ready" role="alert" data-testid="place-error"><div><b>Not done</b><span>{error}</span></div></div>}
-      <div className="enf-place-foot">
-        <p className="enf-muted" data-testid="place-missing">{missing.length ? `Still needed: ${missing.join(', ')}` : ''}</p>
-        <div className="enf-actions">
-          {f.step > 1 && <button type="button" className="pq-btn" onClick={() => { setF(p => ({ ...p, step: p.step - 1 })); setError(''); top(); }}>Back</button>}
-          <button type="button" className="pq-btn pq-btn--primary" onClick={next} disabled={missing.length > 0 || busy}>
-            {f.step === 4 ? (busy ? 'Saving…' : 'Sign and place') : 'Continue'}
-          </button>
         </div>
-      </div>
+      )}
+      <PhotoField testid="place-photo" photo={PLACEMENT_PHOTO} preview={f.photo_preview} uploading={uploading.lock}
+        onFile={(file) => photo(file, 'lock')} />
+      <details className="enf-more">
+        <summary>More details (optional)</summary>
+        <label className="pq-field"><span className="pq-label">Boot number</span>
+          <input value={f.boot_number} onChange={set('boot_number')} maxLength={BOOT_NUMBER_MAX} autoComplete="off" placeholder="7" className="enf-mono" />
+          <span className="enf-muted">The number painted on the boot, so the right key goes back to it.</span>
+        </label>
+        <div className="enf-form-grid">
+          <label className="pq-field"><span className="pq-label">Make</span><input value={f.make} onChange={set('make')} placeholder="Toyota" /></label>
+          <label className="pq-field"><span className="pq-label">Model</span><input value={f.model} onChange={set('model')} placeholder="Camry" /></label>
+          <label className="pq-field"><span className="pq-label">Color</span><input value={f.color} onChange={set('color')} placeholder="White" /></label>
+        </div>
+        <label className="pq-field"><span className="pq-label">Location on property</span><input value={f.spot} onChange={set('spot')} placeholder="Building C, row 2" /></label>
+        <label className="pq-field"><span className="pq-label">Notes</span><textarea rows={2} value={f.notes} onChange={set('notes')} placeholder="Anything LotLogic or the office should know" /></label>
+      </details>
+      {errorBox}
+      {foot(
+        <button type="button" className="pq-btn pq-btn--primary" onClick={submit} disabled={missing.length > 0 || uploading.plate || uploading.lock || reading === 'reading'}>
+          Submit
+        </button>,
+      )}
     </div>
   );
 }
@@ -494,6 +533,7 @@ function PlacementDetail({ placementId, admin, onChanged }) {
         {dep.notes && <p className="ls-note enf-notes">{dep.notes}</p>}
         {dep.emergency_unlocked_at && <p className="enf-warn">Emergency release {stamp(dep.emergency_unlocked_at)}: {dep.emergency_reason_label}. {dep.emergency_explanation}</p>}
         <div className="enf-photos">
+          {dep.plate_photo_url && <a href={dep.plate_photo_url} target="_blank" rel="noreferrer"><img src={dep.plate_photo_url} alt={`Plate ${dep.plate_text}`} data-testid="dep-plate-photo" /></a>}
           {dep.photo_url && <a href={dep.photo_url} target="_blank" rel="noreferrer"><img src={dep.photo_url} alt={`Boot on ${dep.plate_text}`} data-testid="dep-photo" /></a>}
           {dep.signature_url && <img className="enf-sigimg" src={dep.signature_url} alt={`Signature of ${dep.driver_signed_name || 'the agent'}`} />}
         </div>
