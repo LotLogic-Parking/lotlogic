@@ -19,7 +19,8 @@ import { BUCKET, groupMotion, KEEP_DAYS, motionPath, officePass, officeProperty,
 const DASHBOARD_API = (Deno.env.get("LOTLOGIC_API_URL") ?? "https://lotlogic-backend-production.up.railway.app").replace(/\/+$/, "");
 const SECRET = Deno.env.get("CAMERA_RUNNER_SECRET");
 const LIST_MAX = 120; // files: 60 events, a still and a clip each
-const BUCKET_OPTS = { public: false, fileSizeLimit: 60_000_000, allowedMimeTypes: ["image/jpeg", "video/mp4"] };
+// 50 MB: the project's largest allowed file size (a 60 MB bucket limit made createBucket fail, 2026-12-18).
+const BUCKET_OPTS = { public: false, fileSizeLimit: 50_000_000, allowedMimeTypes: ["image/jpeg", "video/mp4"] };
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") {
@@ -118,8 +119,10 @@ async function uploadLinks(req: Request) {
   }
   const db = admin();
   const { error: bErr } = await db.storage.getBucket(BUCKET);
-  if (bErr) await db.storage.createBucket(BUCKET, BUCKET_OPTS);
-  else await db.storage.updateBucket(BUCKET, BUCKET_OPTS);
+  if (bErr) {
+    const { error: cErr } = await db.storage.createBucket(BUCKET, BUCKET_OPTS);
+    if (cErr && !/exists/i.test(cErr.message)) throw cErr;
+  }
   const uploads: Record<string, string> = {};
   for (const ext of ["jpg", "mp4"] as const) {
     const { data, error } = await db.storage.from(BUCKET).createSignedUploadUrl(motionPath(up.propertyId, up.cameraId, up.at, ext));
