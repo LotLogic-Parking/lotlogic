@@ -118,6 +118,25 @@ export async function uploadPlacementFile(blob, kind, deploymentId = null) {
   return photo_path;
 }
 
+/**
+ * A phone photo made small enough to send to the plate reader quickly over 4G: the long side at most `max` px, as a
+ * JPEG. The file itself when it is small already or the browser cannot draw it.
+ */
+export async function shrinkPhoto(file, max = 1600) {
+  try {
+    const bmp = await createImageBitmap(file);
+    const k = Math.min(1, max / Math.max(bmp.width, bmp.height));
+    if (k === 1 && file.size < 1.5e6) return file;
+    const c = document.createElement('canvas');
+    c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.88));
+    return blob || file;
+  } catch {
+    return file;
+  }
+}
+
 /** A data: URL (the signature pad) as a Blob. */
 export function dataUrlToBlob(url) {
   const [head, b64] = String(url).split(',');

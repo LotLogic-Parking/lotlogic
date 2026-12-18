@@ -67,6 +67,7 @@ function world() {
   ];
   const w = {
     placements, calls: [] as Array<{ route: string; body: any }>, admin: false,
+    read: null as null | Record<string, unknown>,   // what read-plate reads off the plate photo; null: nothing
     properties: [{ id: 'p1', name: MAYFIELD, address: '4912 Daybreak Dr, Charlotte, NC 28269' }] as Array<Record<string, string>>,
   };
   const byId = (id: string) => placements.find((p) => p.id === id);
@@ -94,10 +95,13 @@ function world() {
     }
     if (route === 'photo-url') {
       // boot-portal UPLOAD_KIND: the kind asked for -> the stored file's prefix. A new placement's files have no placement yet.
-      const prefix = ({ lock: 'lock', signature: 'sig', motorist: 'msig', emergency: 'emergency' } as Record<string, string>)[body.kind] ?? 'lock';
+      const prefix = ({ plate: 'plate', lock: 'lock', signature: 'sig', motorist: 'msig', emergency: 'emergency' } as Record<string, string>)[body.kind] ?? 'lock';
       const ext = prefix === 'sig' || prefix === 'msig' ? 'png' : 'jpg';
       const dir = body.deployment_id ?? 'new';
       return ok({ upload_url: `https://storage.test/put/${dir}/${body.kind}`, photo_path: `boot-photos/ll/${dir}/${prefix}-1.${ext}` });
+    }
+    if (route === 'read-plate') {
+      return ok({ read: w.read ?? { plate: null, state: null, score: null, make: null, model: null, color: null } });
     }
     if (route === 'lock') {
       if (placements.some((p) => isOpen(p) && p.plate_text === body.plate_text)) {
@@ -284,104 +288,100 @@ test.describe('Enforcement tab for a LotLogic agent @desktop-only', () => {
     await expect(row(page, 'MWE6012').getByTestId('placement-detail').locator('.enf-facts div').filter({ hasText: 'Boot number' }).locator('dd')).toHaveText('—');
   });
 
-  test('boot a car: 4 steps, one photo and an optional boot number, an already-booted plate refused as the server wrote it, an edit clears the signature', async ({ page }) => {
-    const { w, install } = world(); await install(page); await signIn(page);
+  test('boot a car: one page, the plate and car read from the plate photo, the boot photo, then sign; an already-booted plate refused as the server wrote it', async ({ page }) => {
+    const { w, install } = world();
+    w.read = { plate: 'KMD4821', state: 'NC', score: 0.93, make: 'Nissan', model: 'Altima', color: 'Black' };
+    await install(page); await signIn(page);
     await page.getByTestId('boot-a-car').click();
+    const form = page.getByTestId('place-form');
     const missing = page.getByTestId('place-missing');
 
-    // 1. Where: only the properties this agent covers
-    await expect(page.getByTestId('place-step-1')).toBeVisible();
-    await expect(page.locator('.enf-steps li')).toHaveText(['Where', 'Vehicle', 'Photo', 'Sign']);
-    await expect(page.getByRole('button', { name: 'Continue' })).toBeDisabled();
-    await expect(missing).toHaveText('Still needed: property');
-    await expect(page.getByLabel('Property').locator('option')).toHaveText(['Select property', MAYFIELD]);
-    await shot(page, '12-place-1-where');
-    await page.getByLabel('Property').selectOption('p1');
-    await page.getByRole('button', { name: 'Continue' }).click();
+    // One page: the agent's only property is picked; nothing to type before the plate photo
+    await expect(form).toBeVisible();
+    await expect(page.getByLabel('Property', { exact: true })).toHaveValue('p1');
+    await expect(page.getByLabel('Property', { exact: true }).locator('option')).toHaveText(['Select property', MAYFIELD]);
+    await expect(form).toContainText('Put the boot on and the sticker on the window, then take the two photos.');
+    await expect(form.getByLabel('Plate', { exact: true })).toHaveCount(0);
+    await expect(missing).toHaveText('Still needed: photo of the plate, photo of the boot on the car');
+    await expect(page.getByRole('button', { name: 'Submit' })).toBeDisabled();
+    await shot(page, '12-place-form');
 
-    // 2. Vehicle: the plate is typed (this one already has a boot on it; the server says so at the end)
-    await expect(page.getByTestId('place-step-2')).toBeVisible();
-    await expect(page.getByTestId('place-step-2')).toContainText('Type it exactly as it is on the plate.');
-    await page.getByLabel('Plate').fill('kmd-4821');
-    await page.getByLabel('Make').fill('Nissan');
-    await page.getByLabel('Model').fill('Altima');
-    await page.getByLabel('Color').fill('Black');
-    await page.getByLabel('Location on property').fill('Building C, row 2');
-    await shot(page, '13-place-2-vehicle');
-    await page.getByRole('button', { name: 'Continue' }).click();
-
-    // 3. Photo: no boot to pick; one wide photo, and the number on the boot if the agent wants to note it
-    const step3 = page.getByTestId('place-step-3');
-    await expect(step3).toBeVisible();
-    await expect(step3.locator('input[type="radio"]')).toHaveCount(0);
-    await expect(step3).toContainText('Fit the boot and lock it with its key');
-    await expect(step3).toContainText('Wide photo of the boot on the car');
-    await expect(step3).toContainText('Step back: the whole car, with the boot on the wheel and its number in view');
-    await expect(missing).toHaveText('Still needed: wide photo of the boot on the car');
-    await expect(page.getByTestId('place-photo')).toHaveCount(1);
-    await expect(page.getByLabel('Boot number (optional)')).toHaveValue('');
+    // the plate photo is read: plate, state and car filled in
+    await page.getByTestId('place-plate-photo').setInputFiles({ name: 'plate.jpg', ...jpg });
+    await expect(page.getByTestId('place-plate-read')).toHaveText("Read from the photo: Black Nissan Altima. Fix the plate if it's wrong.");
+    await expect(page.getByLabel('Plate', { exact: true })).toHaveValue('KMD4821');
+    await expect(page.getByLabel('State', { exact: true })).toHaveValue('NC');
+    await expect(missing).toHaveText('Still needed: photo of the boot on the car');
     await page.getByTestId('place-photo').setInputFiles({ name: 'boot.jpg', ...jpg });
-    await expect(page.getByText('Photo taken ✓')).toBeVisible();
-    await expect(missing).toHaveText('');                                                  // the boot number is optional
-    await page.getByRole('button', { name: 'Continue' }).click();
+    await expect(missing).toHaveText('');
+    // the optional details stay folded away
+    await page.getByText('More details (optional)').click();
+    await page.getByLabel('Boot number').fill(' 7 ');
+    await page.getByLabel('Location on property').fill('Building C, row 2');
+    await shot(page, '13-place-photos');
+    await page.getByRole('button', { name: 'Submit' }).click();
 
-    // 4. Sign: without a number it is "a boot"
-    await expect(page.getByTestId('place-step-4')).toBeVisible();
-    await expect(page.getByTestId('attestation')).toContainText('I, Dana Reyes, placed a boot on the vehicle with plate KMD4821 (NC) on ');
-    await page.getByRole('button', { name: 'Back', exact: true }).click();
-    await page.getByLabel('Boot number (optional)').fill(' 7 ');
-    await shot(page, '14-place-3-photo');
-    await page.getByRole('button', { name: 'Continue' }).click();
+    // Sign to confirm: the agent's own name, no typing
+    const sign = page.getByTestId('place-sign');
+    await expect(sign).toBeVisible();
+    await expect(sign).toContainText('Black Nissan Altima');
+    await expect(sign.getByLabel('Full name')).toHaveCount(0);
     await expect(page.getByTestId('attestation')).toContainText('I, Dana Reyes, placed boot No. 7 on the vehicle with plate KMD4821 (NC) on ');
     await expect(page.getByTestId('attestation')).toContainText('The plate, photo and location I submitted are accurate.');
     await expect(page.getByRole('button', { name: 'Sign and place' })).toBeDisabled();
     await drawSignature(page);
     await expect(page.getByTestId('sig-state')).toHaveText('Signed');
-    await expect(page.getByRole('button', { name: 'Sign and place' })).toBeEnabled();
-    await shot(page, '15-place-4-signed');
-
-    // an edit after signing clears the signature and asks again
-    await page.getByLabel('Full name').fill('Dana M. Reyes');
-    await expect(page.getByTestId('sig-state')).toHaveText('Not signed');
-    await expect(page.getByTestId('sig-hint')).toHaveText('You changed the details, so please sign again');
-    await expect(page.getByRole('button', { name: 'Sign and place' })).toBeDisabled();
-    await shot(page, '16-place-4-sign-again');
-    await drawSignature(page);
+    await shot(page, '14-place-signed');
 
     // the server refuses (that plate already has a boot on it): shown as written, the draft is kept
     await page.getByRole('button', { name: 'Sign and place' }).click();
     await expect(page.getByTestId('place-error')).toContainText('KMD4821 already has a boot on it.');
-    await expect(page.getByTestId('place-step-4')).toBeVisible();
-    await shot(page, '17-place-refused');
+    await expect(sign).toBeVisible();
+    await shot(page, '15-place-refused');
 
-    // going back to fix the plate clears the signature too
-    await page.getByRole('button', { name: 'Back', exact: true }).click();
-    await page.getByRole('button', { name: 'Back', exact: true }).click();
-    await page.getByLabel('Plate').fill('KMD4822');
-    await page.getByRole('button', { name: 'Continue' }).click();
-    await page.getByRole('button', { name: 'Continue' }).click();
+    // back to fix the plate: the signature is cleared and asked for again
+    await page.getByRole('button', { name: '‹ Back to the photos' }).click();
+    await page.getByLabel('Plate', { exact: true }).fill('KMD4822');
+    await page.getByRole('button', { name: 'Submit' }).click();
     await expect(page.getByTestId('sig-state')).toHaveText('Not signed');
+    await expect(page.getByTestId('sig-hint')).toHaveText('You changed the details, so please sign again');
     await drawSignature(page);
 
-    // place
+    // place: straight to the new placement
     await page.getByRole('button', { name: 'Sign and place' }).click();
-    await expect(page.getByTestId('place-done')).toContainText('Boot placed');
-    await expect(page.getByTestId('place-done')).toContainText(
-      `Boot No. 7 is on KMD4822 at ${MAYFIELD}. The motorist pays by scanning the QR code on the boot, or pays you in cash. Then take it off with its key and mark it removed.`);
-    const lock = w.calls.filter((c) => c.route === 'lock').at(-1)!;
-    expect(lock.body).toEqual({
-      plate_text: 'KMD4822', plate_state: 'NC', property_id: 'p1', boot_number: '7', photo_path: 'boot-photos/ll/new/lock-1.jpg',
-      signature_path: 'boot-photos/ll/new/sig-1.png', signed_name: 'Dana M. Reyes', vehicle_make: 'Nissan', vehicle_model: 'Altima',
-      vehicle_color: 'Black', notes: 'Location: Building C, row 2',
-    });
-    const uploads = w.calls.filter((c) => c.route === 'photo-url').map((c) => c.body);
-    expect(uploads.map((b) => b.kind)).toEqual(['lock', 'signature', 'signature']);
-    expect(uploads.every((b) => !('deployment_id' in b) && !('boot_id' in b))).toBe(true);   // a new placement: nothing to point at yet
-    await shot(page, '18-place-done');
-    await page.getByRole('button', { name: 'Open KMD4822' }).click();
     await expect(row(page, 'KMD4822').getByTestId('placement-detail')).toContainText('Waiting for payment');
     await expect(row(page, 'KMD4822')).toContainText('boot No. 7');
     await expect(page.getByLabel('Boots on cars').locator('dd')).toHaveText(['4', '2']);
+    const lock = w.calls.filter((c) => c.route === 'lock').at(-1)!;
+    expect(lock.body).toEqual({
+      plate_text: 'KMD4822', plate_state: 'NC', property_id: 'p1', boot_number: '7', plate_photo_path: 'boot-photos/ll/new/plate-1.jpg',
+      plate_read: 'KMD4821', photo_path: 'boot-photos/ll/new/lock-1.jpg', signature_path: 'boot-photos/ll/new/sig-1.png', signed_name: 'Dana Reyes',
+      vehicle_make: 'Nissan', vehicle_model: 'Altima', vehicle_color: 'Black', notes: 'Location: Building C, row 2',
+    });
+    expect(w.calls.filter((c) => c.route === 'read-plate').map((c) => c.body)).toEqual([{ photo_path: 'boot-photos/ll/new/plate-1.jpg' }]);
+    const uploads = w.calls.filter((c) => c.route === 'photo-url').map((c) => c.body);
+    expect(uploads.map((b) => b.kind)).toEqual(['plate', 'lock', 'signature', 'signature']);
+    expect(uploads.every((b) => !('deployment_id' in b) && !('boot_id' in b))).toBe(true);   // a new placement: nothing to point at yet
+    await shot(page, '16-place-done');
+  });
+
+  test('boot a car: a plate the reader cannot read is typed', async ({ page }) => {
+    const { w, install } = world(); await install(page); await signIn(page);
+    await page.getByTestId('boot-a-car').click();
+    await page.getByTestId('place-plate-photo').setInputFiles({ name: 'plate.jpg', ...jpg });
+    await expect(page.getByTestId('place-plate-read')).toHaveText("Couldn't read the plate. Type it, or retake the photo.");
+    await expect(page.getByLabel('Plate', { exact: true })).toHaveValue('');
+    await expect(page.getByTestId('place-missing')).toHaveText('Still needed: plate, photo of the boot on the car');
+    await page.getByLabel('Plate', { exact: true }).fill('tst 900');
+    await page.getByTestId('place-photo').setInputFiles({ name: 'boot.jpg', ...jpg });
+    await page.getByRole('button', { name: 'Submit' }).click();
+    await expect(page.getByTestId('attestation')).toContainText('placed a boot on the vehicle with plate TST900 (NC)');
+    await drawSignature(page);
+    await page.getByRole('button', { name: 'Sign and place' }).click();
+    await expect(row(page, 'TST900').getByTestId('placement-detail')).toContainText('Waiting for payment');
+    const lock = w.calls.filter((c) => c.route === 'lock').at(-1)!.body;
+    expect(lock.plate_text).toBe('TST900');
+    expect(lock.plate_read).toBeUndefined();
   });
 
   test('cash: the motorist reads and signs the release; a short amount is refused; then mark removed', async ({ page }) => {
@@ -490,8 +490,8 @@ test.describe('Enforcement tab for a LotLogic admin @desktop-only', () => {
     await openRow(page, 'KMD4821');
     await expect(row(page, 'KMD4821').getByTestId('placement-detail')).toContainText('No GPS recorded');
     await page.getByTestId('boot-a-car').click();
-    await expect(page.getByTestId('place-step-1')).toBeVisible();
-    await shot(page, '31-admin-place-1');
+    await expect(page.getByTestId('place-form')).toBeVisible();
+    await shot(page, '31-admin-place-form');
   });
 
   test('an admin may waive the fee', async ({ page }) => {

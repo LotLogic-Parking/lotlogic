@@ -17,7 +17,7 @@ Code: `supabase/functions/boot-portal/` (agents), `boot-pay/` (motorist), `_shar
 | Step | Who | What is recorded |
 |---|---|---|
 | Sticker | LotLogic admin | Once: print the **pay sticker** (Enforcement tab), a QR code to `https://boot-release.vercel.app`. The same sticker goes on every boot. |
-| Place | Agent | Steps: property → vehicle (plate **typed** by the agent, state, make, model, color) → **one wide photo of the boot on the car** (`lock_photo_url`) and, optionally, the number on the boot (`boot_number`, to match its key) → the agent's name, signature and attestation. Phone GPS and time are stored. The placement is `active` at once. A plate can have only one open placement. |
+| Place | Agent | One page, then a signature (owner, 2026-12-18): the property (the agent's only one, else the last one they booted at), then the agent fits the boot, puts the sticker on the window, and takes **two photos**: the **plate** (`plate_photo_path`) and the **boot on the car with the sticker on the window** (`lock_photo_url`). boot-portal `read-plate` sends the plate photo to Plate Recognizer (`plate_read.ts`) and fills in the plate, state, make, model and color; the agent fixes the plate if it was misread, or types it when nothing could be read (the reader's plate is kept on the `driver_signed` event as `plate_read` when it was changed). The boot number, vehicle, location and notes are optional, under *More details*. **Submit**, then the agent **signs** the attestation under their account name to confirm. Phone GPS and time are stored. The placement is `active` at once and the screen opens it. A plate can have only one open placement. |
 | Pay by card | Motorist | Scans the QR code on the boot (or goes to boot-release.vercel.app) and types the plate; the page finds the open placement (`GET /boot-pay?plate=`) and then follows it by id (`?d=`). Reads the **Terms and Services** (`cardTermsText`) and ticks "I agree to the Terms and Services": no name, no signature (owner, 2026-12-16). Only then is **Pay now** enabled; it sends `POST /boot-pay {action:"checkout", agree:true}`, which records the agreement (`motorist_release_text` / `_at`, `motorist_release_via = 'pay_page'`, a `release_signed` event with `method: "terms_tick"`, IP and device) and opens Square checkout. boot-pay refuses checkout without `agree`. Paid → `release_authorized`; the page says an agent is on the way. |
 | Pay in cash | Agent + motorist | Placement page → **Take cash** (`POST /boot-portal/cash`). The agent enters the amount (at least the fee; less is a waiver, dispatch only). The motorist reads the release (`cashReleaseText`), prints their name and signs on the agent's phone. Stored: `paid_amount_cents`, `paid_at`, `cash_received_by`, `cash_lat/lon`, `motorist_release_*`, `motorist_release_via = 'agent'`; `release_reason = 'cash'`; a `paid_cash` event. Shares are split as for a card payment. |
 | Waive / emergency | Dispatch / any agent | Release without payment (dispatch, with a reason) or emergency release (any agent, a reason and 20+ characters, logged as `emergency_release`). |
@@ -38,6 +38,10 @@ vehicle, the property and the fee. That is the trade for one sticker on every bo
   `boot-pay`'s `BOOT_PAY_PAGE_URL` secret must be `https://boot-release.vercel.app`.
 
 ## Open items
+
+- **Make, model and color** need Plate Recognizer's MMC add-on. The plan has it; the cameras stopped asking for it on
+  2026-11-10 (`PR_MMC_ENABLED=false` on camera-snapshot), which does not affect `read-plate`. If the add-on ever lapses,
+  `read-plate` reads the plate and state only, and the vehicle stays blank unless the agent types it.
 
 - **Release wording is a draft** (`RELEASE_VERSION = draft-2026-12-14.2` in `_shared/release.ts`, mirrored in
   `frontend/src/agent/logic.js`). Get it reviewed by counsel; change the text and the version together.
