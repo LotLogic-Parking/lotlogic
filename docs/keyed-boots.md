@@ -39,8 +39,9 @@ vehicle, the property and the fee. That is the trade for one sticker on every bo
 
 ## Open items
 
-- **Make, model and color** need Plate Recognizer's MMC add-on. The cameras' reads stopped carrying them on 2026-11-10;
-  without it `read-plate` reads the plate and state only, and the vehicle stays blank unless the agent types it.
+- **Make, model and color** need Plate Recognizer's MMC add-on. The plan has it; the cameras stopped asking for it on
+  2026-11-10 (`PR_MMC_ENABLED=false` on camera-snapshot), which does not affect `read-plate`. If the add-on ever lapses,
+  `read-plate` reads the plate and state only, and the vehicle stays blank unless the agent types it.
 
 - **Release wording is a draft** (`RELEASE_VERSION = draft-2026-12-14.2` in `_shared/release.ts`, mirrored in
   `frontend/src/agent/logic.js`). Get it reviewed by counsel; change the text and the version together.
