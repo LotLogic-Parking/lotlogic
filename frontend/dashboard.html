@@ -4057,6 +4057,17 @@
        A fourth one (Pause enforcement, Part 3) joins the same grid. */
     .ot-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; }
     .ot-action { min-height: 52px; background: var(--bg-card); }
+    /* The office's camera sheet (OfficeCameraSheet.jsx): live view, then the motion pictures. */
+    .ocs-motion { margin-top: 18px; border-top: 1px solid var(--border); padding-top: 14px; }
+    .ocs-motion-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .ocs-title { margin: 0; font-size: 16px; font-weight: 800; color: var(--text-primary); }
+    .ocs-note { font-size: 13px; color: var(--text-muted); margin: 6px 0 10px; }
+    .ocs-day { margin-top: 12px; }
+    .ocs-day-label { font-size: 12px; font-weight: 700; color: var(--text-secondary); margin-bottom: 6px; }
+    .ocs-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; }
+    .ocs-shot { display: block; text-decoration: none; color: var(--text-primary); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--bg-inset); }
+    .ocs-shot img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; background: #000; }
+    .ocs-shot span { display: block; padding: 4px 8px; font-size: 12px; font-weight: 700; }
     .ot-action[aria-expanded="true"] {
       background: linear-gradient(var(--accent-tint), var(--accent-tint)), var(--bg-card);
       border-color: var(--accent); color: var(--accent-text);

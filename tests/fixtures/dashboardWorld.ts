@@ -1832,6 +1832,12 @@ export async function mockBackend(page: Page, world: World, opts: { fonts?: Font
         ({ reply, handledBy } = answerRest(world, req, url, body));
       } else if (url.origin === SUPABASE_ORIGIN && url.pathname.startsWith('/functions/v1/admin-ops')) {
         ({ reply, handledBy } = answerAdminOps(world, method, url.pathname.split('/').filter(Boolean).slice(3), body));
+      } else if (url.origin === SUPABASE_ORIGIN && url.pathname.startsWith('/functions/v1/office-cameras')) {
+        // A property office's own PTZ cameras (Today's camera button): none in the sample world.
+        const r = url.pathname.split('/').pop();
+        reply = r === 'cameras' ? { json: { ok: true, cameras: [] } } : r === 'motion' ? { json: { ok: true, events: [] } }
+          : { status: 503, json: { ok: false, error: 'cameras_not_set_up', message: "The cameras aren't connected yet." } };
+        handledBy = `office-cameras.${r}`;
       } else if (url.origin === SUPABASE_ORIGIN && url.pathname.startsWith('/functions/v1/boot-portal')) {
         ({ reply, handledBy } = answerBootPortal(world, method, url.pathname.split('/').pop() ?? '', url.searchParams, body));
       }
