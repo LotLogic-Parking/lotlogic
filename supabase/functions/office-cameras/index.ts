@@ -1,23 +1,25 @@
 // office-cameras: a property office's own PTZ cameras (the Today screen's camera button, e.g. "Dumpster" at
-// Norman Lofts), and the motion pictures the camera runner saves from them.
+// Norman Lofts), and the motion clips the camera runner records from them.
 //
 //   GET  /office-cameras/cameras?property_id= the same people: that property's pan/tilt cameras, always 200 (empty when
 //                                              it has none, or the runner can't be reached), so Today can ask quietly
 //   GET  /office-cameras/pass?property_id=    the office (or a LotLogic admin): a 15-minute camera-runner pass that
 //                                              opens only that property's cameras (lotlogic-camera-runner, props claim)
-//   GET  /office-cameras/motion?property_id=  the same people: that property's latest motion pictures, signed URLs
+//   GET  /office-cameras/motion?property_id=  the same people: that property's latest motion events, each a still and
+//                                              a one-minute clip (signed URLs)
 //   POST /office-cameras/motion               the camera runner only (X-Runner-Signature: hex hmac-sha256 of the body
-//                                              with CAMERA_RUNNER_SECRET): one motion picture to keep
+//                                              with CAMERA_RUNNER_SECRET): upload links for one event's still and clip
 //
 // Who is signed in comes from the backend (GET /auth/me with the dashboard's token), as boot-portal does: its claims
-// are not trusted here. The pictures live in the private Storage bucket `camera-motion`, 30 days.
+// are not trusted here. The files live in the private Storage bucket `camera-motion`, 30 days.
 // verify_jwt is off (supabase/config.toml): the runner has no JWT; every route checks its own caller.
 import { admin, CORS, HttpError, json } from "../_shared/boot.ts";
-import { BUCKET, KEEP_DAYS, motionPath, officePass, officeProperty, parseMotionName, readUpload, runnerSigOk } from "./office.ts";
+import { BUCKET, groupMotion, KEEP_DAYS, motionPath, officePass, officeProperty, parseMotionName, readClipRequest, runnerSigOk } from "./office.ts";
 
 const DASHBOARD_API = (Deno.env.get("LOTLOGIC_API_URL") ?? "https://lotlogic-backend-production.up.railway.app").replace(/\/+$/, "");
 const SECRET = Deno.env.get("CAMERA_RUNNER_SECRET");
-const LIST_MAX = 60;
+const LIST_MAX = 120; // files: 60 events, a still and a clip each
+const BUCKET_OPTS = { public: false, fileSizeLimit: 60_000_000, allowedMimeTypes: ["image/jpeg", "video/mp4"] };
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") {
@@ -26,7 +28,7 @@ Deno.serve(async (req) => {
   const url = new URL(req.url);
   const route = url.pathname.split("/").filter(Boolean).pop();
   try {
-    if (route === "motion" && req.method === "POST") return json(await saveMotion(req));
+    if (route === "motion" && req.method === "POST") return json(await uploadLinks(req));
     if (req.method === "GET" && (route === "pass" || route === "motion" || route === "cameras")) {
       const prop = await requireOffice(req, url.searchParams.get("property_id"));
       if (route === "pass") return json(await passFor(prop.id, prop.sub));
@@ -90,36 +92,42 @@ async function listMotion(propertyId: string) {
     if (/not found/i.test(error.message)) return { ok: true, events: [] };
     throw error;
   }
-  const rows = (data ?? []).map((f) => ({ name: f.name, ...parseMotionName(f.name) })).filter((f) => f.at);
-  if (!rows.length) return { ok: true, events: [] };
+  const events = groupMotion((data ?? []).map((f) => f.name)).filter((e) => e.jpg);
+  if (!events.length) return { ok: true, events: [] };
+  const names = events.flatMap((e) => [e.jpg, e.mp4].filter(Boolean) as string[]);
   const { data: signed, error: sErr } = await db.storage.from(BUCKET)
-    .createSignedUrls(rows.map((f) => `${propertyId}/${f.name}`), 3600);
+    .createSignedUrls(names.map((n) => `${propertyId}/${n}`), 3600);
   if (sErr) throw sErr;
+  const url = new Map(names.map((n, i) => [n, signed?.[i]?.signedUrl ?? null]));
   return {
     ok: true,
-    events: rows.map((f, i) => ({ at: f.at, camera_id: f.camera_id, url: signed?.[i]?.signedUrl ?? null })).filter((e) => e.url),
+    events: events.map((e) => ({ at: e.at, camera_id: e.camera_id, url: url.get(e.jpg!) ?? null, clip_url: e.mp4 ? url.get(e.mp4) ?? null : null }))
+      .filter((e) => e.url),
   };
 }
 
-async function saveMotion(req: Request) {
+/** The runner's request: signed upload links for an event's still and clip (it PUTs the files to Storage itself). */
+async function uploadLinks(req: Request) {
   const raw = await req.text();
   if (!(await runnerSigOk(SECRET, raw, req.headers.get("x-runner-signature")))) throw new HttpError(401, "bad_signature");
   let up;
   try {
-    up = readUpload(JSON.parse(raw));
+    up = readClipRequest(JSON.parse(raw));
   } catch (e) {
-    throw new HttpError(400, "bad_upload", e instanceof Error ? e.message : "bad upload");
+    throw new HttpError(400, "bad_request", e instanceof Error ? e.message : "bad request");
   }
   const db = admin();
-  const path = motionPath(up.propertyId, up.cameraId, up.at);
-  let put = await db.storage.from(BUCKET).upload(path, up.jpeg, { contentType: "image/jpeg", upsert: false });
-  if (put.error && /not found/i.test(put.error.message)) {
-    await db.storage.createBucket(BUCKET, { public: false, fileSizeLimit: 2_000_000, allowedMimeTypes: ["image/jpeg"] });
-    put = await db.storage.from(BUCKET).upload(path, up.jpeg, { contentType: "image/jpeg", upsert: false });
+  const { error: bErr } = await db.storage.getBucket(BUCKET);
+  if (bErr) await db.storage.createBucket(BUCKET, BUCKET_OPTS);
+  else await db.storage.updateBucket(BUCKET, BUCKET_OPTS);
+  const uploads: Record<string, string> = {};
+  for (const ext of ["jpg", "mp4"] as const) {
+    const { data, error } = await db.storage.from(BUCKET).createSignedUploadUrl(motionPath(up.propertyId, up.cameraId, up.at, ext));
+    if (error || !data) throw error ?? new Error("no upload link");
+    uploads[ext] = data.signedUrl;
   }
-  if (put.error && !/exists/i.test(put.error.message)) throw put.error;
   await prune(db, up.propertyId).catch((e) => console.warn("prune failed:", e?.message ?? e));
-  return { ok: true, path };
+  return { ok: true, uploads };
 }
 
 /** Drop this property's pictures older than KEEP_DAYS (oldest first, a page at a time). */

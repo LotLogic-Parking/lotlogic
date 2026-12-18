@@ -6,7 +6,7 @@
  * ("like we do in the 5015 North Tryon lot"), and can pull the camera's motion-flagged events.
  *
  * The office asks the office-cameras edge function: GET cameras (always 200), GET pass (a runner pass
- * scoped to its property), GET motion (the stills the runner kept). Built on the mock world with a fake
+ * scoped to its property), GET motion (each event's still and one-minute clip). Built on the mock world with a fake
  * runner; no backend, no logins, no production data.
  */
 import path from 'node:path';
@@ -38,7 +38,7 @@ test('the office opens its Dumpster camera from Today: live view, pan/tilt, moti
       if (r === 'cameras') return { json: { ok: true, cameras: [DUMPSTER] } };
       if (r === 'pass') return { json: { ok: true, url: RUNNER, token: 'office-pass', expires_at: new Date(Date.now() + 15 * 60_000).toISOString() } };
       return { json: { ok: true, events: [
-        { at: new Date(world.now.getTime() - 20 * 60_000).toISOString(), camera_id: DUMPSTER.id, url: `${PHOTO_ORIGIN}/entry/MOTION1.svg` },
+        { at: new Date(world.now.getTime() - 20 * 60_000).toISOString(), camera_id: DUMPSTER.id, url: `${PHOTO_ORIGIN}/entry/MOTION1.svg`, clip_url: `${RUNNER}/clips/one.mp4` },
         { at: new Date(world.now.getTime() - 26 * 3600_000).toISOString(), camera_id: DUMPSTER.id, url: `${PHOTO_ORIGIN}/entry/MOTION2.svg` },
       ] } };
     },
@@ -55,6 +55,7 @@ test('the office opens its Dumpster camera from Today: live view, pan/tilt, moti
     if (u.pathname.endsWith('/stream')) return r.fulfill({ status: 200, contentType: 'image/svg+xml', body: PICTURE });
     if (u.pathname.endsWith('/move')) { moves.push(JSON.parse(req.postData() || '{}')); return r.fulfill(json({ ok: true })); }
     if (u.pathname.endsWith('/stop')) return r.fulfill(json({ ok: true }));
+    if (u.pathname.startsWith('/clips/')) return r.fulfill({ status: 200, contentType: 'video/mp4', body: '' });
     return r.fulfill(json({ error: 'not_found' }, 404));
   });
   void goto;
@@ -74,6 +75,10 @@ test('the office opens its Dumpster camera from Today: live view, pan/tilt, moti
   await expect(sheet.getByRole('heading', { name: 'Motion' })).toBeVisible();
   await expect(sheet.locator('.ocs-shot')).toHaveCount(2);
   await expect(sheet.locator('.ocs-day-label')).toHaveCount(2);
+  // The one with a recording plays it in the sheet; the one without opens its still.
+  await sheet.locator('button.ocs-shot').click();
+  await expect(sheet.getByTestId('ocs-video')).toHaveAttribute('src', `${RUNNER}/clips/one.mp4`);
+  await expect(sheet.locator('a.ocs-shot')).toHaveCount(1);
   expect(asked.every((a) => a.endsWith(`:${M.id}`))).toBe(true);
   expect(world.calls.some((c) => c.path.includes('boot-portal/camera-pass'))).toBe(false);
   expect(problems(world)).toEqual({ unhandled: [], consoleErrors: [] });

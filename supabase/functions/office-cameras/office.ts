@@ -43,17 +43,34 @@ export function officeProperty(me: unknown, propertyId: unknown): { id: string; 
   return null;
 }
 
-/** `<property>/<UTC time, sortable>_<camera>.jpg`: listing a property's folder by name, descending, is newest first. */
-export function motionPath(propertyId: string, cameraId: string, at: Date): string {
+/**
+ * `<property>/<UTC time, sortable>_<camera>.<jpg|mp4>`: one motion event is a still and a clip with the same name;
+ * listing a property's folder by name, descending, is newest first.
+ */
+export function motionPath(propertyId: string, cameraId: string, at: Date, ext: "jpg" | "mp4" = "jpg"): string {
   const stamp = at.toISOString().replace(/[:.]/g, "-");
-  return `${propertyId.toLowerCase()}/${stamp}_${cameraId}.jpg`;
+  return `${propertyId.toLowerCase()}/${stamp}_${cameraId}.${ext}`;
 }
 
-/** {at, camera_id} from a stored name, or null for anything else in the folder. */
-export function parseMotionName(name: string): { at: string; camera_id: string } | null {
-  const m = /^(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z_([0-9a-f]{12})\.jpg$/.exec(name);
+/** {at, camera_id, ext} from a stored name, or null for anything else in the folder. */
+export function parseMotionName(name: string): { at: string; camera_id: string; ext: "jpg" | "mp4" } | null {
+  const m = /^(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z_([0-9a-f]{12})\.(jpg|mp4)$/.exec(name);
   if (!m) return null;
-  return { at: `${m[1]}T${m[2]}:${m[3]}:${m[4]}.${m[5]}Z`, camera_id: m[6] };
+  return { at: `${m[1]}T${m[2]}:${m[3]}:${m[4]}.${m[5]}Z`, camera_id: m[6], ext: m[7] as "jpg" | "mp4" };
+}
+
+/** Stored names (newest first) into events: each event's still and clip, by its shared name. */
+export function groupMotion(names: string[]): Array<{ at: string; camera_id: string; jpg: string | null; mp4: string | null }> {
+  const out = new Map<string, { at: string; camera_id: string; jpg: string | null; mp4: string | null }>();
+  for (const name of names) {
+    const p = parseMotionName(name);
+    if (!p) continue;
+    const key = name.slice(0, -4);
+    const e = out.get(key) ?? { at: p.at, camera_id: p.camera_id, jpg: null, mp4: null };
+    e[p.ext] = name;
+    out.set(key, e);
+  }
+  return [...out.values()];
 }
 
 /** The runner signs the raw body: hex hmac-sha256 with the shared secret (CAMERA_RUNNER_SECRET). */
@@ -65,16 +82,13 @@ export async function runnerSigOk(secret: string | undefined, body: string, sigH
   return diff === 0;
 }
 
-/** A runner upload, checked: {property_id, camera_id, detected_at, jpeg (base64)}. Throws a short reason. */
-export function readUpload(body: unknown, now = Date.now()): { propertyId: string; cameraId: string; at: Date; jpeg: Uint8Array } {
+/** A runner's request for upload links, checked: {property_id, camera_id, detected_at}. Throws a short reason. */
+export function readClipRequest(body: unknown, now = Date.now()): { propertyId: string; cameraId: string; at: Date } {
   const b = (body ?? {}) as Record<string, unknown>;
   if (typeof b.property_id !== "string" || !UUID.test(b.property_id)) throw new Error("property_id");
   if (typeof b.camera_id !== "string" || !CAM.test(b.camera_id)) throw new Error("camera_id");
   const at = new Date(typeof b.detected_at === "string" ? b.detected_at : NaN);
+  // The recording runs up to 3 minutes before it asks, so allow a little more than that.
   if (Number.isNaN(at.getTime()) || Math.abs(at.getTime() - now) > 10 * 60_000) throw new Error("detected_at");
-  if (typeof b.jpeg !== "string" || b.jpeg.length > 2_000_000) throw new Error("jpeg");
-  const bin = atob(b.jpeg);
-  const jpeg = Uint8Array.from(bin, (c) => c.charCodeAt(0));
-  if (jpeg.length < 4 || jpeg[0] !== 0xff || jpeg[1] !== 0xd8) throw new Error("jpeg");
-  return { propertyId: b.property_id.toLowerCase(), cameraId: b.camera_id, at, jpeg };
+  return { propertyId: b.property_id.toLowerCase(), cameraId: b.camera_id, at };
 }

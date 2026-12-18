@@ -6,7 +6,8 @@ import { getOfficePass, listMotion, motionByDay } from '../../lib/cameras.js';
 // ── A property office's PTZ camera: live view, pan/tilt, and its motion pictures ──
 // Today's camera button (e.g. "Dumpster" at Norman Lofts) opens this. The live view is
 // LotLogic's own (LiveCameras), on a pass that opens only this property's cameras.
-// Below it, the stills the camera runner kept when the camera flagged motion (lib/cameras.js).
+// Below it, the motion events: the minute after each motion alert, recorded by the camera runner
+// (lib/cameras.js), a still to pick from and the clip to play.
 
 const LiveCameras = lazyPage(() => import('../LiveCameras.jsx'));
 const TIME = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: 'numeric', minute: '2-digit' });
@@ -16,6 +17,7 @@ export function OfficeCameraSheet({ property, title, onClose }) {
   const [events, setEvents] = useState(null);
   const [err, setErr] = useState('');
   const [n, setN] = useState(0);
+  const [playing, setPlaying] = useState(null);
 
   useEffect(() => {
     let live = true;
@@ -39,7 +41,16 @@ export function OfficeCameraSheet({ property, title, onClose }) {
           <h3 id="ocs-motion-title" className="ocs-title">Motion</h3>
           <button type="button" className="pq-btn pq-btn--quiet pq-btn--small" onClick={() => setN(k => k + 1)}>Refresh</button>
         </div>
-        <p className="ocs-note">A picture each time the camera sees movement, kept 30 days. Older footage is on the camera's SD card, in the O-KAM app.</p>
+        <p className="ocs-note">A one-minute recording each time the camera sees movement, kept 30 days. Older footage is on the camera's SD card, in the O-KAM app.</p>
+        {playing && (
+          <div className="ocs-player">
+            <video key={playing.clip_url} src={playing.clip_url} poster={playing.url} controls autoPlay muted playsInline data-testid="ocs-video" />
+            <div className="ocs-player-bar">
+              <span>Motion at {TIME.format(new Date(playing.at))}</span>
+              <button type="button" className="pq-btn pq-btn--quiet pq-btn--small" onClick={() => setPlaying(null)}>Close</button>
+            </div>
+          </div>
+        )}
         {err && <div className="pq-banner" role="status">{err}</div>}
         {events === null && <p className="ocs-note">Loading…</p>}
         {events && !err && events.length === 0 && <p className="ocs-note">No motion yet.</p>}
@@ -49,10 +60,17 @@ export function OfficeCameraSheet({ property, title, onClose }) {
             <ul className="ocs-grid">
               {d.events.map(e => (
                 <li key={`${e.at}${e.camera_id}`}>
-                  <a href={e.url} target="_blank" rel="noopener noreferrer" className="ocs-shot">
-                    <img src={e.url} alt={`Motion at ${TIME.format(new Date(e.at))}`} loading="lazy" />
-                    <span>{TIME.format(new Date(e.at))}</span>
-                  </a>
+                  {e.clip_url ? (
+                    <button type="button" className="ocs-shot" aria-pressed={playing?.clip_url === e.clip_url} onClick={() => setPlaying(e)}>
+                      <img src={e.url} alt="" loading="lazy" />
+                      <span><span aria-hidden="true">▶ </span>{TIME.format(new Date(e.at))}<span className="pq-sr"> · play the recording</span></span>
+                    </button>
+                  ) : (
+                    <a href={e.url} target="_blank" rel="noopener noreferrer" className="ocs-shot">
+                      <img src={e.url} alt={`Motion at ${TIME.format(new Date(e.at))}`} loading="lazy" />
+                      <span>{TIME.format(new Date(e.at))}</span>
+                    </a>
+                  )}
                 </li>
               ))}
             </ul>

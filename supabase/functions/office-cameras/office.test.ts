@@ -1,5 +1,5 @@
 import { assert, assertEquals, assertThrows } from "jsr:@std/assert@1";
-import { motionPath, officePass, officeProperty, parseMotionName, PASS_SECONDS, readUpload, runnerSigOk } from "./office.ts";
+import { groupMotion, motionPath, officePass, officeProperty, parseMotionName, PASS_SECONDS, readClipRequest, runnerSigOk } from "./office.ts";
 
 const P = "16eb1e60-8cea-4e1a-aed4-a92bf8200cb8";
 const OTHER = "78e8c132-4fbe-4869-84a8-ba4bd5d478a3";
@@ -39,7 +39,8 @@ Deno.test("motion pictures are named so that name order is time order, and read 
   const at = new Date("2026-12-18T15:04:05.678Z");
   const path = motionPath(P.toUpperCase(), "18ef3c73648c", at);
   assertEquals(path, `${P}/2026-12-18T15-04-05-678Z_18ef3c73648c.jpg`);
-  assertEquals(parseMotionName(path.split("/")[1]), { at: at.toISOString(), camera_id: "18ef3c73648c" });
+  assertEquals(parseMotionName(path.split("/")[1]), { at: at.toISOString(), camera_id: "18ef3c73648c", ext: "jpg" });
+  assertEquals(motionPath(P, "18ef3c73648c", at, "mp4"), `${P}/2026-12-18T15-04-05-678Z_18ef3c73648c.mp4`);
   assertEquals(parseMotionName(".emptyFolderPlaceholder"), null);
   assert(motionPath(P, "18ef3c73648c", new Date("2026-12-18T15:04:06Z")) > path);
 });
@@ -53,14 +54,20 @@ Deno.test("a runner upload needs the runner's signature over the exact body", as
   assert(!(await runnerSigOk("s", body, null)));
 });
 
-Deno.test("an upload is checked: property, camera, a recent time, a JPEG", () => {
+Deno.test("a still and a clip with the same name are one event; a clip still uploading shows without its video", () => {
+  const n = (t: string, ext: string) => `2026-12-18T15-0${t}-00-000Z_18ef3c73648c.${ext}`;
+  assertEquals(groupMotion([n("5", "mp4"), n("5", "jpg"), n("4", "jpg"), "x.txt"]), [
+    { at: "2026-12-18T15:05:00.000Z", camera_id: "18ef3c73648c", jpg: n("5", "jpg"), mp4: n("5", "mp4") },
+    { at: "2026-12-18T15:04:00.000Z", camera_id: "18ef3c73648c", jpg: n("4", "jpg"), mp4: null },
+  ]);
+});
+
+Deno.test("a request for upload links is checked: property, camera, a recent time", () => {
   const now = Date.UTC(2026, 11, 18, 15, 0, 0);
-  const jpeg = btoa(String.fromCharCode(0xff, 0xd8, 0xff, 0xe0, 1, 2, 3));
-  const ok = { property_id: P, camera_id: "18ef3c73648c", detected_at: new Date(now - 5000).toISOString(), jpeg };
-  const u = readUpload(ok, now);
-  assertEquals([u.propertyId, u.cameraId, u.jpeg.length], [P, "18ef3c73648c", 7]);
-  assertThrows(() => readUpload({ ...ok, property_id: "x" }, now));
-  assertThrows(() => readUpload({ ...ok, camera_id: "../../x" }, now));
-  assertThrows(() => readUpload({ ...ok, detected_at: new Date(now - 3600_000).toISOString() }, now));
-  assertThrows(() => readUpload({ ...ok, jpeg: btoa("GIF89a") }, now));
+  const ok = { property_id: P, camera_id: "18ef3c73648c", detected_at: new Date(now - 200_000).toISOString() };
+  const u = readClipRequest(ok, now);
+  assertEquals([u.propertyId, u.cameraId], [P, "18ef3c73648c"]);
+  assertThrows(() => readClipRequest({ ...ok, property_id: "x" }, now));
+  assertThrows(() => readClipRequest({ ...ok, camera_id: "../../x" }, now));
+  assertThrows(() => readClipRequest({ ...ok, detected_at: new Date(now - 3600_000).toISOString() }, now));
 });

@@ -4067,7 +4067,12 @@
     .ocs-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; }
     .ocs-shot { display: block; text-decoration: none; color: var(--text-primary); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--bg-inset); }
     .ocs-shot img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; background: #000; }
-    .ocs-shot span { display: block; padding: 4px 8px; font-size: 12px; font-weight: 700; }
+    .ocs-shot > span { display: block; padding: 4px 8px; font-size: 12px; font-weight: 700; }
+    button.ocs-shot { width: 100%; padding: 0; text-align: start; cursor: pointer; font: inherit; }
+    button.ocs-shot[aria-pressed="true"] { border-color: var(--accent); }
+    .ocs-player { margin: 10px 0; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: #000; }
+    .ocs-player video { display: block; width: 100%; aspect-ratio: 16 / 9; background: #000; }
+    .ocs-player-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; background: var(--bg-card); font-size: 13px; font-weight: 700; color: var(--text-primary); }
     .ot-action[aria-expanded="true"] {
       background: linear-gradient(var(--accent-tint), var(--accent-tint)), var(--bg-card);
       border-color: var(--accent); color: var(--accent-text);
