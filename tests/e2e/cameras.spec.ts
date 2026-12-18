@@ -44,6 +44,8 @@ async function routeRunner(page: Page, rn: Runner) {
     const u = new URL(req.url());
     if (req.method() === 'OPTIONS') return r.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': 'GET, POST' } });
     if (u.pathname === '/cameras') { rn.lists++; return r.fulfill(json({ cameras: CAMS })); }
+    if (u.pathname === '/still.svg') return r.fulfill({ status: 200, contentType: 'image/svg+xml', body: PICTURE });
+    if (u.pathname === '/clip.mp4') return r.fulfill({ status: 200, contentType: 'video/mp4', body: '' });
     const m = u.pathname.match(/^\/cam\/([0-9a-f]+)\/(stream|move|stop)$/);
     if (m && m[2] === 'stream') {
       rn.streams.push(`${m[1]}?t=${u.searchParams.get('t')}`);
@@ -123,6 +125,29 @@ test.describe('Live cameras @desktop-only', () => {
     // Back to the property.
     await panel.getByRole('button', { name: 'Back', exact: true }).click();
     await expect(page.getByTestId('pp-panel-cameras')).toHaveCount(0);
+  });
+
+  test('under Live cameras, the admin sees the property\'s dumpster motion recordings, with or without an office screen', async ({ page }) => {
+    // Owner, 2026-12-18: every dumpster camera records its motion "even if there is no management tab".
+    const { world } = await open(page, 'admin', `/app?property=${MAYFIELD.id}`);
+    const asked: string[] = [];
+    world.overrides.push({
+      url: /functions\/v1\/office-cameras\/motion/,
+      respond: ({ url }) => {
+        asked.push(url.searchParams.get('property_id') || '');
+        return { json: { ok: true, events: [
+          { at: new Date(world.now.getTime() - 9 * 60_000).toISOString(), camera_id: '18ef3c11ce77', url: `${RUNNER}/still.svg`, clip_url: `${RUNNER}/clip.mp4` },
+        ] } };
+      },
+    });
+    await expect(adminScreen(page)).toBeVisible({ timeout: 30_000 });
+    await more(page).click();
+    await menu(page).getByRole('button', { name: /^Live cameras/ }).click();
+    const motion = page.getByTestId('pp-panel-cameras').getByTestId('camera-motion');
+    await expect(motion.getByRole('heading', { name: 'Motion' })).toBeVisible({ timeout: 30_000 });
+    await motion.locator('button.ocs-shot').click();
+    await expect(motion.getByTestId('ocs-video')).toHaveAttribute('src', `${RUNNER}/clip.mp4`);
+    expect(asked).toEqual([MAYFIELD.id]);
   });
 
   test('a strip mall: a Do not tow list instead of Parking passes, kept by LotLogic; no QR codes', async ({ page }) => {
