@@ -593,9 +593,14 @@ async function unlock(db: SupabaseClient, me: Me, body: Record<string, unknown>)
 // a card payment. A Square checkout the motorist had started stays open in Square: if it is paid as well, the payments
 // log shows both on the same placement, to be refunded.
 async function cash(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
-  // The cash is recorded against the agent who holds it (boot_deployments.cash_received_by).
-  if (!me.member_id) throw new HttpError(403, "agent_only", "Cash is recorded against the agent who took it. Sign in as that agent.");
   const dep = await myPlacement(db, me, body.deployment_id);
+  // The cash is recorded against the agent who holds it (boot_deployments.cash_received_by). A LotLogic admin on a
+  // dashboard session has no partner_members row of their own; their cash goes against the company's agent with
+  // their email (owner 2026-12-18: an admin who boots and takes cash is also an agent of the company).
+  const takerId = me.member_id ?? await adminAgentId(db, me, dep.partner_id);
+  if (!takerId) {
+    throw new HttpError(403, "agent_only", "Cash is recorded against the agent who took it. Add yourself as an agent of the company with your email, or sign in as that agent.");
+  }
   openCheck(dep);
   if (dep.status === "release_authorized") {
     throw new HttpError(409, "already_released", `The boot on ${dep.plate_text} is already released (${dep.release_reason}). Don't take cash for it.`);
@@ -613,17 +618,17 @@ async function cash(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
   const lotlogicShare = Math.round(c.amountCents * rate);
   const lat = num(body.lat), lon = num(body.lon), acc = num(body.accuracy_m);
   const { data: done, error } = await db.from("boot_deployments").update({
-    status: "release_authorized", release_reason: "cash", released_at: at.toISOString(), released_by: me.member_id,
+    status: "release_authorized", release_reason: "cash", released_at: at.toISOString(), released_by: takerId,
     paid_at: at.toISOString(), paid_amount_cents: c.amountCents,
     lotlogic_share_cents: lotlogicShare, partner_share_cents: c.amountCents - lotlogicShare,
-    cash_received_by: me.member_id, cash_lat: lat, cash_lon: lon, cash_accuracy_m: acc,
+    cash_received_by: takerId, cash_lat: lat, cash_lon: lon, cash_accuracy_m: acc,
     motorist_release_name: c.name, motorist_release_signature_path: c.signaturePath, motorist_release_text: text,
     motorist_release_at: at.toISOString(), motorist_release_via: "agent",
   }).eq("id", dep.id).in("status", ["locking", "active"]).is("paid_at", null).select("id").maybeSingle();
   if (error) throw error;
   if (!done) throw new HttpError(409, "changed", "This placement changed while you were on it (it may have just been paid). Reload before taking cash.");
   await db.from("boot_events").insert({
-    boot_id: dep.boot_id, deployment_id: dep.id, source: "server", transport: "web", action: "paid_cash", actor_member_id: me.member_id,
+    boot_id: dep.boot_id, deployment_id: dep.id, source: "server", transport: "web", action: "paid_cash", actor_member_id: takerId,
     lat, lon, gps_accuracy_m: acc,
     details: {
       amount_cents: c.amountCents, fee_cents: dep.fee_cents, motorist_name: c.name, signature_path: c.signaturePath,
@@ -631,6 +636,15 @@ async function cash(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
     },
   });
   return { ok: true, release_text: text, message: "Cash recorded and released. Take the boot off with its key, then mark it removed." };
+}
+
+/** A LotLogic admin's own agent row in the placement's company: same email, not removed. Null for anyone else. */
+async function adminAgentId(db: SupabaseClient, me: Me, partnerId: string): Promise<string | null> {
+  if (!me.lotlogic || !me.email) return null;
+  const { data, error } = await db.from("partner_members").select("id, email").eq("partner_id", partnerId).is("removed_at", null);
+  if (error) throw error;
+  const email = me.email.trim().toLowerCase();
+  return (data ?? []).find((m) => (m.email ?? "").trim().toLowerCase() === email)?.id ?? null;
 }
 
 // ---------------------------------------------------------------- emergency release (any signed-in user, always logged)
