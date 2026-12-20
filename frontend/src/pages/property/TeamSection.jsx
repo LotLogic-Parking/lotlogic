@@ -53,7 +53,7 @@ export function TeamSection({ property, user }) {
     setInviting(true);
     setError('');
     try {
-      await requestsApi.inviteMember(property.id, { email: invite.email.trim(), name: invite.name.trim(), role: invite.role, admin: invite.admin });
+      await requestsApi.inviteMember(property.id, { email: invite.email.trim(), name: invite.name.trim(), role: invite.role, can_add_people: invite.admin });
       setInvite({ email: '', name: '', role: 'manager', admin: false });
       setShowInvite(false);
       addToast('Invite sent', 'success');
