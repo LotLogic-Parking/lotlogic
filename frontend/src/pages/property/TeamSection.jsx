@@ -53,7 +53,7 @@ export function TeamSection({ property, user }) {
     setInviting(true);
     setError('');
     try {
-      await requestsApi.inviteMember(property.id, { email: invite.email.trim(), name: invite.name.trim(), role: invite.role, can_add_people: invite.admin });
+      await requestsApi.inviteMember(property.id, { email: invite.email.trim(), name: invite.name.trim(), role: invite.role, can_add_people: invite.role === 'manager' && invite.admin });
       setInvite({ email: '', name: '', role: 'manager', admin: false });
       setShowInvite(false);
       addToast('Invite sent', 'success');
@@ -166,7 +166,7 @@ export function TeamSection({ property, user }) {
             style={{ padding: '10px 12px', background: 'var(--bg-inset)', border: '1px solid var(--border)', borderRadius: 8, color: 'var(--text-primary)', fontSize: 14 }} />
           <div style={{ display: 'flex', gap: 6 }}>
             {['manager', 'viewer'].map(r => (
-              <button key={r} type="button" onClick={() => setInvite({ ...invite, role: r })}
+              <button key={r} type="button" onClick={() => setInvite({ ...invite, role: r, admin: r === 'manager' && invite.admin })}
                 style={{
                   flex: 1, padding: '8px', borderRadius: 8, fontSize: 12, fontWeight: 700, cursor: 'pointer',
                   border: invite.role === r ? '1px solid var(--accent)' : '1px solid var(--border)',
@@ -177,10 +177,13 @@ export function TeamSection({ property, user }) {
               >{r === 'manager' ? 'Manager' : 'View only'}</button>
             ))}
           </div>
-          <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--text-muted)', fontWeight: 600 }}>
-            <input type="checkbox" checked={invite.admin} onChange={e => setInvite({ ...invite, admin: e.target.checked })} />
-            Can add people
-          </label>
+          {/* Only a manager can add people (the backend 422s viewer_cannot_add_people). */}
+          {invite.role === 'manager' && (
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--text-muted)', fontWeight: 600 }}>
+              <input type="checkbox" checked={invite.admin} onChange={e => setInvite({ ...invite, admin: e.target.checked })} />
+              Can add people
+            </label>
+          )}
           {error && <div style={{ color: '#f87171', fontSize: 12 }}>{error}</div>}
           <button type="submit" disabled={inviting} style={{ background: 'var(--accent)', color: 'var(--on-accent)', border: 'none', borderRadius: 8, padding: '10px', fontSize: 13, fontWeight: 700, cursor: inviting ? 'wait' : 'pointer' }}>
             {inviting ? 'Sending…' : 'Send invite'}
