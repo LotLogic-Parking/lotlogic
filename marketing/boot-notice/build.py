@@ -33,22 +33,19 @@ ART = f'''<rect x="-15" y="-15" width="430" height="602" fill="#fff"/>
 {line("immobilized will damage your vehicle.",513,size=18.6,fill=RED)}
 {line("AVISO: Mover su vehículo inmovilizado lo dañará.",538,w=342,style="BoldItalic",fill=RED)}
 </g>'''
-# The warning notice: no boot on the car. Amber, so it is never mistaken for the red boot notice.
-AMBER = "#F9B500"
-WARNING = ART[:ART.index('<rect x="18"')] + f'''<rect x="18" y="76" width="364" height="140" rx="9" fill="{AMBER}"/>
-{line("PARKING",123,size=43)}
-{line("WARNING",167,size=43)}
-{line("ADVERTENCIA DE ESTACIONAMIENTO",198,w=326,style="Regular")}
+# The warning notice (no boot on the car), in the same style as the boot notice.
+WARNING = ART[:ART.index("@HEADLINE@")] + f'''{line("PARKING",123,size=43,fill="#fff")}
+{line("WARNING",167,size=43,fill="#fff")}
+{line("ADVERTENCIA DE ESTACIONAMIENTO",197,w=326,style="Regular",fill="#fff")}
 {line("Get a parking pass or move your vehicle",253,w=360)}
-{line("Obtenga un pase o mueva su vehículo",278,size=18.6,style="Italic")}
-{line("Questions? Call us",330,size=25.5)}
-{line("¿Preguntas? Llámenos",360,size=21,style="Italic")}
+{line("Obtenga un pase de estacionamiento o mueva su vehículo",278,w=360,style="Italic")}
+{line("Call for questions or assistance",330,w=350)}
+{line("Llame si tiene preguntas o necesita ayuda",360,w=360,style="Italic")}
 {line("(877) 648-8150",429,w=358)}
-<rect x="19" y="465" width="362" height="88" rx="9" fill="none" stroke="{INK}" stroke-width="2"/>
-{line("Next time, your vehicle may be",486,size=18.6)}
-{line("immobilized at your expense.",506,size=18.6)}
-{line("La próxima vez, su vehículo podría",526,size=15.5,style="BoldItalic")}
-{line("ser inmovilizado a su costo.",543,size=15.5,style="BoldItalic")}
+<rect x="19" y="465" width="362" height="88" rx="9" fill="none" stroke="{RED}" stroke-width="2"/>
+{line("WARNING: Next time your vehicle",492,size=18.6,fill=RED)}
+{line("may be immobilized.",513,size=18.6,fill=RED)}
+{line("AVISO: La próxima vez podría ser inmovilizado.",538,w=342,style="BoldItalic",fill=RED)}
 </g>'''
 def svg(vb, w, h, body):
     return f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{vb}" width="{w}in" height="{h}in">{body}</svg>'
