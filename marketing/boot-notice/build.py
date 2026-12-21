@@ -1,4 +1,4 @@
-"""Builds the "You have been immobilized" boot notice. 3.5 x 5 in, four to a letter sheet.
+"""Builds the boot notice and the parking warning notice. 3.5 x 5 in, four to a letter sheet.
 Art is drawn 400 units wide and scaled to 3.5 in. Run: python3 build.py"""
 import subprocess, pathlib, json
 from PIL import ImageFont
@@ -33,11 +33,29 @@ ART = f'''<rect x="-15" y="-15" width="430" height="602" fill="#fff"/>
 {line("immobilized will damage your vehicle.",513,size=18.6,fill=RED)}
 {line("AVISO: Mover su vehículo inmovilizado lo dañará.",538,w=342,style="BoldItalic",fill=RED)}
 </g>'''
+# The warning notice: no boot on the car. Amber, so it is never mistaken for the red boot notice.
+AMBER = "#F9B500"
+WARNING = ART[:ART.index('<rect x="18"')] + f'''<rect x="18" y="76" width="364" height="140" rx="9" fill="{AMBER}"/>
+{line("PARKING",123,size=43)}
+{line("WARNING",167,size=43)}
+{line("ADVERTENCIA DE ESTACIONAMIENTO",198,w=326,style="Regular")}
+{line("Get a parking pass or move your vehicle",253,w=360)}
+{line("Obtenga un pase o mueva su vehículo",278,size=18.6,style="Italic")}
+{line("Questions? Call us",330,size=25.5)}
+{line("¿Preguntas? Llámenos",360,size=21,style="Italic")}
+{line("(877) 648-8150",429,w=358)}
+<rect x="19" y="465" width="362" height="88" rx="9" fill="none" stroke="{INK}" stroke-width="2"/>
+{line("Next time, your vehicle may be",486,size=18.6)}
+{line("immobilized at your expense.",506,size=18.6)}
+{line("La próxima vez, su vehículo podría",526,size=15.5,style="BoldItalic")}
+{line("ser inmovilizado a su costo.",543,size=15.5,style="BoldItalic")}
+</g>'''
 def svg(vb, w, h, body):
     return f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{vb}" width="{w}in" height="{h}in">{body}</svg>'
 jobs = []
-for suffix, headline in [("", ORIGINAL), ("-your-vehicle", VEHICLE)]:
-    art = ART.replace("@HEADLINE@", headline)
+for name, suffix, art in [("boot-notice", "", ART.replace("@HEADLINE@", ORIGINAL)),
+                          ("boot-notice", "-your-vehicle", ART.replace("@HEADLINE@", VEHICLE)),
+                          ("warning-notice", "", WARNING)]:
     scaled = f'<g transform="scale(.875)">{art}</g>'
     single = svg("-12.5 -12.5 375 525", 3.75, 5.25, scaled)
     # Letter sheet, 100 units = 1 in: 2 x 2, margins .75 in and .5 in. Cut lines run edge to edge.
@@ -45,11 +63,10 @@ for suffix, headline in [("", ORIGINAL), ("-your-vehicle", VEHICLE)]:
     cards = "".join(f'<g transform="translate({x} {y})"><g clip-path="url(#c)">{scaled}</g></g>' for x in (75, 425) for y in (50, 550))
     cuts = "".join(f"M{x} 0V1100" for x in (75, 425, 775)) + "".join(f"M0 {y}H850" for y in (50, 550, 1050))
     sheet = svg("0 0 850 1100", 8.5, 11, clip + cards + f'<path d="{cuts}" stroke="#777" stroke-width=".6"/>')
-    for n, s, w, h in [("boot-notice-3.5x5-bleed" + suffix, single, 3.75, 5.25), ("boot-notice-letter-4up" + suffix, sheet, 8.5, 11)]:
+    for n, s, w, h in [(name + "-3.5x5-bleed" + suffix, single, 3.75, 5.25), (name + "-letter-4up" + suffix, sheet, 8.5, 11)]:
         jobs.append(dict(n=str(H / n), w=w, h=h, html=f'<style>@page{{size:{w}in {h}in;margin:0}}body{{margin:0}}svg{{display:block}}</style>{s}'))
 js = '''const{chromium}=require('playwright');(async()=>{const b=await chromium.launch();for(const j of JSON.parse(require('fs').readFileSync(0))){
 const p=await b.newPage();await p.setContent(j.html);await p.pdf({path:j.n+'.pdf',width:j.w+'in',height:j.h+'in',printBackground:true,pageRanges:'1'})}await b.close()})()'''
 subprocess.run(["node", "-e", js], input=json.dumps(jobs), text=True, check=True)
-for suffix in ["", "-your-vehicle"]:
-    p = H / f"boot-notice-3.5x5-bleed{suffix}.pdf"
+for p in H.glob("*-3.5x5-bleed*.pdf"):
     w = PdfWriter(clone_from=PdfReader(p)); w.pages[0].trimbox = RectangleObject((9, 9, 261, 369)); w.write(p)
