@@ -40,13 +40,11 @@ for suffix, headline in [("", ORIGINAL), ("-your-vehicle", VEHICLE)]:
     art = ART.replace("@HEADLINE@", headline)
     scaled = f'<g transform="scale(.875)">{art}</g>'
     single = svg("-12.5 -12.5 375 525", 3.75, 5.25, scaled)
-    # Letter sheet, 100 units = 1 in: 2 x 2, margins .75 in and .5 in. Crop ticks sit in the margins only.
+    # Letter sheet, 100 units = 1 in: 2 x 2, margins .75 in and .5 in. Cut lines run edge to edge.
     clip = '<clipPath id="c"><rect width="350" height="500"/></clipPath>'
     cards = "".join(f'<g transform="translate({x} {y})"><g clip-path="url(#c)">{scaled}</g></g>' for x in (75, 425) for y in (50, 550))
-    ticks = "".join(f"M{x} 25v20M{x} 1055v20" for x in (75, 425, 775)) + "".join(f"M45 {y}h25M780 {y}h25" for y in (50, 550, 1050))
-    sheet = svg("0 0 850 1100", 8.5, 11, clip + cards
-        + '<path d="M425 50V1050M75 550H775" stroke="#999" stroke-width=".5" stroke-dasharray="4 4"/>'
-        + f'<path d="{ticks}" stroke="#000" stroke-width=".5"/>')
+    cuts = "".join(f"M{x} 0V1100" for x in (75, 425, 775)) + "".join(f"M0 {y}H850" for y in (50, 550, 1050))
+    sheet = svg("0 0 850 1100", 8.5, 11, clip + cards + f'<path d="{cuts}" stroke="#777" stroke-width=".6"/>')
     for n, s, w, h in [("boot-notice-3.5x5-bleed" + suffix, single, 3.75, 5.25), ("boot-notice-letter-4up" + suffix, sheet, 8.5, 11)]:
         jobs.append(dict(n=str(H / n), w=w, h=h, html=f'<style>@page{{size:{w}in {h}in;margin:0}}body{{margin:0}}svg{{display:block}}</style>{s}'))
 js = '''const{chromium}=require('playwright');(async()=>{const b=await chromium.launch();for(const j of JSON.parse(require('fs').readFileSync(0))){
