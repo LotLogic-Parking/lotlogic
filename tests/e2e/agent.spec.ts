@@ -306,6 +306,9 @@ test.describe('Enforcement tab for a LotLogic agent @desktop-only', () => {
     await expect(page.getByRole('button', { name: 'Submit' })).toBeDisabled();
     await shot(page, '12-place-form');
 
+    // Either photo can come from the camera or the phone's library (owner, 2026-12-21): no capture attribute.
+    for (const id of ['place-plate-photo', 'place-photo']) await expect(page.getByTestId(id)).not.toHaveAttribute('capture', /.*/);
+
     // the plate photo is read: plate, state and car filled in
     await page.getByTestId('place-plate-photo').setInputFiles({ name: 'plate.jpg', ...jpg });
     await expect(page.getByTestId('place-plate-read')).toHaveText("Read from the photo: Black Nissan Altima. Fix the plate if it's wrong.");

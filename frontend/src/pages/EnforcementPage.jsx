@@ -122,9 +122,11 @@ function PhotoField({ testid, photo, preview, uploading, onFile }) {
     <label className={`pq-field enf-shot${preview ? ' is-filled' : ''}`}>
       <span className="pq-label">{photo.label}</span>
       {preview
-        ? <span className="enf-shot-img"><img src={preview} alt="" /><span className="enf-ok">Photo taken ✓ · tap to retake</span></span>
-        : <span className="enf-muted">{uploading ? 'Uploading…' : photo.hint}</span>}
-      <input type="file" accept="image/*" capture="environment" data-testid={testid} disabled={uploading}
+        ? <span className="enf-shot-img"><img src={preview} alt="" /><span className="enf-ok">Photo added ✓ · tap to change</span></span>
+        : <span className="enf-muted">{uploading ? 'Uploading…' : `${photo.hint}. Take one or pick it from your photos.`}</span>}
+      {/* No capture attribute (owner, 2026-12-21): the phone offers the camera or the photo library, so an agent can
+          fill the form from photos already taken on the lot. */}
+      <input type="file" accept="image/*" data-testid={testid} disabled={uploading}
         aria-label={`Photo: ${photo.label}`} onChange={e => { onFile(e.target.files?.[0]); e.target.value = ''; }} />
     </label>
   );
@@ -328,7 +330,7 @@ function EmergencyForm({ dep, reasons, onDone, onCancel }) {
         <textarea rows={3} value={explanation} onChange={e => setExplanation(e.target.value)} />
       </label>
       <label className="pq-field"><span className="pq-label">Photo (optional)</span>
-        <input type="file" accept="image/*" capture="environment" onChange={e => setPhoto(e.target.files?.[0] || null)} />
+        <input type="file" accept="image/*" onChange={e => setPhoto(e.target.files?.[0] || null)} />
       </label>
       {err && <p className="enf-err" role="alert">{err}</p>}
       <div className="enf-actions">
