@@ -16,6 +16,8 @@
 // `scripts/cameras.test.mjs` covers the pure half.
 
 import { portal } from './enforcement.js';
+import { getSessionToken } from './api.js';
+import { SUPABASE_URL } from './supabase.js';
 
 /** One tap. Small: about a sixth of the picture on 5015 Main (tested 2026-12-14). */
 export const STEPS = {
@@ -112,6 +114,59 @@ export class CameraError extends Error {
 }
 
 export const getPass = () => portal('camera-pass');
+
+// ── A property office's own cameras (Today's camera button, e.g. "Dumpster" at Norman Lofts) ──
+// Owner, 2026-12-18: the property manager gets the PTZ camera "like we do in the 5015 North Tryon
+// lot", and the motion-flagged events. The office asks the office-cameras function, not boot-portal:
+// its pass carries the property id and the runner shows it that property's cameras only. The SD
+// card can't be read remotely (no ONVIF recording service), so the runner keeps a still of each
+// motion alert instead (lotlogic-camera-runner motion.py), 30 days.
+
+export const OFFICE_CAMERAS_URL = `${SUPABASE_URL}/functions/v1/office-cameras`;
+
+async function office(route, propertyId) {
+  let res;
+  try {
+    res = await fetch(`${OFFICE_CAMERAS_URL}/${route}?property_id=${encodeURIComponent(propertyId)}`, {
+      headers: { Authorization: `Bearer ${getSessionToken() || ''}` },
+    });
+  } catch {
+    throw new CameraError(0, 'unreachable', "Can't reach the cameras right now. Try again in a minute.");
+  }
+  const data = await res.json().catch(() => null);
+  if (!res.ok || data?.ok === false) throw new CameraError(res.status, data?.error, data?.message);
+  return data;
+}
+
+/** A 15-minute runner pass that opens only this property's cameras. */
+export const getOfficePass = (propertyId) => office('pass', propertyId);
+
+/** This property's latest motion pictures, newest first: [{at, camera_id, url}]. */
+export const listMotion = (propertyId) => office('motion', propertyId).then(r => r.events || []);
+
+/** The office's cameras that pan and tilt, or [] when there are none or they can't be reached. */
+export async function officeCameras(propertyId) {
+  if (!propertyId) return [];
+  try {
+    return (await office('cameras', propertyId)).cameras || [];
+  } catch {
+    return [];
+  }
+}
+
+/** Motion pictures by day, newest day first: [{day: 'Thu, Dec 18', events}]. Eastern time. */
+export function motionByDay(events) {
+  const fmt = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', weekday: 'short', month: 'short', day: 'numeric' });
+  const out = [];
+  for (const e of events || []) {
+    const t = new Date(e?.at);
+    if (Number.isNaN(t.getTime())) continue;
+    const day = fmt.format(t);
+    if (!out.length || out[out.length - 1].day !== day) out.push({ day, events: [] });
+    out[out.length - 1].events.push(e);
+  }
+  return out;
+}
 
 async function runner(pass, path, { method = 'GET', body } = {}) {
   let res;

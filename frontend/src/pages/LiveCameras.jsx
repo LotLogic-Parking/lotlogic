@@ -1,6 +1,6 @@
 import React from 'react';
 import {
-  atProperty, centerOn, clampPan, clampZoom, dragPan, getPass, loadCameras, MAX_ZOOM, moveCamera, passStale,
+  atProperty, centerOn, clampPan, clampZoom, dragPan, getPass, listCameras, loadCameras, MAX_ZOOM, moveCamera, passStale,
   stepZoom, STEPS, stopCamera, streamUrl, WATCH_MS, zoomLabel, zoomTransform,
 } from '../lib/cameras.js';
 import { lockScroll, unlockScroll } from '../ui/scrollLock.js';
@@ -26,7 +26,9 @@ const ARROWS = [
   { dir: 'down', label: 'Tilt down', glyph: '▼' },
 ];
 
-export default function LiveCameras({ propertyId }) {
+// `passFor` (a property office: lib/cameras.js getOfficePass) gets the pass from office-cameras
+// instead of boot-portal, and the camera list with it; without it, LotLogic's team's shared list.
+export default function LiveCameras({ propertyId, passFor = null }) {
   const [pass, setPass] = React.useState(null);
   const [cameras, setCameras] = React.useState(null);
   const [err, setErr] = React.useState('');
@@ -50,17 +52,19 @@ export default function LiveCameras({ propertyId }) {
   // pass it opened with (the runner checks it only when the stream starts).
   const freshPass = React.useCallback(async () => {
     if (passRef.current && !passStale(passRef.current)) return passRef.current;
-    const p = await getPass();
+    const p = passFor ? await passFor(propertyId) : await getPass();
     passRef.current = p;
     setPass(p);
     return p;
-  }, []);
+  }, [passFor, propertyId]);
 
   React.useEffect(() => {
     let alive = true;
     (async () => {
       try {
-        const { pass: p, cameras: all } = await loadCameras();
+        const { pass: p, cameras: all } = passFor
+          ? await (async () => { const op = await passFor(propertyId); return { pass: op, cameras: await listCameras(op) }; })()
+          : await loadCameras();
         if (!passStale(p)) { passRef.current = p; setPass(p); } else await freshPass();
         const cams = atProperty(all, propertyId);
         if (!alive) return;
@@ -71,7 +75,7 @@ export default function LiveCameras({ propertyId }) {
       }
     })();
     return () => { alive = false; };
-  }, [freshPass, propertyId]);
+  }, [freshPass, passFor, propertyId]);
 
   // Stop after WATCH_MS without a tap, and whenever the tab goes to the background.
   const poke = React.useCallback(() => {
