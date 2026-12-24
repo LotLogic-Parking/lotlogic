@@ -250,8 +250,8 @@ test.describe('Enforcement tab for a LotLogic agent @desktop-only', () => {
   test('a placement: each notice and the actions it offers', async ({ page }) => {
     const { install } = world(); await install(page); await signIn(page);
     const cases: Array<[string, string, string, string[], string]> = [
-      ['KMD4821', 'Waiting for payment', '$250.00 fee. The motorist pays by scanning the QR code on the boot, or pays you in cash (Take cash).',
-        ['Take cash', 'Release without payment', 'Emergency release'], '03-placement-waiting-for-payment'],
+      ['KMD4821', 'Waiting for payment', '$250.00 fee. The motorist pays by scanning the QR code on the boot, or pays you: by card on Square (Charge card) or in cash (Take cash).',
+        ['Charge card', 'Take cash', 'Release without payment', 'Emergency release'], '03-placement-waiting-for-payment'],
       ['MWE6012', 'Paid $250.00 at', `Take the boot off with its key at ${MAYFIELD}, then mark it removed.`, ['Mark removed'], '04-placement-paid'],
       ['TXL9034', 'Fee waived', `Take the boot off with its key at ${MAYFIELD}, then mark it removed.`, ['Mark removed'], '05-placement-waived'],
       ['ZRT5512', '', '', [], '07-placement-taken-off'],

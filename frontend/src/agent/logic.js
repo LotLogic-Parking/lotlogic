@@ -120,14 +120,14 @@ export function placementNotices(p) {
   if (d) {
     return [{
       tone: 'on', title: 'Waiting for payment',
-      text: `${money(d.fee_cents)} fee. The motorist pays by scanning the QR code on the boot, or pays you in cash (Take cash).`,
+      text: `${money(d.fee_cents)} fee. The motorist pays by scanning the QR code on the boot, or pays you: by card on Square (Charge card) or in cash (Take cash).`,
     }];
   }
   return [];
 }
 
 /**
- * The buttons on a placement, in order. Each is {act, label, kind}: cash, waive, emergency, removed.
+ * The buttons on a placement, in order. Each is {act, label, kind}: card, cash, waive, emergency, removed.
  * None once the boot is off the car.
  */
 export function placementActions(p) {
@@ -135,7 +135,8 @@ export function placementActions(p) {
   if (!d) return [];
   if (d.status === 'release_authorized') return [{ act: 'removed', label: 'Mark removed', kind: 'primary' }];
   return [
-    { act: 'cash', label: 'Take cash', kind: 'primary' },
+    { act: 'card', label: 'Charge card', kind: 'primary' },
+    { act: 'cash', label: 'Take cash', kind: 'secondary' },
     { act: 'waive', label: 'Release without payment', kind: 'secondary' },
     { act: 'emergency', label: 'Emergency release', kind: 'danger-ghost' },
   ];
@@ -305,6 +306,100 @@ export function cashMissing(c, feeCents) {
   if (String(c?.name || '').trim().length < 2) m.push("the motorist's printed name");
   if (!c?.signature) m.push("the motorist's signature");
   return m;
+}
+
+// ── charge the card on Square (Tap to Pay) ─────────────────────────────────
+// The agent's phone opens LotLogic's Square Point of Sale app with the amount (Square's Point of Sale API, mobile web);
+// the motorist taps their card on the phone; Square sends the phone back to SQUARE_CALLBACK with its transaction id,
+// and boot-portal POST /card looks the payment up in Square and releases the boot. Any amount (owner, 2026-12-24).
+
+/** Mirrors supabase/functions/_shared/release.ts AGENT_CARD_RELEASE_VERSION. */
+export const AGENT_CARD_RELEASE_VERSION = 'draft-2026-12-24.1';
+/** LotLogic Pay2Park, the Square app whose access token boot-portal holds (public: Square calls it the client id). */
+export const SQUARE_APP_ID = 'sq0idp-aP-8Ccvr6NX7gw0_uWzMrw';
+/** Registered as the Web Callback URL on that app's Point of Sale API page; vercel.json sends /app/* to the dashboard. */
+export const SQUARE_CALLBACK = 'https://lotlogicparking.com/app/square-return';
+/** localStorage: the charge sent to Square, waiting for Square to send the phone back. */
+export const SQUARE_PENDING_KEY = 'lotlogic_square_pending';
+/** localStorage: what Square sent back (the callback's query string), read by the Enforcement tab. */
+export const SQUARE_RETURN_KEY = 'lotlogic_square_return';
+/** A charge older than this is forgotten: Square never came back for it, and the payment list covers it. */
+export const SQUARE_PENDING_MAX_MS = 30 * 60 * 1000;
+
+/** The release the motorist signs before the agent charges the card: _shared/release.ts agentCardReleaseText, word for word. */
+export function agentCardReleaseText({ name, amountCents, plate, bootNumber, agent, at = new Date() }) {
+  const when = new Date(at).toLocaleString('en-US', {
+    timeZone: 'America/New_York', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit',
+  });
+  const paid = `$${((Number(amountCents) || 0) / 100).toFixed(2)}`;
+  return `I, ${name || '[motorist name]'}, paid ${paid} by card to ${agent || '[agent]'} of LotLogic on ${when} to have ${bootNo(cleanBootNumber(bootNumber)) || 'the boot'} ` +
+    `removed from the vehicle with plate ${plate || '[plate]'}. I confirm the boot was removed in my presence and that I have ` +
+    'inspected the vehicle and its wheel. I release LotLogic, its agents and the property from any claim of damage arising ' +
+    `from the boot or its removal. (Release ${AGENT_CARD_RELEASE_VERSION})`;
+}
+
+/** What still stops the card sheet, in words. Any amount above zero: it need not be the fee. */
+export function cardMissing(c) {
+  const m = [];
+  const cents = dollarsToCents(c?.amount);
+  if (cents == null || cents <= 0) m.push('the amount to charge');
+  if (String(c?.name || '').trim().length < 2) m.push("the motorist's printed name");
+  if (!c?.signature) m.push("the motorist's signature");
+  return m;
+}
+
+/**
+ * The link that opens Square Point of Sale to charge `amountCents` by card. Android: an intent; iPhone: Square's
+ * square-commerce-v1 scheme. `note` shows in Square (the plate, and "boot_deployment:<id>", which the payments log
+ * also joins on); `state` comes back in the callback.
+ */
+export function squareChargeUrl({ amountCents, note, state, android }) {
+  const amount = Math.round(Number(amountCents));
+  if (android) {
+    const extra = (k, v) => `S.com.squareup.pos.${k}=${encodeURIComponent(v)}`;
+    return ['intent:#Intent', 'action=com.squareup.pos.action.CHARGE', 'package=com.squareup',
+      extra('WEB_CALLBACK_URI', SQUARE_CALLBACK), extra('CLIENT_ID', SQUARE_APP_ID), extra('API_VERSION', 'v2.0'),
+      `i.com.squareup.pos.TOTAL_AMOUNT=${amount}`, extra('CURRENCY_CODE', 'USD'), extra('TENDER_TYPES', 'com.squareup.pos.TENDER_CARD'),
+      extra('NOTE', note || ''), extra('REQUEST_METADATA', state || ''), 'l.com.squareup.pos.AUTO_RETURN_TIMEOUT_MS=3200', 'end'].join(';');
+  }
+  const data = {
+    amount_money: { amount, currency_code: 'USD' }, callback_url: SQUARE_CALLBACK, client_id: SQUARE_APP_ID, version: '1.3',
+    notes: note || '', state: state || '', options: { supported_tender_types: ['CREDIT_CARD'], auto_return: true },
+  };
+  return `square-commerce-v1://payment/create?data=${encodeURIComponent(JSON.stringify(data))}`;
+}
+
+const SQUARE_ERRORS = {
+  payment_canceled: 'The charge was canceled in Square. Nothing was charged.',
+  TRANSACTION_CANCELED: 'The charge was canceled in Square. Nothing was charged.',
+  not_logged_in: 'Square isn\'t signed in on this phone. Sign in to LotLogic\'s Square, then charge again.',
+  user_not_active: 'Square isn\'t signed in on this phone. Sign in to LotLogic\'s Square, then charge again.',
+  unsupported_tender_type: 'Square couldn\'t take a card on this phone. Check Tap to Pay is set up in Square.',
+};
+
+/**
+ * What Square sent back to SQUARE_CALLBACK (a query string), on either phone:
+ * {ok: true, transactionId, clientTransactionId, state} or {ok: false, error, message, state}.
+ * transactionId is null when Square took the payment offline: the agent then picks it from the payment list.
+ */
+export function readSquareReturn(search) {
+  const q = new URLSearchParams(String(search || '').replace(/^\?/, ''));
+  let r;
+  if (q.has('data')) {
+    let d = {};
+    try { d = JSON.parse(q.get('data')) || {}; } catch { d = {}; }
+    r = { status: d.status, transactionId: d.transaction_id, clientTransactionId: d.client_transaction_id, state: d.state, error: d.error_code };
+  } else {
+    const k = (n) => q.get(`com.squareup.pos.${n}`);
+    r = { transactionId: k('SERVER_TRANSACTION_ID'), clientTransactionId: k('CLIENT_TRANSACTION_ID'), state: k('REQUEST_METADATA'), error: k('ERROR_CODE') };
+    r.status = r.error ? 'error' : (r.transactionId || r.clientTransactionId) ? 'ok' : 'error';
+  }
+  const state = r.state || null;
+  if (r.status === 'ok' && !r.error) {
+    return { ok: true, transactionId: r.transactionId || null, clientTransactionId: r.clientTransactionId || null, state };
+  }
+  const error = r.error || 'no_result';
+  return { ok: false, error, message: SQUARE_ERRORS[error] || `Square didn't finish the charge (${error}). Check Square before charging again.`, state };
 }
 
 /** The notes boot-portal stores: where on the property, then anything else. */
