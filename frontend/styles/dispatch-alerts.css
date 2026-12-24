@@ -1,0 +1,33 @@
+/* dispatch-alerts.html — the SMS opt-in form for enforcement partners.
+   Uses the marketing tokens from brand.css; colours meet the AA pairs listed there. */
+main.da { background: var(--paper-2); padding: 56px 0 72px; border-bottom: 1px solid var(--line); }
+.da-card { max-width: 640px; margin: 0 auto; background: var(--paper); border: 1px solid var(--line); border-radius: 18px; padding: 40px; box-shadow: 0 2px 6px rgba(15,23,42,.05); }
+.da-card h1 { font-family: 'Inter Tight', sans-serif; font-weight: 700; letter-spacing: -0.03em; font-size: clamp(28px, 4vw, 36px); line-height: 1.1; }
+.da-intro { font-size: 17px; color: var(--ink-2); margin: 14px 0 28px; }
+.da-field { margin-bottom: 18px; }
+.da-field label { display: block; font-weight: 600; font-size: 15px; margin-bottom: 6px; }
+.da-opt { font-weight: 500; color: var(--ink-3); }
+.da-field input { width: 100%; font: inherit; font-size: 16px; padding: 11px 13px; border: 1.5px solid var(--line); border-radius: 10px; background: var(--paper); color: var(--ink); }
+.da-field input:focus { border-color: var(--blue); outline: none; box-shadow: 0 0 0 3px rgba(37,99,235,.18); }
+.da-field input[aria-invalid="true"] { border-color: var(--status-no); }
+.da-hint { font-size: 13.5px; color: var(--ink-3); margin-top: 6px; }
+.da-error { font-size: 13.5px; color: var(--status-no); margin-top: 4px; min-height: 0; }
+.da-error:empty { display: none; }
+.da-channels { border: 0; padding: 0; margin: 26px 0 24px; }
+.da-channels legend { font-weight: 700; font-size: 16px; margin-bottom: 12px; padding: 0; }
+.da-channel { display: flex; gap: 12px; align-items: flex-start; border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin-bottom: 10px; }
+.da-channel svg { flex: none; margin-top: 2px; }
+.da-included { background: var(--paper-2); }
+.da-sub { font-size: 14px; color: var(--ink-3); }
+.da-sms input[type="checkbox"] { flex: none; width: 20px; height: 20px; margin-top: 2px; accent-color: var(--blue); }
+.da-sms label { font-size: 14.5px; line-height: 1.55; color: var(--ink-2); cursor: pointer; }
+.da-sms label a { color: var(--blue-deep); text-decoration: underline; }
+.da-status { color: var(--status-no); font-size: 14.5px; margin-top: 12px; }
+.da-status:empty { display: none; }
+.da-note { font-size: 13px; color: var(--ink-3); margin-top: 14px; }
+.da-done { border: 1px solid #BBF7D0; background: #F0FDF4; border-radius: 12px; padding: 20px; outline: none; }
+.da-done h2 { font-family: 'Inter Tight', sans-serif; font-size: 20px; font-weight: 700; color: var(--status-ok); margin-bottom: 6px; }
+.da-done p { color: var(--ink-2); margin-top: 6px; }
+.da-help { font-size: 14px; color: var(--ink-3); margin-top: 26px; }
+.da-help a { color: var(--blue-deep); text-decoration: underline; }
+@media (max-width: 640px) { .da-card { padding: 26px 20px; border-radius: 0; border-left: 0; border-right: 0; } main.da { padding: 0 0 40px; } }
