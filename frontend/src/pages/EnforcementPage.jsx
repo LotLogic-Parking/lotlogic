@@ -5,8 +5,9 @@ import {
   mapUrl, money, paymentFlags, paymentsSummary, placeLine, portal, shrinkPhoto, uploadPlacementFile,
 } from '../lib/enforcement.js';
 import {
-  applyPlateRead, attestation, BOOT_NUMBER_MAX, bootNo, bootPauseNotice, cashMissing, cashReleaseText, cleanBootNumber,
-  dollarsToCents, editPlacement, esc, lockBody, newPlacement, normPlate, onCar, PAY_PAGE, PLACEMENT_PHOTO, PLATE_PHOTO,
+  agentCardReleaseText, applyPlateRead, attestation, BOOT_NUMBER_MAX, bootNo, bootPauseNotice, cardMissing, cashMissing,
+  cashReleaseText, cleanBootNumber, readSquareReturn, SQUARE_PENDING_KEY, SQUARE_PENDING_MAX_MS, SQUARE_RETURN_KEY, squareChargeUrl,
+  dollarsToCents, editPlacement, esc, lockBody, newPlacement, normPlate, onCar, PAY_PAGE, payPageFor, PLACEMENT_PHOTO, PLATE_PHOTO,
   placementActions, placementCounts, placementMissing, placementNotices, placementStatus, signMissing, signPlacement,
   sortPlacements, vehicleLine,
 } from '../agent/logic.js';
@@ -415,6 +416,226 @@ function CashForm({ dep, me, onDone, onCancel }) {
   );
 }
 
+// ── charge the card on Square (Tap to Pay) ─────────────────────
+// The motorist reads the release and signs on the agent's phone, then the agent taps Charge: the phone opens
+// LotLogic's Square app with the amount, the motorist taps their card, and Square sends the phone back to
+// /app/square-return (App.jsx), where useSquareReturn below records the payment with boot-portal POST /card.
+// Any amount (owner, 2026-12-24). If Square didn't send the phone back, "Already charged" picks the payment.
+
+const isAndroid = () => /android/i.test(navigator.userAgent || '');
+
+function readPending() {
+  try {
+    const p = JSON.parse(localStorage.getItem(SQUARE_PENDING_KEY) || 'null');
+    return p && Date.now() - p.at < SQUARE_PENDING_MAX_MS ? p : null;
+  } catch { return null; }
+}
+const clearPending = () => { try { localStorage.removeItem(SQUARE_PENDING_KEY); } catch { /* nothing kept */ } };
+
+function CardForm({ dep, me, onDone, onCancel }) {
+  // A charge already sent to Square for this boot keeps its signed release: the agent only picks the payment.
+  const pending = React.useMemo(() => { const p = readPending(); return p?.deployment_id === dep.id ? p : null; }, [dep.id]);
+  const [c, setC] = React.useState({ amount: dep?.fee_cents ? (dep.fee_cents / 100).toFixed(2) : '', name: '', signature: null });
+  const [busy, setBusy] = React.useState(false);
+  const [err, setErr] = React.useState('');
+  const [picking, setPicking] = React.useState(!!pending);
+  const [recent, setRecent] = React.useState(null);
+  const cents = dollarsToCents(c.amount);
+  const missing = cardMissing(c);
+  const text = agentCardReleaseText({
+    name: c.name.trim(), amountCents: cents ?? 0, plate: dep?.plate_text, bootNumber: dep?.boot_number, agent: me?.name,
+  });
+  const set = (k) => (e) => setC(p => ({ ...p, [k]: e.target.value, signature: null }));
+  const signed = async () => pending
+    ? { name: pending.name, signature_path: pending.signature_path }
+    : { name: c.name.trim(), signature_path: await uploadPlacementFile(dataUrlToBlob(c.signature), 'motorist', dep.id) };
+
+  const charge = async (e) => {
+    e.preventDefault();
+    if (missing.length || busy) return;
+    setBusy(true); setErr('');
+    try {
+      const s = await signed();
+      localStorage.setItem(SQUARE_PENDING_KEY, JSON.stringify({ deployment_id: dep.id, plate: dep.plate_text, amount_cents: cents, ...s, at: Date.now() }));
+      window.location.href = squareChargeUrl({
+        amountCents: cents, note: `Boot ${dep.plate_text} boot_deployment:${dep.id}`, state: dep.id, android: isAndroid(),
+      });
+      // The page stays here if Square isn't installed: say so instead of spinning.
+      setTimeout(() => { setBusy(false); setErr("If Square didn't open, install Square Point of Sale and sign in to LotLogic's account."); }, 4000);
+    } catch (x) { setErr(x.message || 'Could not start the charge.'); setBusy(false); }
+  };
+  const loadRecent = React.useCallback(async () => {
+    setRecent(null); setErr('');
+    try { setRecent((await portal('card-recent')).payments || []); } catch (x) { setRecent([]); setErr(x.message || "Couldn't read Square's payments."); }
+  }, []);
+  React.useEffect(() => { if (picking) loadRecent(); }, [picking, loadRecent]);
+  const pick = async (pay) => {
+    if (busy) return;
+    if (!pending && missing.filter(m => m !== 'the amount to charge').length) { setErr('Have the motorist print their name and sign first.'); return; }
+    setBusy(true); setErr('');
+    try {
+      const [s, pos] = await Promise.all([signed(), getPosition()]);
+      const r = await portal('card', { method: 'POST', body: { deployment_id: dep.id, payment_id: pay.id, motorist_name: s.name, signature_path: s.signature_path, ...pos } });
+      clearPending();
+      onDone(r);
+    } catch (x) { setErr(x.message || 'Could not record the payment.'); } finally { setBusy(false); }
+  };
+
+  return (
+    <form className="enf-form" onSubmit={charge} data-testid="card-form">
+      {!pending && (
+        <>
+          <label className="pq-field"><span className="pq-label">Amount to charge</span>
+            <input value={c.amount} onChange={set('amount')} inputMode="decimal" autoComplete="off" className="enf-mono" />
+            <span className="enf-muted">Fee {money(dep?.fee_cents)}. Change it if you agreed a different amount.</span>
+          </label>
+          <p className="enf-warn">Hand the phone to the motorist to read and sign.</p>
+          <p className="enf-attest" data-testid="card-release">{text}</p>
+          <label className="pq-field"><span className="pq-label">Motorist's full name</span>
+            <input value={c.name} onChange={set('name')} autoComplete="off" />
+          </label>
+          <SignaturePad value={c.signature} onSign={(png) => setC(p => ({ ...p, signature: png }))} hint="Motorist signs here" />
+        </>
+      )}
+      {pending && <p className="enf-muted" data-testid="card-pending">Signed by {pending.name}. {money(pending.amount_cents)} was sent to Square. Pick the payment below.</p>}
+      {err && <p className="enf-err" role="alert">{err}</p>}
+      {!pending && <p className="enf-muted" data-testid="card-missing">{missing.length ? `Still needed: ${missing.join(', ')}` : ''}</p>}
+      <div className="enf-actions">
+        {!pending && <button className="pq-btn pq-btn--primary" disabled={busy || missing.length > 0}>{busy ? 'Opening Square…' : `Charge ${cents ? money(cents) : ''} on Square`}</button>}
+        <button type="button" className="pq-btn" onClick={() => setPicking(v => !v)} disabled={busy}>{picking ? 'Hide Square payments' : 'Already charged in Square?'}</button>
+        <button type="button" className="pq-btn pq-btn--quiet" onClick={onCancel} disabled={busy}>Cancel</button>
+      </div>
+      {picking && (
+        <div className="enf-picklist" data-testid="card-recent">
+          <p className="ls-note">Card payments on LotLogic's Square in the last 3 hours that no boot has yet. Tap the one for this car.</p>
+          {recent === null && <p className="ls-note">Loading Square payments…</p>}
+          {recent?.length === 0 && <p className="ls-note">None yet. Square can take a few seconds: <button type="button" className="ls-refresh" onClick={loadRecent}>Refresh</button></p>}
+          {recent?.map(pay => (
+            <button key={pay.id} type="button" className="pq-btn enf-pick" disabled={busy} onClick={() => pick(pay)} data-testid="card-recent-row"
+              style={{ display: 'flex', width: '100%', justifyContent: 'space-between', margin: '6px 0' }}>
+              <strong>{money(pay.amount_cents)}</strong>
+              <span>{pay.card_brand ? `${pay.card_brand} ${pay.card_last4 || ''}` : 'Card'}</span>
+              <span className="enf-muted">{stamp(pay.created_at)}</span>
+            </button>
+          ))}
+          {recent?.length > 0 && <button type="button" className="ls-refresh" onClick={loadRecent}>Refresh</button>}
+        </div>
+      )}
+    </form>
+  );
+}
+
+// ── the pay QR: the motorist pays on their own phone ─────────────
+// A QR of the pay page opened at this one boot (boot-release ?d=<id>): the motorist scans it with their camera,
+// agrees to the terms and pays by card, Apple Pay or Google Pay; this screen polls the placement and turns to Paid by
+// itself. The agent may change the amount first (POST /fee, any amount; owner 2026-12-24).
+function PayQrPanel({ dep, onChanged, onClose }) {
+  const url = payPageFor(dep.id);
+  const [png, setPng] = React.useState('');
+  const [amount, setAmount] = React.useState(dep?.fee_cents ? (dep.fee_cents / 100).toFixed(2) : '');
+  const [busy, setBusy] = React.useState(false);
+  const [msg, setMsg] = React.useState(null); // {tone, text}
+  React.useEffect(() => {
+    let live = true;
+    QRCode.toDataURL(url, { errorCorrectionLevel: 'M', margin: 2, width: 640 })
+      .then(p => { if (live) setPng(p); }).catch(() => { if (live) setPng(''); });
+    return () => { live = false; };
+  }, [url]);
+  const cents = dollarsToCents(amount);
+  const changed = cents != null && cents !== dep.fee_cents;
+  const save = async (e) => {
+    e.preventDefault();
+    if (!changed || busy) return;
+    if (cents == null || cents <= 0) { setMsg({ tone: 'err', text: 'Enter the amount to charge.' }); return; }
+    setBusy(true); setMsg(null);
+    try {
+      const r = await portal('fee', { method: 'POST', body: { deployment_id: dep.id, amount_cents: cents } });
+      setMsg({ tone: 'ok', text: r.message || 'Amount updated.' });
+      onChanged();
+    } catch (x) { setMsg({ tone: 'err', text: x.message || 'Could not change the amount.' }); } finally { setBusy(false); }
+  };
+  return (
+    <div className="enf-form" data-testid="pay-qr">
+      <form onSubmit={save} className="pq-field">
+        <span className="pq-label">Amount the QR charges</span>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <input value={amount} onChange={e => { setAmount(e.target.value); setMsg(null); }} inputMode="decimal" autoComplete="off" className="enf-mono" style={{ maxWidth: 140 }} />
+          {changed && <button className="pq-btn pq-btn--small pq-btn--primary" disabled={busy}>{busy ? 'Saving…' : 'Update amount'}</button>}
+        </div>
+        <span className="enf-muted">Now {money(dep.fee_cents)}. Change it before the motorist scans if you agreed a different amount.</span>
+      </form>
+      {msg && <p className={msg.tone === 'err' ? 'enf-err' : 'enf-ok'} role="status">{msg.text}</p>}
+      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8, padding: 16, background: '#fff', color: '#0F172A', borderRadius: 12, border: '1px solid var(--border)' }}>
+        {png
+          ? <img src={png} alt={`QR code to pay for the boot on ${dep.plate_text}`} width={260} height={260} data-testid="pay-qr-img" />
+          : <span className="enf-muted" style={{ width: 260, height: 260, display: 'grid', placeItems: 'center' }}>Making the QR code…</span>}
+        <strong style={{ fontSize: 18, textAlign: 'center' }}>Scan to pay {money(dep.fee_cents)}</strong>
+        <span style={{ fontSize: 14, textAlign: 'center' }}>Card, Apple Pay or Google Pay · plate {dep.plate_text}</span>
+      </div>
+      <p className="ls-note">Have the motorist point their phone camera at the code. This boot turns to Paid here by itself once they pay; then take it off.</p>
+      <div className="enf-actions">
+        <button type="button" className="pq-btn pq-btn--quiet" onClick={onClose}>Close</button>
+      </div>
+    </div>
+  );
+}
+
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+/**
+ * Square sent the phone back (App.jsx kept the query in SQUARE_RETURN_KEY): record the charge against the boot it was
+ * for. Returns {note, openId}: a line to show, and the placement to open.
+ */
+function useSquareReturn(onRecorded) {
+  const [state, setState] = React.useState({ note: null, openId: null });
+  React.useEffect(() => {
+    let raw = null;
+    try { raw = localStorage.getItem(SQUARE_RETURN_KEY); localStorage.removeItem(SQUARE_RETURN_KEY); } catch { return; }
+    if (!raw) return;
+    const back = readSquareReturn(raw);
+    const pending = readPending();
+    const openId = pending?.deployment_id || back.state || null;
+    if (!back.ok) {
+      if (/cancel/i.test(back.error)) clearPending();
+      setState({ note: { tone: 'err', text: back.message }, openId });
+      return;
+    }
+    if (!pending) {
+      setState({ note: { tone: 'err', text: "Square took a payment, but this phone has no boot waiting for it. Open the boot, tap Charge card, then Already charged in Square?" }, openId });
+      return;
+    }
+    if (!back.transactionId) {
+      setState({ note: { tone: 'err', text: 'Square took the payment offline. Once it shows in Square, open the boot and tap Already charged in Square?' }, openId });
+      return;
+    }
+    let live = true;
+    setState({ note: { tone: 'info', text: `Recording the card payment for ${pending.plate}…` }, openId });
+    (async () => {
+      const pos = await getPosition();
+      for (let i = 0; i < 5 && live; i++) {
+        try {
+          const r = await portal('card', {
+            method: 'POST',
+            body: { deployment_id: pending.deployment_id, transaction_id: back.transactionId, motorist_name: pending.name, signature_path: pending.signature_path, ...pos },
+          });
+          clearPending();
+          if (live) setState({ note: { tone: 'ok', text: r.message || 'Card payment recorded.' }, openId });
+          onRecorded();
+          return;
+        } catch (x) {
+          if (x.code !== 'not_found_yet' || i === 4) {
+            if (live) setState({ note: { tone: 'err', text: `${x.message || 'Could not record the payment.'} Open the boot and tap Charge card, then Already charged in Square?` }, openId });
+            return;
+          }
+          await sleep(3000); // Square can take a few seconds to show a new payment
+        }
+      }
+    })();
+    return () => { live = false; };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  return state;
+}
+
 // ── the pay sticker ───────────────────────────────────────────
 // One sticker for every boot: a QR code of the pay page (boot-release), where the motorist types their plate. Made
 // on this device: no QR service is called. Print opens a window holding only the sticker.
@@ -518,6 +739,8 @@ function PlacementDetail({ placementId, admin, onChanged }) {
       {mode === 'waive' && <WaiveForm dep={dep} onDone={done} onCancel={() => setMode(null)} />}
       {mode === 'emergency' && <EmergencyForm dep={dep} reasons={d.emergency_reasons} onDone={done} onCancel={() => setMode(null)} />}
       {mode === 'cash' && <CashForm dep={dep} me={d.me} onDone={done} onCancel={() => setMode(null)} />}
+      {mode === 'qr' && <PayQrPanel dep={dep} onChanged={() => { load(); onChanged(); }} onClose={() => setMode(null)} />}
+      {mode === 'card' && <CardForm dep={dep} me={d.me} onDone={done} onCancel={() => setMode(null)} />}
 
       <section className="enf-dep">
         <h4>{deploymentLabel(dep.status)}</h4>
@@ -857,6 +1080,8 @@ export default function EnforcementPage({ agent = false }) {
       setErr(x.message || 'Could not load the boots on cars.');
     }
   }, []);
+  const square = useSquareReturn(() => load());
+  React.useEffect(() => { if (square.openId) setOpen(square.openId); }, [square.openId]);
   // The properties, each with its `paused_until`: on open and again whenever a
   // placement starts, so a pause set since is said before the photo.
   const loadProperties = React.useCallback(() => portal('properties')
@@ -894,6 +1119,11 @@ export default function EnforcementPage({ agent = false }) {
       <p className="ls-source">{agent ? `Boots on cars · ${me?.name || 'LotLogic agent'}` : 'Boots on cars · LotLogic admins only'}</p>
 
       {err && <div className="pq-banner" role="status">{err}</div>}
+      {square.note && (
+        <p className={square.note.tone === 'err' ? 'enf-err' : square.note.tone === 'ok' ? 'enf-ok' : 'enf-muted'} role="status" data-testid="square-return">
+          {square.note.text}
+        </p>
+      )}
       {placements === null && !err && <p className="ls-note">Loading the boots on cars…</p>}
 
       {placements && (

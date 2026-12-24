@@ -33,6 +33,15 @@ import { AccountPage } from './pages/AccountPage.jsx';
 import { PlateLookupPage } from './pages/PlateLookupPage.jsx';
 import { SignupPage } from './pages/SignupPage.jsx';
 import { headerName, partnerFieldsFromMe, isTruck, askAdminSentence } from './lib/partnerTeam.js';
+import { SQUARE_RETURN_KEY } from './agent/logic.js';
+
+// Square Point of Sale sends the agent's phone back here after a card charge
+// (agent/logic.js squareChargeUrl). Keep what it sent for the Enforcement tab
+// and show that tab, before the deep link below reads the address bar.
+if (typeof window !== 'undefined' && window.location.pathname === '/app/square-return') {
+  try { localStorage.setItem(SQUARE_RETURN_KEY, window.location.search || '?status=none'); } catch { /* private mode: the payment list covers it */ }
+  window.history.replaceState(null, '', '/app?tab=enforcement');
+}
 
 // Heavy tabs — lazy so a phone loads a login form, not a billing console.
 // Each of these eight modules also carries `export default` for this.

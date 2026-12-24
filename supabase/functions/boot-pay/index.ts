@@ -207,7 +207,8 @@ async function checkout(db: SupabaseClient, body: Record<string, unknown>, req: 
   const res = await square("/v2/online-checkout/payment-links", {
     method: "POST",
     body: {
-      idempotency_key: `boot-${dep.id}`,
+      // The amount is in the key: an agent who changes it (boot-portal POST /fee) gets a new link, not the old one back.
+      idempotency_key: `boot-${dep.id}-${dep.fee_cents}`,
       quick_pay: {
         name: `Boot release (${maskPlate(dep.plate_text)})`,
         price_money: { amount: dep.fee_cents, currency: dep.currency },

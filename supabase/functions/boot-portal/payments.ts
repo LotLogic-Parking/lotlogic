@@ -65,7 +65,8 @@ export type SquarePayment = {
   refunded_money?: { amount?: number };
   processing_fee?: Array<{ amount_money?: { amount?: number } }>;
   card_details?: { card?: { card_brand?: string; last_4?: string } };
-  buyer_email_address?: string; source_type?: string;
+  buyer_email_address?: string; source_type?: string; location_id?: string;
+  device_details?: { device_name?: string };
 };
 
 export function squareFeeCents(p: SquarePayment | null | undefined): number | null {
