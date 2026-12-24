@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  agentCardReleaseText, AGENT_CARD_RELEASE_VERSION, cardMissing, readSquareReturn, SQUARE_APP_ID, SQUARE_CALLBACK, squareChargeUrl,
+  agentCardReleaseText, AGENT_CARD_RELEASE_VERSION, cardMissing, PAY_PAGE, payPageFor, readSquareReturn, SQUARE_APP_ID, SQUARE_CALLBACK, squareChargeUrl,
 } from '../src/agent/logic.js';
 
 test('squareChargeUrl: iPhone opens square-commerce-v1 with the amount, card only, our app and callback', () => {
@@ -55,4 +55,8 @@ test('agentCardReleaseText: names the card, the amount, the agent and the releas
   assert.equal(t, 'I, Jane Doe, paid $250.00 by card to Sam Lee of LotLogic on 12/24/2026, 3:05 PM to have boot No. 7 removed from the vehicle with plate ABC123. ' +
     'I confirm the boot was removed in my presence and that I have inspected the vehicle and its wheel. I release LotLogic, its agents and the property ' +
     `from any claim of damage arising from the boot or its removal. (Release ${AGENT_CARD_RELEASE_VERSION})`);
+});
+
+test('payPageFor: the pay page opened at one placement', () => {
+  assert.equal(payPageFor('3f2c1d4e-0000-4000-8000-000000000001'), `${PAY_PAGE}/?d=3f2c1d4e-0000-4000-8000-000000000001`);
 });

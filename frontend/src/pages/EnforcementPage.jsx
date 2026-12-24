@@ -7,7 +7,7 @@ import {
 import {
   agentCardReleaseText, applyPlateRead, attestation, BOOT_NUMBER_MAX, bootNo, bootPauseNotice, cardMissing, cashMissing,
   cashReleaseText, cleanBootNumber, readSquareReturn, SQUARE_PENDING_KEY, SQUARE_PENDING_MAX_MS, SQUARE_RETURN_KEY, squareChargeUrl,
-  dollarsToCents, editPlacement, esc, lockBody, newPlacement, normPlate, onCar, PAY_PAGE, PLACEMENT_PHOTO, PLATE_PHOTO,
+  dollarsToCents, editPlacement, esc, lockBody, newPlacement, normPlate, onCar, PAY_PAGE, payPageFor, PLACEMENT_PHOTO, PLATE_PHOTO,
   placementActions, placementCounts, placementMissing, placementNotices, placementStatus, signMissing, signPlacement,
   sortPlacements, vehicleLine,
 } from '../agent/logic.js';
@@ -525,6 +525,61 @@ function CardForm({ dep, me, onDone, onCancel }) {
   );
 }
 
+// ── the pay QR: the motorist pays on their own phone ─────────────
+// A QR of the pay page opened at this one boot (boot-release ?d=<id>): the motorist scans it with their camera,
+// agrees to the terms and pays by card, Apple Pay or Google Pay; this screen polls the placement and turns to Paid by
+// itself. The agent may change the amount first (POST /fee, any amount; owner 2026-12-24).
+function PayQrPanel({ dep, onChanged, onClose }) {
+  const url = payPageFor(dep.id);
+  const [png, setPng] = React.useState('');
+  const [amount, setAmount] = React.useState(dep?.fee_cents ? (dep.fee_cents / 100).toFixed(2) : '');
+  const [busy, setBusy] = React.useState(false);
+  const [msg, setMsg] = React.useState(null); // {tone, text}
+  React.useEffect(() => {
+    let live = true;
+    QRCode.toDataURL(url, { errorCorrectionLevel: 'M', margin: 2, width: 640 })
+      .then(p => { if (live) setPng(p); }).catch(() => { if (live) setPng(''); });
+    return () => { live = false; };
+  }, [url]);
+  const cents = dollarsToCents(amount);
+  const changed = cents != null && cents !== dep.fee_cents;
+  const save = async (e) => {
+    e.preventDefault();
+    if (!changed || busy) return;
+    if (cents == null || cents <= 0) { setMsg({ tone: 'err', text: 'Enter the amount to charge.' }); return; }
+    setBusy(true); setMsg(null);
+    try {
+      const r = await portal('fee', { method: 'POST', body: { deployment_id: dep.id, amount_cents: cents } });
+      setMsg({ tone: 'ok', text: r.message || 'Amount updated.' });
+      onChanged();
+    } catch (x) { setMsg({ tone: 'err', text: x.message || 'Could not change the amount.' }); } finally { setBusy(false); }
+  };
+  return (
+    <div className="enf-form" data-testid="pay-qr">
+      <form onSubmit={save} className="pq-field">
+        <span className="pq-label">Amount the QR charges</span>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <input value={amount} onChange={e => { setAmount(e.target.value); setMsg(null); }} inputMode="decimal" autoComplete="off" className="enf-mono" style={{ maxWidth: 140 }} />
+          {changed && <button className="pq-btn pq-btn--small pq-btn--primary" disabled={busy}>{busy ? 'Saving…' : 'Update amount'}</button>}
+        </div>
+        <span className="enf-muted">Now {money(dep.fee_cents)}. Change it before the motorist scans if you agreed a different amount.</span>
+      </form>
+      {msg && <p className={msg.tone === 'err' ? 'enf-err' : 'enf-ok'} role="status">{msg.text}</p>}
+      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8, padding: 16, background: '#fff', color: '#0F172A', borderRadius: 12, border: '1px solid var(--border)' }}>
+        {png
+          ? <img src={png} alt={`QR code to pay for the boot on ${dep.plate_text}`} width={260} height={260} data-testid="pay-qr-img" />
+          : <span className="enf-muted" style={{ width: 260, height: 260, display: 'grid', placeItems: 'center' }}>Making the QR code…</span>}
+        <strong style={{ fontSize: 18, textAlign: 'center' }}>Scan to pay {money(dep.fee_cents)}</strong>
+        <span style={{ fontSize: 14, textAlign: 'center' }}>Card, Apple Pay or Google Pay · plate {dep.plate_text}</span>
+      </div>
+      <p className="ls-note">Have the motorist point their phone camera at the code. This boot turns to Paid here by itself once they pay; then take it off.</p>
+      <div className="enf-actions">
+        <button type="button" className="pq-btn pq-btn--quiet" onClick={onClose}>Close</button>
+      </div>
+    </div>
+  );
+}
+
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
 /**
@@ -684,6 +739,7 @@ function PlacementDetail({ placementId, admin, onChanged }) {
       {mode === 'waive' && <WaiveForm dep={dep} onDone={done} onCancel={() => setMode(null)} />}
       {mode === 'emergency' && <EmergencyForm dep={dep} reasons={d.emergency_reasons} onDone={done} onCancel={() => setMode(null)} />}
       {mode === 'cash' && <CashForm dep={dep} me={d.me} onDone={done} onCancel={() => setMode(null)} />}
+      {mode === 'qr' && <PayQrPanel dep={dep} onChanged={() => { load(); onChanged(); }} onClose={() => setMode(null)} />}
       {mode === 'card' && <CardForm dep={dep} me={d.me} onDone={done} onCancel={() => setMode(null)} />}
 
       <section className="enf-dep">

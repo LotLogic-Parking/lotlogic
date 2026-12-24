@@ -17,6 +17,8 @@ export const OPEN_DEPLOYMENT = ['locking', 'active', 'release_authorized'];
 export const EMERGENCY_MIN_CHARS = 20;                      // boot-portal EMERGENCY_MIN_CHARS
 /** What the one pay sticker on every boot encodes: the motorist's pay page (boot-release), where they type their plate. */
 export const PAY_PAGE = 'https://boot-release.vercel.app';
+/** The pay page opened at one placement (boot-release ?d=): the QR the agent shows the motorist, no plate to type. */
+export const payPageFor = (id) => `${PAY_PAGE}/?d=${encodeURIComponent(id)}`;
 
 // ── formatting ─────────────────────────────────────────────────────────────
 export function esc(s) {
@@ -120,14 +122,14 @@ export function placementNotices(p) {
   if (d) {
     return [{
       tone: 'on', title: 'Waiting for payment',
-      text: `${money(d.fee_cents)} fee. The motorist pays by scanning the QR code on the boot, or pays you: by card on Square (Charge card) or in cash (Take cash).`,
+      text: `${money(d.fee_cents)} fee. The motorist pays by scanning the QR code on the boot, or scans your pay QR (Show pay QR), or pays you: by card on Square (Charge card) or in cash (Take cash).`,
     }];
   }
   return [];
 }
 
 /**
- * The buttons on a placement, in order. Each is {act, label, kind}: card, cash, waive, emergency, removed.
+ * The buttons on a placement, in order. Each is {act, label, kind}: qr, card, cash, waive, emergency, removed.
  * None once the boot is off the car.
  */
 export function placementActions(p) {
@@ -135,7 +137,8 @@ export function placementActions(p) {
   if (!d) return [];
   if (d.status === 'release_authorized') return [{ act: 'removed', label: 'Mark removed', kind: 'primary' }];
   return [
-    { act: 'card', label: 'Charge card', kind: 'primary' },
+    { act: 'qr', label: 'Show pay QR', kind: 'primary' },
+    { act: 'card', label: 'Charge card', kind: 'secondary' },
     { act: 'cash', label: 'Take cash', kind: 'secondary' },
     { act: 'waive', label: 'Release without payment', kind: 'secondary' },
     { act: 'emergency', label: 'Emergency release', kind: 'danger-ghost' },

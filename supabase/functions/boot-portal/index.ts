@@ -30,6 +30,8 @@
 //                                   accuracy_m?} -> any agent of the company: the agent charged the motorist's card on
 //                                   LotLogic's Square app (Tap to Pay); the payment is looked up in Square, must be
 //                                   completed and unclaimed, and its amount is what is recorded (release_reason paid)
+//   POST /boot-portal/fee          {deployment_id, amount_cents} -> any agent of the company: what the boot's pay QR (the
+//                                   pay page for this one placement) charges; any amount above zero
 //   POST /boot-portal/emergency    {deployment_id, reason, explanation, photo_path?, lat?, lon?, accuracy_m?}
 //                                   -> any signed-in user: release now, paid or not; logged permanently for review
 //   POST /boot-portal/removed      {deployment_id, lat?, lon?, accuracy_m?}  -> the agent took the released boot off
@@ -60,7 +62,7 @@ import { admin, bytesToHex, CORS, HttpError, json, PHOTO_BUCKET } from "../_shar
 import { agentCardReleaseText, cashReleaseText } from "../_shared/release.ts";
 import { attestation, bootNumber, OPEN, openCheck, removeCheck } from "./keyed.ts";
 import { cashBody } from "./cash.ts";
-import { cardBody, checkCardPayment, paymentIdFromOrder, unclaimedCardPayments } from "./card.ts";
+import { cardBody, checkCardPayment, feeAmount, paymentIdFromOrder, unclaimedCardPayments } from "./card.ts";
 import { adminEmails, adminFromAuthMe, DEFAULT_DASHBOARD_API, looksLikeJwt, memberFromAuthMe } from "./admin.ts";
 import { addAgent, isLotLogicAgent, listAgents, removeAgent, resendAgent, supabaseStore, type TeamCall } from "./agents.ts";
 import { joinSquare, logSince, matchProperty, placementPoint, squareDashboardUrl, squareFeeCents, type PropertyPoint, type SquarePayment } from "./payments.ts";
@@ -117,6 +119,7 @@ Deno.serve(async (req) => {
       if (route === "unlock") return json(await unlock(db, me, body));
       if (route === "cash") return json(await cash(db, me, body));
       if (route === "card") return json(await card(db, me, body));
+      if (route === "fee") return json(await setFee(db, me, body));
       if (route === "emergency") return json(await emergency(db, me, body, req));
       if (route === "removed") return json(await removed(db, me, body));
       if (route === "agent-add") return json(await addAgent(supabaseStore(db), teamCall(dashToken), me, body));
@@ -669,7 +672,11 @@ function squareApi() {
     if (!r.ok) throw new HttpError(502, `square_${r.status}`, "Square didn't answer. Try again in a moment.");
     return j;
   };
-  return { location, get };
+  const del = async (path: string) => {
+    const r = await fetch(`${base}${path}`, { method: "DELETE", headers: { Authorization: `Bearer ${token}`, "Square-Version": "2025-01-23" } });
+    if (!r.ok && r.status !== 404) throw new Error(`square_${r.status}`);
+  };
+  return { location, get, del };
 }
 
 /** Which placement already claims each of these Square payments. */
@@ -748,6 +755,36 @@ async function card(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
     ok: true, amount_cents: amountCents, release_text: text,
     message: `Card payment of $${(amountCents / 100).toFixed(2)}${last4 ? ` (card ending ${last4})` : ""} recorded and released. Take the boot off with its key, then mark it removed.`,
   };
+}
+
+// ---------------------------------------------------------------- the amount the pay QR charges
+// The agent shows the motorist a QR of the pay page for this one boot (boot-release ?d=<id>); the motorist pays there on
+// their own phone. Before that, the agent may change what it charges (any amount, owner 2026-12-24). The pay page and
+// boot-pay read the placement's fee_cents, so this sets it; a checkout link made at the old amount is dropped (and
+// deactivated in Square) so the next checkout is made at the new one.
+async function setFee(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
+  const dep = await myPlacement(db, me, body.deployment_id);
+  openCheck(dep);
+  if (dep.status === "release_authorized" || dep.paid_at) throw new HttpError(409, "already_paid", "This boot is already paid or released.");
+  const amount = feeAmount(body);
+  if (amount === dep.fee_cents) return { ok: true, fee_cents: amount, message: "Amount unchanged." };
+  const { data: done, error } = await db.from("boot_deployments").update({
+    fee_cents: amount, square_checkout_url: null, square_payment_link_id: null, square_order_id: null,
+  }).eq("id", dep.id).in("status", ["locking", "active"]).is("paid_at", null).select("id").maybeSingle();
+  if (error) throw error;
+  if (!done) throw new HttpError(409, "changed", "This placement changed while you were on it (it may have just been paid). Reload.");
+  // The old link would still charge the old amount: switch it off in Square (best effort; the payments log flags a stray).
+  if (dep.square_payment_link_id) {
+    try {
+      const sq = squareApi();
+      await sq.del(`/v2/online-checkout/payment-links/${encodeURIComponent(dep.square_payment_link_id)}`);
+    } catch (e) { console.warn("boot fee: old payment link not deleted", dep.id, e); }
+  }
+  await db.from("boot_events").insert({
+    boot_id: dep.boot_id, deployment_id: dep.id, source: "server", transport: "web", action: "fee_changed", actor_member_id: me.member_id,
+    details: { from_cents: dep.fee_cents, to_cents: amount, dropped_link: dep.square_payment_link_id ?? null, name: me.name, role: me.role, ...by(me) },
+  });
+  return { ok: true, fee_cents: amount, message: `The pay QR now charges $${(amount / 100).toFixed(2)}.` };
 }
 
 /** A LotLogic admin's own agent row in the placement's company: same email, not removed. Null for anyone else. */

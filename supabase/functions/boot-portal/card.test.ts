@@ -1,5 +1,5 @@
 import { assertEquals } from "https://deno.land/std@0.224.0/assert/mod.ts";
-import { cardBody, checkCardPayment, paymentIdFromOrder, unclaimedCardPayments } from "./card.ts";
+import { cardBody, checkCardPayment, feeAmount, paymentIdFromOrder, unclaimedCardPayments } from "./card.ts";
 import { HttpError } from "../_shared/boot.ts";
 import type { SquarePayment } from "./payments.ts";
 
@@ -50,4 +50,13 @@ Deno.test("unclaimedCardPayments: completed card payments no boot has, newest fi
   const r = unclaimedCardPayments(ps, new Set(["taken"]), "LOC");
   assertEquals(r.map((p) => p.id), ["new", "old"]);
   assertEquals(r[1], { id: "old", amount_cents: 7500, card_brand: "VISA", card_last4: "1716", created_at: "2026-12-24T10:00:00Z", device: null });
+});
+
+Deno.test("feeAmount: any whole-cent amount above zero, up to $5,000", () => {
+  assertEquals(feeAmount({ amount_cents: 7500 }), 7500);
+  assertEquals(feeAmount({ amount_cents: 500000 }), 500000);
+  assertEquals(code(() => feeAmount({ amount_cents: 0 })), "amount_required");
+  assertEquals(code(() => feeAmount({ amount_cents: 12.5 })), "amount_required");
+  assertEquals(code(() => feeAmount({})), "amount_required");
+  assertEquals(code(() => feeAmount({ amount_cents: 500001 })), "amount_too_high");
 });

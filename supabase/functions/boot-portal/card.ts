@@ -28,6 +28,20 @@ export function cardBody(body: Record<string, unknown>): CardBody {
   return { transactionId, paymentId, name, signaturePath };
 }
 
+/** Largest amount an agent may set on one boot: a typo guard, not a policy ($5,000). */
+export const MAX_AMOUNT_CENTS = 500_000;
+
+/**
+ * POST /fee's amount: what the motorist pays on the pay page for this boot (the agent's pay QR). Any amount above zero
+ * (owner, 2026-12-24), in whole cents.
+ */
+export function feeAmount(body: Record<string, unknown>): number {
+  const amount = Number(body.amount_cents);
+  if (!Number.isInteger(amount) || amount <= 0) throw new HttpError(400, "amount_required", "Enter the amount to charge.");
+  if (amount > MAX_AMOUNT_CENTS) throw new HttpError(400, "amount_too_high", "That's more than $5,000. Check the amount.");
+  return amount;
+}
+
 /** The card payment an order paid for: Square POS's transaction id is the order id; its card tender names the payment. */
 export function paymentIdFromOrder(order: unknown): string | null {
   const tenders = (order as { tenders?: { type?: string; payment_id?: string; id?: string }[] } | null)?.tenders ?? [];

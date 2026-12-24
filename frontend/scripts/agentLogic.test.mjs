@@ -51,9 +51,10 @@ test('PAY_PAGE: the one sticker on every boot opens the pay page, no code in it'
 });
 
 // ── one placement (GET /placement?id=) ─────────────────────────────────────
-test('placementActions: charge card, take cash, waive or emergency release; then mark removed; nothing once off the car', () => {
+test('placementActions: pay QR, charge card, take cash, waive or emergency release; then mark removed; nothing once off the car', () => {
   assert.deepEqual(placementActions({ status: 'active' }), [
-    { act: 'card', label: 'Charge card', kind: 'primary' },
+    { act: 'qr', label: 'Show pay QR', kind: 'primary' },
+    { act: 'card', label: 'Charge card', kind: 'secondary' },
     { act: 'cash', label: 'Take cash', kind: 'secondary' },
     { act: 'waive', label: 'Release without payment', kind: 'secondary' },
     { act: 'emergency', label: 'Emergency release', kind: 'danger-ghost' },
@@ -67,7 +68,7 @@ test('placementActions: charge card, take cash, waive or emergency release; then
 test('placementNotices: waiting for payment; released by card, cash, waiver or emergency', () => {
   assert.deepEqual(placementNotices({ status: 'active', fee_cents: 25000 }), [{
     tone: 'on', title: 'Waiting for payment',
-    text: '$250.00 fee. The motorist pays by scanning the QR code on the boot, or pays you: by card on Square (Charge card) or in cash (Take cash).',
+    text: '$250.00 fee. The motorist pays by scanning the QR code on the boot, or scans your pay QR (Show pay QR), or pays you: by card on Square (Charge card) or in cash (Take cash).',
   }]);
   const released = (dep) => placementNotices({ status: 'release_authorized', ...dep })[0];
   const cash = released({ release_reason: 'cash', paid_at: '2026-11-16T20:05:00Z', paid_amount_cents: 25000, cash_received_by: 'Sam Lee', property: 'Mayfield' });
