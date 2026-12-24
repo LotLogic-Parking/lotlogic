@@ -1,0 +1,14 @@
+name = "camera-motion-email"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+account_id = "25eda16dfb7e7c04951ac81d1b7069e4"
+
+# RUNNER_SECRET is a secret: wrangler secret put RUNNER_SECRET (the runner's LIVE_TOKEN_SECRET).
+[vars]
+RUNNER_URL = "https://camera-runner-production.up.railway.app"
+# Address local part -> camera id (its MAC, lower case, no colons), from the runner's rule_watchdog.SITES.
+CAMERAS = '{"dumpster-3027": "18ef3c11ce77", "dumpster-norman": "18ef3c73648c"}'
+# A verified Email Routing destination: binding codes and mail to unknown addresses go here.
+FORWARD_TO = "victor@lotlogicparking.com"
+# "1" while we learn what O-KAM's alert emails look like; then "0".
+FORWARD_ALERTS = "1"
