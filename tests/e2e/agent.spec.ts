@@ -186,6 +186,8 @@ async function signIn(page: Page, as: 'agent' | 'admin' = 'agent') {
 }
 
 const nav = (page: Page) => page.getByRole('tablist', { name: 'Main navigation' }).getByRole('tab');
+const enfTabs = (page: Page) => page.getByRole('tablist', { name: 'Enforcement' }).locator('.pp-tab-long');
+const enfTab = (page: Page, id: string) => page.getByTestId(`enf-tab-${id}`).click();
 const row = (page: Page, plate: string) => page.getByTestId('placement-row').filter({ hasText: plate });
 const jpg = { mimeType: 'image/jpeg', buffer: Buffer.from([0xff, 0xd8, 0xff, 0xd9]) };
 async function openRow(page: Page, plate: string) {
@@ -226,6 +228,9 @@ test.describe('Enforcement tab for a LotLogic agent @desktop-only', () => {
     for (const word of ['Add boot', 'Battery', 'battery', 'checked in', 'Online', 'Offline', 'Tamper', 'Fault', 'Locked', 'Signal']) {
       await expect(page.getByTestId('enforcement-page')).not.toContainText(word);
     }
+    // the agent's tabs: Boots, Requests, Properties; no Payments or Setup
+    await expect(enfTabs(page)).toHaveText(['Boots (3)', 'Requests', 'Properties']);
+    await enfTab(page, 'properties');
     const props = page.getByTestId('enf-properties');
     await expect(props).toContainText('Where you can boot');
     await expect(props).toContainText("Every LotLogic property. You can't boot at one while its enforcement is paused.");
@@ -244,6 +249,7 @@ test.describe('Enforcement tab for a LotLogic agent @desktop-only', () => {
   test('no live property at all: the agent is told so', async ({ page }) => {
     const { w, install } = world(); w.properties = []; await install(page);
     await signIn(page);
+    await enfTab(page, 'properties');
     await expect(page.getByTestId('enf-properties')).toContainText('No properties are live yet.');
   });
 
@@ -474,9 +480,13 @@ test.describe('Enforcement tab for a LotLogic admin @desktop-only', () => {
     await expect(tiles.locator('dt')).toHaveText(['On cars', 'To take off']);
     await expect(tiles.locator('dd')).toHaveText(['3', '2']);
     await expect(page.getByTestId('placement-row')).toHaveCount(4);
-    await expect(page.getByTestId('enf-agents')).toBeVisible();
-    await expect(page.getByTestId('enf-payments')).toBeVisible();
+    // the admin's tabs: Boots, Requests, Payments, Setup (the agents and the pay sticker)
+    await expect(enfTabs(page)).toHaveText(['Boots (3)', 'Requests', 'Payments', 'Setup']);
     await expect(page.getByTestId('enf-properties')).toHaveCount(0);
+    await enfTab(page, 'payments');
+    await expect(page.getByTestId('enf-payments')).toBeVisible();
+    await enfTab(page, 'setup');
+    await expect(page.getByTestId('enf-agents')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Add boot' })).toHaveCount(0);
 
     // the same sticker for every boot: a QR code of the pay page, where the motorist enters their plate
@@ -490,6 +500,7 @@ test.describe('Enforcement tab for a LotLogic admin @desktop-only', () => {
     await shot(page, '30-admin-pay-sticker');
 
     // an admin sees where a boot was placed
+    await enfTab(page, 'boots');
     await openRow(page, 'KMD4821');
     await expect(row(page, 'KMD4821').getByTestId('placement-detail')).toContainText('No GPS recorded');
     await page.getByTestId('boot-a-car').click();

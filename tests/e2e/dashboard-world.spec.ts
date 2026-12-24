@@ -158,6 +158,7 @@ test.describe('Dashboard mock world: today\'s screens @desktop-only', () => {
       await expect(page.getByTestId('enforcement-page')).toBeVisible({ timeout: 30_000 });
       await expect(nav(page)).toHaveText(['Enforcement', 'Account']);
       await expect(page.getByTestId('placement-row')).toHaveCount(3);                  // two boots on cars, one taken off today
+      await page.getByTestId('enf-tab-properties').click();                             // the agent's properties are on their own tab
       await expect(page.getByTestId('enf-properties')).toContainText(PROPERTIES.mayfield.name);
       await expect(page.getByTestId('enf-agents')).toHaveCount(0);
       await expect(page.getByTestId('enf-payments')).toHaveCount(0);

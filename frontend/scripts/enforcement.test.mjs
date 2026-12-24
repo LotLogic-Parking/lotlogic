@@ -140,3 +140,20 @@ test('agentStatus and agentCoverage', () => {
   }
   assert.equal(agentRoleLabel('dispatcher'), 'Dispatcher');
 });
+
+// ── the Payments tab's three numbers ────────────────────────────
+import { isNoMoney, moneySplit } from '../src/lib/enforcement.js';
+
+test('moneySplit: completed card payments (any, less refunds), cash, and both; declines and $0 hidden', () => {
+  const rows = [
+    { kind: 'boot', square: { status: 'COMPLETED', amount_cents: 25000, refunded_cents: 0 } },
+    { kind: 'other', square: { status: 'COMPLETED', amount_cents: 10000, refunded_cents: 2500 } }, // not tied to a boot: still card money
+    { kind: 'other', square: { status: 'FAILED', amount_cents: 25000 } },
+    { kind: 'other', square: { status: 'COMPLETED', amount_cents: 0 } },
+    { kind: 'boot', cash: true, placement: { paid_amount_cents: 25000 } },
+  ];
+  assert.deepEqual(moneySplit(rows), { cardCents: 32500, cashCents: 25000, totalCents: 57500, card: 2, cash: 1, hidden: 2 });
+  assert.deepEqual(moneySplit(null), { cardCents: 0, cashCents: 0, totalCents: 0, card: 0, cash: 0, hidden: 0 });
+  assert.equal(isNoMoney(rows[2]), true);
+  assert.equal(isNoMoney(rows[4]), false);
+});
