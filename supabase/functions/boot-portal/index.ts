@@ -113,7 +113,7 @@ Deno.serve(async (req) => {
       if (route === "tow-requests") return json(await towRequests(db, me));
       if (route === "properties") return json(annotatePauses(await listProperties(db, me), await readPauses(db, new Date())));
       if (route === "payments") return json(await payments(db, me, url));
-      if (route === "camera-pass") return json(await cameraPassFor(me));
+      if (route === "camera-pass") return json(await cameraPassFor(db, me));
       if (route === "do-not-tow") return json(await listDoNotTow(db, me, url.searchParams.get("property_id")));
       if (route === "card-recent") return json(await cardRecent(db, me));
       if (route === "strip-malls") return json(await listStripMalls(db, me));
@@ -273,13 +273,27 @@ async function placingPartner(db: SupabaseClient, me: Me): Promise<string> {
 }
 
 /** A short-lived pass for the PTZ camera runner: LotLogic's admins and agents only. */
-async function cameraPassFor(me: Me) {
+/** The property ids a tow company's member may see (properties.tow_company_id = their company). */
+async function towCompanyPropertyIds(db: SupabaseClient, me: Me): Promise<string[]> {
+  const { data, error } = await db.from("properties").select("id").eq("tow_company_id", me.partner_id).is("archived_at", null);
+  if (error) throw error;
+  return (data ?? []).map((p) => p.id);
+}
+
+async function cameraPassFor(db: SupabaseClient, me: Me) {
+  const env = { url: Deno.env.get("CAMERA_RUNNER_URL"), secret: Deno.env.get("CAMERA_RUNNER_SECRET") };
   if (!me.lotlogic && !isLotLogicAgent(me)) {
-    throw new HttpError(403, "not_allowed", "The cameras are for LotLogic's team.");
+    // A tow company: only its properties' cameras, and only once the runner enforces `props` (see cameras.ts).
+    if (Deno.env.get("CAMERA_PASS_TOW_COMPANIES") !== "true") {
+      throw new HttpError(403, "tow_cameras_off", "Live cameras for your properties aren't switched on yet. LotLogic will let you know.");
+    }
+    const props = await towCompanyPropertyIds(db, me);
+    if (!props.length) throw new HttpError(403, "not_allowed", "No properties are assigned to your company.");
+    const pass = await cameraPass(`tow:${me.member_id}`, env, Date.now(), props);
+    if (!pass) throw new HttpError(503, "cameras_not_set_up", "The cameras aren't connected yet.");
+    return { ok: true, ...pass };
   }
-  const pass = await cameraPass(me.member_id ? `member:${me.member_id}` : `admin:${me.email}`, {
-    url: Deno.env.get("CAMERA_RUNNER_URL"), secret: Deno.env.get("CAMERA_RUNNER_SECRET"),
-  });
+  const pass = await cameraPass(me.member_id ? `member:${me.member_id}` : `admin:${me.email}`, env);
   if (!pass) throw new HttpError(503, "cameras_not_set_up", "The cameras aren't connected yet.");
   return { ok: true, ...pass };
 }
@@ -306,7 +320,14 @@ function dntReads(db: SupabaseClient): DntReads {
  * watches every strip mall's cameras, whatever properties they are assigned to).
  */
 async function listStripMalls(db: SupabaseClient, me: Me) {
-  if (!me.lotlogic && !isLotLogicAgent(me)) throw new HttpError(403, "not_allowed", "The cameras are for LotLogic's team.");
+  if (!me.lotlogic && !isLotLogicAgent(me)) {
+    // A tow company: the properties it tows for (its Cameras tab).
+    const ids = await towCompanyPropertyIds(db, me);
+    if (!ids.length) return { ok: true, properties: [] };
+    const { data, error } = await db.from("properties").select("id, name, address").in("id", ids).order("name");
+    if (error) throw error;
+    return { ok: true, properties: data ?? [] };
+  }
   const { data, error } = await db.from("properties").select("id, name, address")
     .eq("is_strip_mall", true).is("archived_at", null).order("name");
   if (error) throw error;

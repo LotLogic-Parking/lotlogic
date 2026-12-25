@@ -19,3 +19,9 @@ Deno.test("the pass verifies the way the runner checks it (HMAC-SHA256 over the 
   assertEquals((await signPass("s3cret", claims)).split(".")[1], sig);
   assert((await signPass("other", claims)).split(".")[1] !== sig);
 });
+
+Deno.test("cameraPass: a tow company's pass carries its property ids as props", async () => {
+  const p = await cameraPass("tow:m9", { url: "https://runner.test/", secret: "s" }, 1_800_000_000_000, ["p1", "p2"]);
+  const claims = JSON.parse(atob(p!.token.split(".")[0].replace(/-/g, "+").replace(/_/g, "/")));
+  assertEquals(claims, { exp: 1_800_000_000 + 15 * 60, sub: "tow:m9", props: ["p1", "p2"] });
+});

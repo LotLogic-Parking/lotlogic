@@ -211,6 +211,21 @@ test.describe('Dashboard mock world: today\'s screens @desktop-only', () => {
       expectClean(world);
     });
 
+    test('a tow-only company (Advance Towing) sees only Boot tows, Cameras and Account', async ({ page }) => {
+      const world = await enter(page, server.origin, 'partner');
+      await expect(nav(page).first()).toBeVisible({ timeout: 30_000 });
+      // the same tow-company login, as Advance Towing CLT (features.js TOW_ONLY_PARTNER_IDS)
+      await page.evaluate(() => {
+        const s = JSON.parse(localStorage.getItem('lotlogic_session') || '{}');
+        localStorage.setItem('lotlogic_session', JSON.stringify({ ...s, id: '512fb7f5-7789-44ea-96c9-c37ea24e58ca' }));
+      });
+      await page.reload();
+      await expect(nav(page)).toHaveText(['Boot tows', 'Cameras', 'Account'], { timeout: 30_000 });
+      await expect(page.getByTestId('boot-tows-page')).toBeVisible();
+      await expect(page.getByTestId('boot-tows-empty')).toHaveText('No open tow requests.');
+      await settle(page, world);
+    });
+
     test('officeTwo: two properties list, and /app?property=…&section=requests opens that property\'s Requests', async ({ page }) => {
       const world = await enter(page, server.origin, 'officeTwo');
       await expect(nav(page)).toHaveText(['Properties', 'Account'], { timeout: 30_000 });

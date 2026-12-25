@@ -202,3 +202,10 @@ test('platformAdmin means nothing to a partner or a Truck', () => {
   assert.deepEqual(ids(navTabsFor('partner', apt, { partnerRequestsReady: true, platformAdmin: true })), ['lots', 'requests', 'boottows', 'lookup', 'activity', 'account']);
   assert.deepEqual(ids(navTabsFor('partner', apt, { memberRole: 'driver', partnerRequestsReady: true, platformAdmin: true })), ['lookup', 'requests', 'account']);
 });
+
+test('a tow-only company (Advance Towing) sees Boot tows, Cameras and Account only, and lands on Boot tows', async () => {
+  const { navTabsFor: nav, homeTabFor: home, TOW_ONLY_PARTNER_IDS } = await import('../src/lib/features.js');
+  assert.deepEqual(nav('partner', [{ property_type: 'apartment' }], { partnerRequestsReady: true, towOnly: true }).map(t => t.label), ['Boot tows', 'Cameras', 'Account']);
+  assert.equal(home(null, true), 'boottows');
+  assert.ok(TOW_ONLY_PARTNER_IDS.includes('512fb7f5-7789-44ea-96c9-c37ea24e58ca'));
+});
