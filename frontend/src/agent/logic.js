@@ -147,7 +147,7 @@ export function placementActions(p) {
 
 // ── boot a car: one page, then sign ────────────────────────────────────────
 // Owner, 2026-12-18: property, place the boot, two photos on the same page (the plate; then the boot on the car with
-// no sticker since 2026-12-24), submit, then sign as the confirmation. The plate, state and car are read from the plate
+// the sticker on the window), submit, then sign as the confirmation. The plate, state and car are read from the plate
 // photo (boot-portal read-plate): the agent checks them and types only what could not be read.
 /** boot_deployments.boot_number: 1 to 20 characters (migration 20261214160000). */
 export const BOOT_NUMBER_MAX = 20;
@@ -158,10 +158,10 @@ export const PLATE_PHOTO = {
   hint: 'Close up, the whole plate in the frame',
   missing: 'photo of the plate',
 };
-/** The placement photo (kind "lock"): the whole car with the boot on the wheel. */
+/** The placement photo (kind "lock"): the whole car with the boot on the wheel and the sticker on the window. */
 export const PLACEMENT_PHOTO = {
-  label: 'Boot on the car',
-  hint: 'Step back: the whole car with the boot on the wheel',
+  label: 'Boot on the car, sticker on the window',
+  hint: 'Step back: the whole car, the boot on the wheel and the sticker on the window',
   missing: 'photo of the boot on the car',
 };
 

@@ -111,8 +111,8 @@ function SignaturePad({ value, onSign, hint }) {
 }
 
 // ── boot a car: one page, then sign ───────────────────────────
-// Owner, 2026-12-18: the property, then the agent fits the boot, takes two photos on
-// this page (the plate; the boot on the car; no sticker since 2026-12-24), submits, and signs to confirm. The plate, its state and
+// Owner, 2026-12-18: the property, then the agent fits the boot and puts the sticker on the window, takes two photos on
+// this page (the plate; the boot on the car with the sticker), submits, and signs to confirm. The plate, its state and
 // the car are read from the plate photo (boot-portal read-plate), so the agent types only what the reader missed.
 // Keyed boots are not registered (docs/keyed-boots.md): the boot is on the car as soon as boot-portal accepts it, and
 // the agent lands on the new placement.
@@ -256,7 +256,7 @@ function PlaceFlow({ properties, pausesUnknown = false, me, onExit, onChanged })
         )
         : <p className="enf-warn">No properties are live yet.</p>}
       {pause}
-      <p className="enf-muted">Put the boot on, then take the two photos.</p>
+      <p className="enf-muted">Put the boot on and the sticker on the window, then take the two photos.</p>
       <PhotoField testid="place-plate-photo" photo={PLATE_PHOTO} preview={f.plate_photo_preview} uploading={uploading.plate}
         onFile={(file) => photo(file, 'plate')} />
       {f.plate_photo_path && (

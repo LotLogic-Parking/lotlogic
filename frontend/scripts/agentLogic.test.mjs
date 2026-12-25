@@ -95,7 +95,7 @@ test('placementMissing: one page, two photos; the plate is asked for once its ph
   assert.deepEqual(placementMissing({ ...both, plate: 'kmd-4821', plate_state: '' }, { properties: [{ id: 'p1' }] }), ['plate state']);
   assert.deepEqual(placementMissing({ ...both, plate: 'kmd-4821' }, { properties: [{ id: 'p1' }] }), []);
   assert.equal(PLATE_PHOTO.label, 'Photo of the plate');
-  assert.equal(PLACEMENT_PHOTO.label, 'Boot on the car');
+  assert.equal(PLACEMENT_PHOTO.label, 'Boot on the car, sticker on the window');
 
   assert.deepEqual(signMissing(f), ['your full name', 'signature']);
   assert.deepEqual(signMissing(signPlacement({ ...f, signed_name: 'Dana Reyes' }, PNG)), []);

@@ -305,7 +305,7 @@ test.describe('Enforcement tab for a LotLogic agent @desktop-only', () => {
     await expect(form).toBeVisible();
     await expect(page.getByLabel('Property', { exact: true })).toHaveValue('p1');
     await expect(page.getByLabel('Property', { exact: true }).locator('option')).toHaveText(['Select property', MAYFIELD]);
-    await expect(form).toContainText('Put the boot on, then take the two photos.');
+    await expect(form).toContainText('Put the boot on and the sticker on the window, then take the two photos.');
     await expect(form.getByLabel('Plate', { exact: true })).toHaveCount(0);
     await expect(missing).toHaveText('Still needed: photo of the plate, photo of the boot on the car');
     await expect(page.getByRole('button', { name: 'Submit' })).toBeDisabled();
