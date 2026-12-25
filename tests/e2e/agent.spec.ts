@@ -127,6 +127,7 @@ function world() {
     if (route === 'removed') {
       if (!isOpen(p)) return no(409, 'not_on_car', 'That boot is not on a car.');
       if (p.status !== 'release_authorized') return no(402, 'not_released', `The boot on ${p.plate_text} hasn't been paid.`);
+      if (!body.removed_at || typeof body.collected_cents !== 'number' || typeof body.tow_dispatched !== 'boolean') return no(400, 'note_required', 'Missing the removal note.');
       Object.assign(p, { status: 'unlocked', unlocked_at: now() });
       return ok({ message: 'Marked removed.' });
     }
@@ -428,11 +429,26 @@ test.describe('Enforcement tab for a LotLogic agent @desktop-only', () => {
     await expect(row(page, 'KMD4821')).toContainText('Released, take it off');
     await shot(page, '21-cash-released');
 
-    // off the car
+    // off the car: the time, the amount collected and whether a tow was dispatched are required; the note is not
     await d.getByRole('button', { name: 'Mark removed' }).click();
+    const rf = d.getByTestId('remove-form');
+    await expect(rf.getByLabel('Time the boot came off')).not.toHaveValue('');           // now, to correct if needed
+    await expect(rf.getByLabel('Amount collected ($)')).toHaveValue('250.00');            // what was paid, to correct
+    await rf.getByLabel('Amount collected ($)').fill('');
+    await rf.getByRole('button', { name: 'Mark removed' }).click();
+    await expect(d.getByTestId('remove-error')).toHaveText('Still needed: how much was collected ($0 if nothing), whether a tow was dispatched.');
+    expect(w.calls.filter((c) => c.route === 'removed')).toHaveLength(0);
+    await rf.getByLabel('Time the boot came off').fill('00:01');                       // after now: read as yesterday
+    await rf.getByLabel('Amount collected ($)').fill('150');
+    await rf.getByRole('radio', { name: 'No' }).check();
+    await rf.getByLabel('Notes').fill('Could only pay $150, OK by dispatch');
+    await shot(page, '22a-remove-form');
+    await rf.getByRole('button', { name: 'Mark removed' }).click();
     await expect(d.getByTestId('toast')).toHaveText('Marked removed.');
     await expect(d.getByTestId('placement-actions')).toHaveCount(0);
-    expect(w.calls.filter((c) => c.route === 'removed').at(-1)!.body).toMatchObject({ deployment_id: 'd2' });
+    const sent = w.calls.filter((c) => c.route === 'removed').at(-1)!.body;
+    expect(sent).toMatchObject({ deployment_id: 'd2', collected_cents: 15000, tow_dispatched: false, note: 'Could only pay $150, OK by dispatch' });
+    expect(Date.parse(sent.removed_at)).toBeLessThanOrEqual(Date.now() + 5 * 60 * 1000);
     await expect(row(page, 'KMD4821')).toContainText('Removed');
     await shot(page, '22-removed');
   });

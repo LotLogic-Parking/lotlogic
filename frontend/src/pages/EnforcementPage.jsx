@@ -9,7 +9,7 @@ import {
   cashReleaseText, cleanBootNumber, readSquareReturn, SQUARE_PENDING_KEY, SQUARE_PENDING_MAX_MS, SQUARE_RETURN_KEY, squareChargeUrl,
   dollarsToCents, editPlacement, lockBody, newPlacement, normPlate, onCar, payPageFor, PLACEMENT_PHOTO, PLATE_PHOTO,
   placementActions, placementCounts, placementMissing, placementNotices, placementStatus, signMissing, signPlacement,
-  sortPlacements, vehicleLine,
+  sortPlacements, vehicleLine, hhmmNow, removalBody, removalMissing,
 } from '../agent/logic.js';
 import { fmtETStamp } from '../lib/holdTime.js';
 import { PauseIcon } from './office/PauseBanners.jsx';
@@ -369,6 +369,52 @@ function WaiveForm({ dep, onDone, onCancel }) {
   );
 }
 
+// Marking a boot removed (owner, 2026-12-24): the agent notes when it came off, how much was collected and whether a
+// tow was dispatched (all required), plus anything else in the notes. boot-portal POST /removed checks them too.
+function RemoveForm({ dep, onDone, onCancel }) {
+  const paid = dep?.paid_amount_cents;
+  const [f, setF] = React.useState({ time: hhmmNow(), collected: paid ? (paid / 100).toFixed(2) : '', tow: '', note: '' });
+  const [busy, setBusy] = React.useState(false);
+  const [err, setErr] = React.useState('');
+  const missing = removalMissing(f);
+  const set = (k) => (e) => { setErr(''); setF(p => ({ ...p, [k]: e.target.value })); };
+  const submit = async (e) => {
+    e.preventDefault();
+    if (missing.length) return setErr(`Still needed: ${missing.join(', ')}.`);
+    setBusy(true); setErr('');
+    try {
+      const pos = await getPosition();
+      onDone(await portal('removed', { method: 'POST', body: { deployment_id: dep.id, ...removalBody(f), ...pos } }));
+    } catch (x) { setErr(x.message || 'Could not mark it removed.'); } finally { setBusy(false); }
+  };
+  return (
+    <form className="enf-form" onSubmit={submit} noValidate data-testid="remove-form">
+      <label className="pq-field"><span className="pq-label">Time the boot came off</span>
+        <input type="time" value={f.time} onChange={set('time')} required data-testid="remove-time" />
+      </label>
+      <label className="pq-field"><span className="pq-label">Amount collected ($)</span>
+        <input value={f.collected} onChange={set('collected')} inputMode="decimal" autoComplete="off" className="enf-mono"
+          placeholder="0.00" required data-testid="remove-collected" />
+        <span className="enf-muted">Everything you took for this boot, card and cash. $0 if nothing.</span>
+      </label>
+      <fieldset className="pq-field enf-tow" style={{ border: 0, padding: 0, margin: 0 }}>
+        <legend className="pq-label">Was a tow dispatched?</legend>
+        <label style={{ display: "inline-flex", gap: 8, alignItems: "center", marginRight: 24, fontSize: 16 }}><input type="radio" name="tow" value="no" checked={f.tow === 'no'} onChange={set('tow')} /> No</label>
+        <label style={{ display: "inline-flex", gap: 8, alignItems: "center", fontSize: 16 }}><input type="radio" name="tow" value="yes" checked={f.tow === 'yes'} onChange={set('tow')} /> Yes</label>
+      </fieldset>
+      <label className="pq-field"><span className="pq-label">Notes</span>
+        <textarea rows={3} value={f.note} onChange={set('note')} maxLength={1000} data-testid="remove-note"
+          placeholder="Anything dispatch should know: a lower amount agreed, who came, what happened" />
+      </label>
+      {err && <p className="enf-err" role="alert" data-testid="remove-error">{err}</p>}
+      <div className="enf-actions">
+        <button className="pq-btn pq-btn--primary" disabled={busy}>{busy ? 'Saving…' : 'Mark removed'}</button>
+        <button type="button" className="pq-btn pq-btn--quiet" onClick={onCancel} disabled={busy}>Cancel</button>
+      </div>
+    </form>
+  );
+}
+
 // The motorist paid the agent in cash. They read the release, print their name and sign on the agent's phone; the
 // agent says how much they took. boot-portal POST /cash records it all (with where and when) and releases the boot.
 function CashForm({ dep, me, onDone, onCancel }) {
@@ -662,14 +708,6 @@ function PlacementDetail({ placementId, admin, onChanged }) {
     setToast(r?.message ? { tone: 'done', text: r.message } : null);
     load(); onChanged();
   };
-  // The agent took the released boot off with its key: record it, with where they were (getPosition gives up after 8 s).
-  const removed = async () => {
-    setBusy(true); setToast(null); setErr('');
-    try {
-      const pos = await getPosition();
-      done(await portal('removed', { method: 'POST', body: { deployment_id: placementId, ...pos } }));
-    } catch (x) { setToast({ tone: 'ready', text: x.message }); } finally { setBusy(false); }
-  };
 
   const dep = d?.placement;
   if (!dep) return <div className="enf-detail">{err ? <p className="enf-err">{err}</p> : <p className="ls-note">Loading…</p>}</div>;
@@ -684,12 +722,13 @@ function PlacementDetail({ placementId, admin, onChanged }) {
         <div className="enf-actions" data-testid="placement-actions">
           {actions.map(a => (
             <button key={a.act} type="button" className={`pq-btn pq-btn--small${ACT_CLASS[a.kind] || ''}`} disabled={busy}
-              onClick={() => (a.act === 'removed' ? removed() : setMode(a.act))}>
+              onClick={() => setMode(a.act)}>
               {a.label}
             </button>
           ))}
         </div>
       )}
+      {mode === 'removed' && <RemoveForm dep={dep} onDone={done} onCancel={() => setMode(null)} />}
       {mode === 'waive' && <WaiveForm dep={dep} onDone={done} onCancel={() => setMode(null)} />}
       {mode === 'emergency' && <EmergencyForm dep={dep} reasons={d.emergency_reasons} onDone={done} onCancel={() => setMode(null)} />}
       {mode === 'cash' && <CashForm dep={dep} me={d.me} onDone={done} onCancel={() => setMode(null)} />}

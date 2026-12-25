@@ -34,7 +34,8 @@
 //                                   pay page for this one placement) charges; any amount above zero
 //   POST /boot-portal/emergency    {deployment_id, reason, explanation, photo_path?, lat?, lon?, accuracy_m?}
 //                                   -> any signed-in user: release now, paid or not; logged permanently for review
-//   POST /boot-portal/removed      {deployment_id, lat?, lon?, accuracy_m?}  -> the agent took the released boot off
+//   POST /boot-portal/removed      {deployment_id, removed_at, collected_cents, tow_dispatched, note?, lat?, lon?, accuracy_m?}
+//                                  -> the agent took the released boot off (time, amount collected and tow required)
 //   GET  /boot-portal/payments     LotLogic admins: every Square payment since PAYMENTS_LOG_START (2026-11-15) joined
 //                                   to its boot placement, plus cash taken by agents, with the placement GPS matched
 //                                   to the nearest property (payments.ts); ?days= narrows it to the last n days
@@ -62,6 +63,7 @@ import { admin, bytesToHex, CORS, HttpError, json, PHOTO_BUCKET } from "../_shar
 import { agentCardReleaseText, cashReleaseText } from "../_shared/release.ts";
 import { attestation, bootNumber, OPEN, openCheck, removeCheck } from "./keyed.ts";
 import { cashBody } from "./cash.ts";
+import { removalBody, removalLine } from "./removal.ts";
 import { cardBody, checkCardPayment, feeAmount, paymentIdFromOrder, unclaimedCardPayments } from "./card.ts";
 import { adminEmails, adminFromAuthMe, DEFAULT_DASHBOARD_API, looksLikeJwt, memberFromAuthMe } from "./admin.ts";
 import { addAgent, isLotLogicAgent, listAgents, removeAgent, resendAgent, supabaseStore, type TeamCall } from "./agents.ts";
@@ -849,16 +851,18 @@ async function emergency(db: SupabaseClient, me: Me, body: Record<string, unknow
 async function removed(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
   const dep = await myPlacement(db, me, body.deployment_id);
   removeCheck(dep);
+  const r = removalBody(body);
   const lat = num(body.lat), lon = num(body.lon), acc = num(body.accuracy_m);
   const now = new Date().toISOString();
   const { data: done, error } = await db.from("boot_deployments")
-    .update({ status: "unlocked", unlocked_at: now, unlock_transport: "manual" })
+    .update({ status: "unlocked", unlocked_at: now, unlock_transport: "manual", notes: [dep.notes, removalLine(r)].filter(Boolean).join("\n") })
     .eq("id", dep.id).eq("status", "release_authorized").select("id").maybeSingle();
   if (error) throw error;
   if (!done) throw new HttpError(409, "changed", "This placement changed while you were on it. Reload and try again.");
   await db.from("boot_events").insert({
     boot_id: dep.boot_id, deployment_id: dep.id, source: "server", transport: "web", action: "removed", actor_member_id: me.member_id,
-    lat, lon, gps_accuracy_m: acc, details: { name: me.name, ...by(me) },
+    lat, lon, gps_accuracy_m: acc,
+    details: { name: me.name, ...by(me), removed_at: r.removedAt, collected_cents: r.collectedCents, tow_dispatched: r.towDispatched, note: r.note || null },
   });
   return { ok: true, message: "Marked removed." };
 }

@@ -311,6 +311,40 @@ export function cashMissing(c, feeCents) {
   return m;
 }
 
+// ── marking a boot removed: the removal note (owner, 2026-12-24) ─────────────
+// The agent must say when the boot came off, how much was collected and whether a tow was dispatched; the note is
+// optional. boot-portal POST /removed checks the same (boot-portal/removal.ts).
+
+/** "HH:MM" on this phone's clock -> ISO. Today, or yesterday when today's would be in the future (a boot taken off
+ * before midnight, noted after). */
+export function removalTimeIso(hhmm, now = new Date()) {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(hhmm || ''));
+  if (!m || +m[1] > 23 || +m[2] > 59) return null;
+  const d = new Date(now); d.setHours(+m[1], +m[2], 0, 0);
+  if (d.getTime() > now.getTime() + 5 * 60 * 1000) d.setDate(d.getDate() - 1);
+  return d.toISOString();
+}
+/** The current time as "HH:MM", for the time box. */
+export const hhmmNow = (now = new Date()) => `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+
+/** What is still missing from the removal note: {time, collected (dollars text), tow ('yes'|'no'|''), note}. */
+export function removalMissing(f) {
+  const m = [];
+  if (!removalTimeIso(f?.time)) m.push('the time the boot came off');
+  const c = dollarsToCents(f?.collected);
+  if (c == null || c < 0) m.push('how much was collected ($0 if nothing)');
+  if (f?.tow !== 'yes' && f?.tow !== 'no') m.push('whether a tow was dispatched');
+  return m;
+}
+
+/** The POST /removed body for a complete note. */
+export function removalBody(f, now = new Date()) {
+  return {
+    removed_at: removalTimeIso(f.time, now), collected_cents: dollarsToCents(f.collected), tow_dispatched: f.tow === 'yes',
+    note: String(f.note || '').trim(),
+  };
+}
+
 // ── charge the card on Square (Tap to Pay) ─────────────────────────────────
 // The agent's phone opens LotLogic's Square Point of Sale app with the amount (Square's Point of Sale API, mobile web);
 // the motorist taps their card on the phone; Square sends the phone back to SQUARE_CALLBACK with its transaction id,

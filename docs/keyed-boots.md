@@ -47,3 +47,7 @@ vehicle, the property and the fee. (Written when one sticker went on every boot;
   `frontend/src/agent/logic.js`). Get it reviewed by counsel; change the text and the version together.
   The card Terms and Services are versioned apart (`CARD_TERMS_VERSION = draft-2026-12-16.1`) and are a draft too.
 - **Zelle** through the pay page is not built: Zelle has no API to confirm a payment, so dispatch would confirm each one.
+
+## Marking a boot removed (owner, 2026-12-24)
+
+**Mark removed** opens a short form. The agent must give the **time the boot came off** (pre-filled with now; a time later than now is read as yesterday), the **amount collected** (card and cash, $0 if nothing; pre-filled with what was paid) and **whether a tow was dispatched** (Yes / No, no default). **Notes** are optional. boot-portal `POST /removed` checks the same (`boot-portal/removal.ts`: time within the last day and not in the future, amount 0 to $5,000, tow a yes or no). It appends one line to the placement's notes, e.g. `Removed 12/24, 9:40 PM · collected $150.00 · tow dispatched: no · <note>`, and stores the fields on the `removed` event. `unlocked_at` stays the server clock.

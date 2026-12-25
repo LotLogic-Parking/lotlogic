@@ -7,7 +7,7 @@ import {
   emergencyReady, esc, initials, lockBody, newPlacement, normPlate, bootPauseNotice, PAY_PAGE, placementActions, placementCounts,
   placementMissing, placementNotes, placementNotices, placementStatus, PLACEMENT_PHOTO, PLATE_PHOTO, RELEASE_VERSION, signMissing,
   signPlacement, sortPlacements, vehicleLine,
-} from '../src/agent/logic.js';
+hhmmNow, removalBody, removalMissing, removalTimeIso, } from '../src/agent/logic.js';
 
 const NOW = Date.parse('2026-11-16T15:00:00Z');
 const PNG = 'data:image/png;base64,AAAA';
@@ -224,4 +224,18 @@ test('cashReleaseText: word for word what _shared/release.ts writes, with its ve
     'I, Jane Doe, paid $250.00 in cash to Sam Lee of LotLogic on 12/11/2026, 3:05 PM to have the boot' + tail,
   );
   assert.match(cashReleaseText({}), /^I, \[motorist name\], paid \$0\.00 in cash to \[agent\] of LotLogic on .* to have the boot removed from the vehicle with plate \[plate\]\./);
+});
+
+test('removal note: time, amount collected and tow dispatched are required; the note is optional', () => {
+  const now = new Date(2026, 11, 24, 21, 30);
+  assert.deepEqual(removalMissing({ time: '', collected: '', tow: '' }),
+    ['the time the boot came off', 'how much was collected ($0 if nothing)', 'whether a tow was dispatched']);
+  assert.deepEqual(removalMissing({ time: '21:10', collected: '0', tow: 'no' }), []);
+  assert.equal(hhmmNow(now), '21:30');
+  assert.equal(removalTimeIso('21:10', now), new Date(2026, 11, 24, 21, 10).toISOString());
+  assert.equal(removalTimeIso('23:50', now), new Date(2026, 11, 23, 23, 50).toISOString()); // later than now: yesterday
+  assert.equal(removalTimeIso('25:00', now), null);
+  assert.deepEqual(removalBody({ time: '21:10', collected: '150', tow: 'yes', note: ' towed after ' }, now), {
+    removed_at: new Date(2026, 11, 24, 21, 10).toISOString(), collected_cents: 15000, tow_dispatched: true, note: 'towed after',
+  });
 });
