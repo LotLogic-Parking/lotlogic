@@ -526,7 +526,8 @@ function CardForm({ dep, me, onDone, onCancel }) {
 }
 
 // ── the pay QR: the motorist pays on their own phone ─────────────
-// A QR of the pay page opened at this one boot (boot-release ?d=<id>): the motorist scans it with their camera,
+// A QR of the pay page opened at this one boot (boot-release ?d=<id>): the motorist scans it, types their plate (it must
+// match this boot's; owner 2026-12-24),
 // agrees to the terms and pays by card, Apple Pay or Google Pay; this screen polls the placement and turns to Paid by
 // itself. The agent may change the amount first (POST /fee, any amount; owner 2026-12-24).
 function PayQrPanel({ dep, onChanged, onClose }) {
