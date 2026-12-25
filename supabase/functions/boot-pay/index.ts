@@ -1,11 +1,13 @@
 // boot-pay: the motorist side, behind the QR pay page (boot-release/index.html). Public (verify_jwt = false).
 // LotLogic fields keyed boots only: once paid, an agent comes and takes the boot off (docs/keyed-boots.md). Boots are
-// not registered: every boot carries the same QR to the pay page, and the motorist finds their car by its plate.
+// not registered. The agent shows a per-boot pay QR (the page at ?d=<id>), or the motorist opens the page and types the
+// plate. Either way the motorist must type the plate, and it must match the plate on the boot submission (owner,
+// 2026-12-24): every ?d= read and every checkout carries `plate`, checked against the placement.
 //   GET  /boot-pay?plate=ABC1234                  the placement on that plate: the one on the car now, else one taken off
 //                                                 in the last 6 h. -> what the pay page shows, with `id`
-//   GET  /boot-pay?d=<placement id>               the same, by id: the page polls with it and Square sends the payer back
-//                                                 with it
-//   POST /boot-pay  {d, action:"checkout", agree:true, phone?, email?}   -> {checkout_url} (Square payment link).
+//   GET  /boot-pay?d=<placement id>&plate=ABC1234 the same, by id: the page polls with it and Square sends the payer back
+//                                                 with it. The plate must match the placement's (404 plate_mismatch).
+//   POST /boot-pay  {d, plate, action:"checkout", agree:true, phone?, email?}   -> {checkout_url} (Square payment link).
 //                                                 agree = the motorist ticked the Terms and Services (_shared/release.ts
 //                                                 cardTermsText); refused without it. No name or signature.
 //   POST /boot-pay/square-webhook                 Square payment.* and refund.* webhooks (signature checked)
@@ -53,6 +55,7 @@ const RECENT_MS = 6 * 3600 * 1000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const cleanPlate = (v: unknown) => (typeof v === "string" ? v.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 12) : "");
 const NOT_FOUND = "No boot is on a car with that plate. Check the plate, or call the number on the boot.";
+const MISMATCH = "That plate doesn't match the booted car. Check the plate and try again.";
 
 /** By id (?d= / body.d), or by plate (?plate=): the placement on the car now, else one taken off in the last 6 h. */
 // deno-lint-ignore no-explicit-any
@@ -62,6 +65,9 @@ async function findPlacement(db: SupabaseClient, q: { d?: unknown; plate?: unkno
     if (!UUID.test(id)) throw new HttpError(404, "not_found", NOT_FOUND);
     const { data } = await db.from("boot_deployments").select("*").eq("id", id).maybeSingle();
     if (!data || data.status === "cancelled") throw new HttpError(404, "not_found", NOT_FOUND);
+    // The motorist types the plate even with the id in hand, and it must be the plate the agent submitted.
+    const typed = cleanPlate(q.plate);
+    if (!typed || typed !== cleanPlate(data.plate_text)) throw new HttpError(404, "plate_mismatch", MISMATCH);
     return data;
   }
   const plate = cleanPlate(q.plate);

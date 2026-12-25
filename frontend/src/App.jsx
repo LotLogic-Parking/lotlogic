@@ -11,7 +11,7 @@ import { lazyPage } from './lib/lazyPage.js';
 import { readDeepLink, cleanDeepLink, readPublicRoute, readJoinSlug, emptyDeepLink, readJoinReturnTo } from './lib/deepLink.js';
 import { NATIVE, nativeSession, nativeSignedOut, onNativeOpen, nativeDeepLink } from './lib/native.js';
 import { readActionToken, hideActionToken } from './lib/requestAction.js';
-import { navTabsFor, partnerRequestsReady, isKnownTab, homeTabFor, isClassicOffice } from './lib/features.js';
+import { navTabsFor, partnerRequestsReady, isKnownTab, homeTabFor, isClassicOffice, TOW_ONLY_PARTNER_IDS } from './lib/features.js';
 import { canSeeEnforcement, isLotLogicAgent } from './lib/enforcement.js';
 import { verifyState, secondsUntilResend, cooldownRetryAfter, sentAtForRetryAfter } from './lib/verifyState.js';
 import { requestsApi } from './lib/requestsApi.js';
@@ -31,6 +31,8 @@ import { OperatorActivityPage } from './pages/OperatorActivityPage.jsx';
 import { OverviewPage } from './pages/OverviewPage.jsx';
 import { AccountPage } from './pages/AccountPage.jsx';
 import { PlateLookupPage } from './pages/PlateLookupPage.jsx';
+import BootTowsPage from './pages/BootTowsPage.jsx';
+import TowCamerasPage from './pages/TowCamerasPage.jsx';
 import { SignupPage } from './pages/SignupPage.jsx';
 import { headerName, partnerFieldsFromMe, isTruck, askAdminSentence } from './lib/partnerTeam.js';
 import { SQUARE_RETURN_KEY } from './agent/logic.js';
@@ -384,6 +386,8 @@ export function App() {
   // renders for them — the tab guards below, not just the hidden nav. View
   // as Partner is the company's own view, never a Truck's.
   const truck = !viewAs && isTruck(owner);
+  // A tow-only company's login (features.js TOW_ONLY_PARTNER_IDS): Boot tows · Cameras · Account only.
+  const towOnly = !viewAs && owner?._role === 'partner' && TOW_ONLY_PARTNER_IDS.includes(owner?.id);
   // "Ask {Admin name} to assign you a property." once `/auth/me` says a
   // Truck has none.
   const noPropertyNote = truck && propertiesKnown && properties.length === 0
@@ -444,6 +448,7 @@ export function App() {
   const problemsTab = problemsAllowed ? [{ id: 'problems', label: 'Parking problems' }] : [];
   const navTabs = (() => {
     if (agentMode) return [{ id: 'enforcement', label: 'Enforcement' }, ...problemsTab, { id: 'account', label: 'Account' }];
+    if (towOnly) return navTabsFor('partner', properties, { towOnly: true });
     const base = navTabsFor(isOwner ? 'owner' : 'partner', properties, { partnerRequestsReady, memberRole: truck ? 'driver' : null, managerOnly: isOwner && !isPlatformAdmin && !(properties || []).some(isClassicOffice), platformAdmin: adminTable });
     const account = base.filter(t => t.id === 'account');
     // One property: the tab opens it on Today (spec 2026-11-16 Part 1), so
@@ -474,16 +479,16 @@ export function App() {
     // A Truck's nav never depends on lots, so it is settled at once: a Truck
     // landing on Lots or Activity (the default tab, a remembered one, a
     // `?property=` link) goes to Requests.
-    if (!lotsLoaded && !truck) return;
+    if (!lotsLoaded && !truck && !towOnly) return;
     if (!validTabs.includes(tab)) {
       // An admin's remembered Earnings or Billing tab is now a section of Money.
       const home = agentMode ? 'enforcement'
         : (adminTable && (tab === 'earnings' || tab === 'invoices')) ? 'money'
-        : homeTabFor(truck ? 'driver' : null);
+        : homeTabFor(truck ? 'driver' : null, towOnly);
       setTab(validTabs.includes(home) ? home : (validTabs[0] || 'account'));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [owner, viewAs, isOwner, isPlatformAdmin, tab, showMoney, lotsLoaded, truck, agentMode, adminTable, validTabs.join(',')]);
+  }, [owner, viewAs, isOwner, isPlatformAdmin, tab, showMoney, lotsLoaded, truck, towOnly, agentMode, adminTable, validTabs.join(',')]);
 
   // Apply the deep link, once, as soon as there is a session. Deliberately not
   // while signed out: the query has to survive the sign-in (LoginPage replays
@@ -1285,6 +1290,8 @@ export function App() {
             noPropertyNote={noPropertyNote}
           />}
           {tab === 'problems' && problemsAllowed && <ServiceRequestsPage onCountChange={setProblemsBadge} />}
+          {tab === 'boottows' && isOperator && !truck && <BootTowsPage />}
+          {tab === 'towcameras' && towOnly && <TowCamerasPage />}
           {tab === 'lookup' && isOperator && <PlateLookupPage user={effectiveUser} plate={deepLink.plate} property={deepLink.property} noPropertyNote={noPropertyNote} />}
           {tab === 'activity' && isOperator && !truck && <OperatorActivityPage violations={effectiveViolations} lots={effectiveLots} />}
           {tab === 'account' && <AccountPage user={effectiveUser} isImpersonating={!!viewAs} onLogout={logout} autoRefresh={autoRefresh} setAutoRefresh={setAutoRefresh} refreshInterval={refreshInterval} setRefreshInterval={setRefreshInterval} showFees={showMoney} isPlatformAdmin={isPlatformAdmin} properties={isOwner ? properties : []} onPropertyAdded={refreshProperties} office={officeMode} theme={theme} onToggleTheme={toggleTheme} />}

@@ -15,7 +15,7 @@ import { fmtPauseTime } from '../lib/pause.js';
 
 export const OPEN_DEPLOYMENT = ['locking', 'active', 'release_authorized'];
 export const EMERGENCY_MIN_CHARS = 20;                      // boot-portal EMERGENCY_MIN_CHARS
-/** What the one pay sticker on every boot encodes: the motorist's pay page (boot-release), where they type their plate. */
+/** The motorist's pay page (boot-release). No sticker goes on boots any more (owner, 2026-12-24): the agent shows the pay QR. */
 export const PAY_PAGE = 'https://boot-release.vercel.app';
 /** The pay page opened at one placement (boot-release ?d=): the QR the agent shows the motorist, no plate to type. */
 export const payPageFor = (id) => `${PAY_PAGE}/?d=${encodeURIComponent(id)}`;
@@ -114,16 +114,29 @@ export function releaseTitle(d) {
 }
 
 /** The notices at the top of a placement (GET /placement's `placement`): {tone, title, text}. */
+/** The notice for a tow already dispatched: {at, by, company}. */
+export function towNotice(t) {
+  return {
+    tone: 'ready', title: t.confirmed_at ? `Tow confirmed at ${timeOf(t.confirmed_at)}` : `Tow dispatched${t.at ? ` at ${timeOf(t.at)}` : ''}`,
+    text: `Texted to ${t.company || 'the tow company'}${t.by ? ` by ${t.by}` : ''}${t.at && t.confirmed_at ? ` at ${timeOf(t.at)}` : ''}. ` +
+      (t.confirmed_at ? `${t.company || 'The tow company'} texted back to confirm. ` : 'Waiting for them to text back to confirm. ') +
+      (t.eta?.minutes ? `Truck ETA about ${t.eta.minutes} min (around ${timeOf(t.eta.arrive_at)}). ` : t.confirmed_at ? 'ETA not sent yet. ' : '') +
+      'Mark it removed once the boot is off.',
+  };
+}
+
 export function placementNotices(p) {
   const d = openPlacement(p);
   if (d?.status === 'release_authorized') {
     return [{ tone: 'done', title: releaseTitle(d), text: `Take the boot off with its key${d.property ? ` at ${d.property}` : ''}, then mark it removed.` }];
   }
   if (d) {
-    return [{
+    const n = [{
       tone: 'on', title: 'Waiting for payment',
-      text: `${money(d.fee_cents)} fee. The motorist pays by scanning the QR code on the boot, or scans your pay QR (Show pay QR), or pays you: by card on Square (Charge card) or in cash (Take cash).`,
+      text: `${money(d.fee_cents)} fee. The motorist pays on their phone by scanning your pay QR (Show pay QR), or pays you: by card on Square (Charge card) or in cash (Take cash).`,
     }];
+    if (d.tow) n.unshift(towNotice(d.tow));
+    return n;
   }
   return [];
 }
@@ -138,6 +151,8 @@ export function placementActions(p) {
   if (d.status === 'release_authorized') return [{ act: 'removed', label: 'Mark removed', kind: 'primary' }];
   return [
     { act: 'qr', label: 'Show pay QR', kind: 'primary' },
+    // Dispatch tow (owner, 2026-12-24): any agent; gone once a tow is dispatched for this boot.
+    ...(d.tow ? [] : [{ act: 'tow', label: 'Dispatch tow', kind: 'primary' }]),
     { act: 'card', label: 'Charge card', kind: 'secondary' },
     { act: 'cash', label: 'Take cash', kind: 'secondary' },
     { act: 'waive', label: 'Release without payment', kind: 'secondary' },
@@ -309,6 +324,40 @@ export function cashMissing(c, feeCents) {
   if (String(c?.name || '').trim().length < 2) m.push("the motorist's printed name");
   if (!c?.signature) m.push("the motorist's signature");
   return m;
+}
+
+// ── marking a boot removed: the removal note (owner, 2026-12-24) ─────────────
+// The agent must say when the boot came off, how much was collected and whether a tow was dispatched; the note is
+// optional. boot-portal POST /removed checks the same (boot-portal/removal.ts).
+
+/** "HH:MM" on this phone's clock -> ISO. Today, or yesterday when today's would be in the future (a boot taken off
+ * before midnight, noted after). */
+export function removalTimeIso(hhmm, now = new Date()) {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(hhmm || ''));
+  if (!m || +m[1] > 23 || +m[2] > 59) return null;
+  const d = new Date(now); d.setHours(+m[1], +m[2], 0, 0);
+  if (d.getTime() > now.getTime() + 5 * 60 * 1000) d.setDate(d.getDate() - 1);
+  return d.toISOString();
+}
+/** The current time as "HH:MM", for the time box. */
+export const hhmmNow = (now = new Date()) => `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+
+/** What is still missing from the removal note: {time, collected (dollars text), tow ('yes'|'no'|''), note}. */
+export function removalMissing(f) {
+  const m = [];
+  if (!removalTimeIso(f?.time)) m.push('the time the boot came off');
+  const c = dollarsToCents(f?.collected);
+  if (c == null || c < 0) m.push('how much was collected ($0 if nothing)');
+  if (f?.towDispatched) { if (f?.towed !== 'yes' && f?.towed !== 'no') m.push('whether the car was towed'); }
+  else if (f?.tow !== 'yes' && f?.tow !== 'no') m.push('whether a tow was dispatched');
+  return m;
+}
+
+/** The POST /removed body for a complete note. */
+export function removalBody(f, now = new Date()) {
+  const base = { removed_at: removalTimeIso(f.time, now), collected_cents: dollarsToCents(f.collected), note: String(f.note || '').trim() };
+  // A tow already dispatched: "was the car towed?" (No texts the tow company a cancellation).
+  return f.towDispatched ? { ...base, towed: f.towed === 'yes' } : { ...base, tow_dispatched: f.tow === 'yes' };
 }
 
 // ── charge the card on Square (Tap to Pay) ─────────────────────────────────

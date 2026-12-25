@@ -35,6 +35,18 @@ export const KNOWN_TAB_IDS = [
   'overview', 'lots', 'requests', 'analytics', 'towactivity',
   'earnings', 'invoices', 'admin', 'lookup', 'activity', 'account', 'money',
   'problems', // Parking problems (App.jsx adds it to the nav)
+  'boottows', // a tow company's boot tow requests (owner, 2026-12-24)
+  'towcameras', // a tow-only account's camera feeds (owner, 2026-12-24)
+];
+
+// Tow-only accounts (owner, 2026-12-24): Advance Towing CLT (Marcus) "should only be able to see the tow requests and
+// the camera feeds for the properties". Its logins get Boot tows · Cameras · Account and nothing else. Every page they
+// could reach reads only the properties whose tow_company_id is theirs.
+export const TOW_ONLY_PARTNER_IDS = ['512fb7f5-7789-44ea-96c9-c37ea24e58ca'];
+export const TOW_ONLY_TABS = [
+  { id: 'boottows', label: 'Boot tows' },
+  { id: 'towcameras', label: 'Cameras' },
+  { id: 'account', label: 'Account' },
 ];
 
 export function isKnownTab(id) {
@@ -94,6 +106,7 @@ const OWNER_PORTAL_ONLY_TABS = [
  * @returns {Array<{id: string, label: string}>}
  */
 export function navTabsFor(role, properties, opts = {}) {
+  if (role === 'partner' && opts.towOnly) return TOW_ONLY_TABS.map(t => ({ ...t }));
   if (role === 'partner' && opts.memberRole === 'driver') {
     // A Truck (tow-company team spec §2.3, P2). Their token carries no
     // `partner_id`, so Lots and Activity (PostgREST reads) would be empty
@@ -121,6 +134,9 @@ export function navTabsFor(role, properties, opts = {}) {
     return [
       { id: 'lots', label: 'Lots' },
       ...(requestsReady ? [{ id: 'requests', label: 'Requests' }] : []),
+      // LotLogic's agents text the property's tow company to tow a booted car; the company answers here (owner,
+      // 2026-12-24). Apartment / portal properties only, like Requests.
+      ...(onPortal ? [{ id: 'boottows', label: 'Boot tows' }] : []),
       // Plate lookup — portal partners only (see onPortal above).
       ...(onPortal ? [{ id: 'lookup', label: 'Lookup' }] : []),
       { id: 'activity', label: 'Activity' },
@@ -143,6 +159,7 @@ export function navTabsFor(role, properties, opts = {}) {
  * Requests (spec §2.3 — Lots and Activity do not exist for them), everyone
  * else on Lots, as before.
  */
-export function homeTabFor(memberRole) {
+export function homeTabFor(memberRole, towOnly = false) {
+  if (towOnly) return 'boottows';
   return memberRole === 'driver' ? 'requests' : 'lots';
 }

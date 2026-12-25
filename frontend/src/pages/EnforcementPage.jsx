@@ -2,14 +2,14 @@ import React from 'react';
 import QRCode from 'qrcode';
 import {
   addressMapUrl, AGENT_ROLES, agentBody, agentCoverage, agentRoleLabel, agentStatus, ago, dataUrlToBlob, deploymentLabel,
-  mapUrl, money, paymentFlags, paymentsSummary, placeLine, portal, shrinkPhoto, uploadPlacementFile,
+  isNoMoney, mapUrl, money, moneySplit, paymentFlags, placeLine, portal, shrinkPhoto, uploadPlacementFile,
 } from '../lib/enforcement.js';
 import {
   agentCardReleaseText, applyPlateRead, attestation, BOOT_NUMBER_MAX, bootNo, bootPauseNotice, cardMissing, cashMissing,
   cashReleaseText, cleanBootNumber, readSquareReturn, SQUARE_PENDING_KEY, SQUARE_PENDING_MAX_MS, SQUARE_RETURN_KEY, squareChargeUrl,
-  dollarsToCents, editPlacement, esc, lockBody, newPlacement, normPlate, onCar, PAY_PAGE, payPageFor, PLACEMENT_PHOTO, PLATE_PHOTO,
+  dollarsToCents, editPlacement, lockBody, newPlacement, normPlate, onCar, payPageFor, PLACEMENT_PHOTO, PLATE_PHOTO,
   placementActions, placementCounts, placementMissing, placementNotices, placementStatus, signMissing, signPlacement,
-  sortPlacements, vehicleLine,
+  sortPlacements, vehicleLine, hhmmNow, removalBody, removalMissing,
 } from '../agent/logic.js';
 import { fmtETStamp } from '../lib/holdTime.js';
 import { PauseIcon } from './office/PauseBanners.jsx';
@@ -24,7 +24,7 @@ const LiveCameras = lazyPage(() => import('./LiveCameras.jsx'));
 // LotLogic's keyed boots: ordinary numbered boots and their keys, with no
 // electronics and no registry (docs/keyed-boots.md): the record is each
 // placement. LotLogic's two admins see every placement, the agents, the payments
-// and the one pay sticker; a LotLogic boot agent sees their company's placements
+// a LotLogic boot agent sees their company's placements
 // and the properties they cover (lib/enforcement.js says how each is scoped).
 // Booting a car is one page and a signature (agent/logic.js holds its rules).
 // Everything goes through the boot-portal edge function, which records what the
@@ -369,6 +369,89 @@ function WaiveForm({ dep, onDone, onCancel }) {
   );
 }
 
+// Dispatch tow (owner, 2026-12-24): one tap to text the property's tow company the boot's details (boot-portal POST
+// /tow). A confirm step, since a text goes out at once.
+function TowForm({ dep, onDone, onCancel }) {
+  const [busy, setBusy] = React.useState(false);
+  const [err, setErr] = React.useState('');
+  const who = dep.tow_company || 'the tow company';
+  const send = async () => {
+    setBusy(true); setErr('');
+    try {
+      const pos = await getPosition();
+      onDone(await portal('tow', { method: 'POST', body: { deployment_id: dep.id, ...pos } }));
+    } catch (x) { setErr(x.message || 'The tow request did not send.'); } finally { setBusy(false); }
+  };
+  return (
+    <div className="enf-form" data-testid="tow-form">
+      <p className="ls-note">This texts <b>{who}</b> the plate, car, property, boot number and photo for {dep.plate_text} right now.</p>
+      {!dep.tow_company && <p className="enf-err">No tow company is set for {dep.property || 'this property'}. Call dispatch.</p>}
+      {err && <p className="enf-err" role="alert" data-testid="tow-error">{err}</p>}
+      <div className="enf-actions">
+        <button type="button" className="pq-btn pq-btn--primary" onClick={send} disabled={busy || !dep.tow_company}>
+          {busy ? 'Sending…' : `Text ${who}`}
+        </button>
+        <button type="button" className="pq-btn pq-btn--quiet" onClick={onCancel} disabled={busy}>Cancel</button>
+      </div>
+    </div>
+  );
+}
+
+// Marking a boot removed (owner, 2026-12-24): the agent notes when it came off, how much was collected and whether a
+// tow was dispatched (all required), plus anything else in the notes. boot-portal POST /removed checks them too.
+function RemoveForm({ dep, onDone, onCancel }) {
+  const paid = dep?.paid_amount_cents;
+  const [f, setF] = React.useState({ time: hhmmNow(), collected: paid ? (paid / 100).toFixed(2) : '', tow: '', towDispatched: !!dep?.tow, towed: '', note: '' });
+  const [busy, setBusy] = React.useState(false);
+  const [err, setErr] = React.useState('');
+  const missing = removalMissing(f);
+  const set = (k) => (e) => { setErr(''); setF(p => ({ ...p, [k]: e.target.value })); };
+  const submit = async (e) => {
+    e.preventDefault();
+    if (missing.length) return setErr(`Still needed: ${missing.join(', ')}.`);
+    setBusy(true); setErr('');
+    try {
+      const pos = await getPosition();
+      onDone(await portal('removed', { method: 'POST', body: { deployment_id: dep.id, ...removalBody(f), ...pos } }));
+    } catch (x) { setErr(x.message || 'Could not mark it removed.'); } finally { setBusy(false); }
+  };
+  return (
+    <form className="enf-form" onSubmit={submit} noValidate data-testid="remove-form">
+      <label className="pq-field"><span className="pq-label">Time the boot came off</span>
+        <input type="time" value={f.time} onChange={set('time')} required data-testid="remove-time" />
+      </label>
+      <label className="pq-field"><span className="pq-label">Amount collected ($)</span>
+        <input value={f.collected} onChange={set('collected')} inputMode="decimal" autoComplete="off" className="enf-mono"
+          placeholder="0.00" required data-testid="remove-collected" />
+        <span className="enf-muted">Everything you took for this boot, card and cash. $0 if nothing.</span>
+      </label>
+      {f.towDispatched ? (
+      <fieldset className="pq-field enf-tow" style={{ border: 0, padding: 0, margin: 0 }}>
+        <legend className="pq-label">Was the car towed?</legend>
+        <label style={{ display: "inline-flex", gap: 8, alignItems: "center", marginRight: 24, fontSize: 16 }}><input type="radio" name="towed" value="no" checked={f.towed === 'no'} onChange={set('towed')} /> No</label>
+        <label style={{ display: "inline-flex", gap: 8, alignItems: "center", fontSize: 16 }}><input type="radio" name="towed" value="yes" checked={f.towed === 'yes'} onChange={set('towed')} /> Yes</label>
+        <span className="enf-muted">A tow was dispatched to {dep.tow?.company || 'the tow company'}. No texts them a cancellation.</span>
+      </fieldset>
+      ) : (
+      <fieldset className="pq-field enf-tow" style={{ border: 0, padding: 0, margin: 0 }}>
+        <legend className="pq-label">Was a tow dispatched?</legend>
+        <label style={{ display: "inline-flex", gap: 8, alignItems: "center", marginRight: 24, fontSize: 16 }}><input type="radio" name="tow" value="no" checked={f.tow === 'no'} onChange={set('tow')} /> No</label>
+        <label style={{ display: "inline-flex", gap: 8, alignItems: "center", fontSize: 16 }}><input type="radio" name="tow" value="yes" checked={f.tow === 'yes'} onChange={set('tow')} /> Yes</label>
+      </fieldset>
+      )}
+      <label className="pq-field"><span className="pq-label">Notes</span>
+        <textarea rows={3} value={f.note} onChange={set('note')} maxLength={1000} data-testid="remove-note"
+          placeholder="Anything dispatch should know: a lower amount agreed, who came, what happened" />
+      </label>
+      {err && <p className="enf-err" role="alert" data-testid="remove-error">{err}</p>}
+      <div className="enf-actions">
+        <button className="pq-btn pq-btn--primary" disabled={busy}>{busy ? 'Saving…' : 'Mark removed'}</button>
+        <button type="button" className="pq-btn pq-btn--quiet" onClick={onCancel} disabled={busy}>Cancel</button>
+      </div>
+    </form>
+  );
+}
+
 // The motorist paid the agent in cash. They read the release, print their name and sign on the agent's phone; the
 // agent says how much they took. boot-portal POST /cash records it all (with where and when) and releases the boot.
 function CashForm({ dep, me, onDone, onCancel }) {
@@ -526,7 +609,8 @@ function CardForm({ dep, me, onDone, onCancel }) {
 }
 
 // ── the pay QR: the motorist pays on their own phone ─────────────
-// A QR of the pay page opened at this one boot (boot-release ?d=<id>): the motorist scans it with their camera,
+// A QR of the pay page opened at this one boot (boot-release ?d=<id>): the motorist scans it, types their plate (it must
+// match this boot's; owner 2026-12-24),
 // agrees to the terms and pays by card, Apple Pay or Google Pay; this screen polls the placement and turns to Paid by
 // itself. The agent may change the amount first (POST /fee, any amount; owner 2026-12-24).
 function PayQrPanel({ dep, onChanged, onClose }) {
@@ -636,53 +720,6 @@ function useSquareReturn(onRecorded) {
   return state;
 }
 
-// ── the pay sticker ───────────────────────────────────────────
-// One sticker for every boot: a QR code of the pay page (boot-release), where the motorist types their plate. Made
-// on this device: no QR service is called. Print opens a window holding only the sticker.
-const STICKER_HINT = 'Pay by card: scan, then enter your plate';
-const PAY_HOST = PAY_PAGE.replace(/^https?:\/\//, '');
-
-function PaySticker() {
-  const [png, setPng] = React.useState('');
-  React.useEffect(() => {
-    let live = true;
-    QRCode.toDataURL(PAY_PAGE, { errorCorrectionLevel: 'M', margin: 2, width: 512 })
-      .then(p => { if (live) setPng(p); }).catch(() => { if (live) setPng(''); });
-    return () => { live = false; };
-  }, []);
-  const print = () => {
-    const w = window.open('', '_blank', 'width=480,height=640');
-    if (!w) return;
-    w.document.write(`<!DOCTYPE html><html><head><title>Pay sticker</title><style>
-      body{margin:0;font-family:system-ui,sans-serif;display:flex;justify-content:center}
-      .s{width:2.6in;padding:.15in;text-align:center}
-      img{width:2.3in;height:2.3in}
-      .t{font-weight:700;font-size:12pt;line-height:1.3;margin:.04in 0}
-      .h{font-size:9pt;line-height:1.3}
-      @page{margin:.2in}
-    </style></head><body><div class="s"><img src="${png}" alt=""><div class="t">${esc(STICKER_HINT)}</div><div class="h">${esc(PAY_HOST)}</div></div></body></html>`);
-    w.document.close();
-    w.onload = () => { w.focus(); w.print(); };
-  };
-  return (
-    <section className="ls-card enf-cmds" aria-labelledby="enf-sticker-title" data-testid="pay-sticker">
-      <div className="ls-card-head">
-        <h3 id="enf-sticker-title" className="ls-card-title">Pay sticker</h3>
-      </div>
-      <p className="ls-note">The same sticker goes on every boot. The motorist scans it, enters their plate, signs the release and pays by card.</p>
-      <div className="enf-sticker"
-        style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'center', gap: 6, padding: 12, border: '1px dashed var(--border)', borderRadius: 12, background: '#fff', color: '#0F172A', maxWidth: 260, textAlign: 'center' }}>
-        {png
-          ? <img src={png} alt="QR code for the pay page" width={180} height={180} data-testid="sticker-qr" />
-          : <span className="enf-muted" style={{ width: 180, height: 180, display: 'grid', placeItems: 'center' }}>Making the QR code…</span>}
-        <span style={{ fontSize: 15, fontWeight: 700, lineHeight: 1.3 }} data-testid="sticker-text">{STICKER_HINT}</span>
-        <span className="enf-mono" style={{ fontSize: 12 }}>{PAY_HOST}</span>
-        <button type="button" className="pq-btn pq-btn--small" onClick={print} disabled={!png}>Print sticker</button>
-      </div>
-    </section>
-  );
-}
-
 const ACT_CLASS = { primary: ' pq-btn--primary', danger: ' pq-btn--danger', 'danger-ghost': ' pq-btn--deny-quiet', secondary: '' };
 const RELEASE_VIA = { pay_page: 'Signed on the pay page', agent: "Signed on the agent's phone" };
 
@@ -708,14 +745,6 @@ function PlacementDetail({ placementId, admin, onChanged }) {
     setToast(r?.message ? { tone: 'done', text: r.message } : null);
     load(); onChanged();
   };
-  // The agent took the released boot off with its key: record it, with where they were (getPosition gives up after 8 s).
-  const removed = async () => {
-    setBusy(true); setToast(null); setErr('');
-    try {
-      const pos = await getPosition();
-      done(await portal('removed', { method: 'POST', body: { deployment_id: placementId, ...pos } }));
-    } catch (x) { setToast({ tone: 'ready', text: x.message }); } finally { setBusy(false); }
-  };
 
   const dep = d?.placement;
   if (!dep) return <div className="enf-detail">{err ? <p className="enf-err">{err}</p> : <p className="ls-note">Loading…</p>}</div>;
@@ -730,12 +759,14 @@ function PlacementDetail({ placementId, admin, onChanged }) {
         <div className="enf-actions" data-testid="placement-actions">
           {actions.map(a => (
             <button key={a.act} type="button" className={`pq-btn pq-btn--small${ACT_CLASS[a.kind] || ''}`} disabled={busy}
-              onClick={() => (a.act === 'removed' ? removed() : setMode(a.act))}>
+              onClick={() => setMode(a.act)}>
               {a.label}
             </button>
           ))}
         </div>
       )}
+      {mode === 'tow' && <TowForm dep={dep} onDone={done} onCancel={() => setMode(null)} />}
+      {mode === 'removed' && <RemoveForm dep={dep} onDone={done} onCancel={() => setMode(null)} />}
       {mode === 'waive' && <WaiveForm dep={dep} onDone={done} onCancel={() => setMode(null)} />}
       {mode === 'emergency' && <EmergencyForm dep={dep} reasons={d.emergency_reasons} onDone={done} onCancel={() => setMode(null)} />}
       {mode === 'cash' && <CashForm dep={dep} me={d.me} onDone={done} onCancel={() => setMode(null)} />}
@@ -862,51 +893,66 @@ function PropertiesCard({ properties, error }) {
 }
 
 function PaymentRow({ r }) {
+  const [open, setOpen] = React.useState(false);
   const p = r.placement;
   const q = r.square;
   const flags = paymentFlags(r);
   const map = p?.gps ? mapUrl(p.gps.lat, p.gps.lon) : null;
+  const how = r.cash ? `Cash${p?.cash_received_by ? ` · ${p.cash_received_by}` : ''}` : q?.card_brand ? `${q.card_brand} ${q.card_last4 || ''}` : 'Card';
+  const bad = flags.filter(f => f.tone === 'bad');
   return (
     <li className="enf-pay-row" data-testid="enf-payment">
-      <div className="enf-pay-top">
+      <button type="button" className="enf-pay-top" onClick={() => setOpen(v => !v)} aria-expanded={open}
+        style={{ all: 'unset', cursor: 'pointer', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px 10px' }}>
         <span className="enf-pay-amt">{money(q?.amount_cents ?? p?.paid_amount_cents)}</span>
+        <span>{how}</span>
+        {p?.plate && <span className="enf-mono">{p.plate}</span>}
         <span className="enf-muted">{stamp(q?.created_at || p?.paid_at)}</span>
-        {q?.status && <Chip tone={q.status === 'COMPLETED' ? 'ok' : 'warn'}>{q.status.toLowerCase()}</Chip>}
-        {flags.map(f => <Chip key={f.key} tone={f.tone}>{f.label}</Chip>)}
-      </div>
-      {p && (
-        <dl className="enf-facts">
-          <div><dt>Plate</dt><dd className="enf-mono">{p.plate}{p.plate_state ? ` (${p.plate_state})` : ''}</dd></div>
-          <div><dt>Vehicle</dt><dd>{p.vehicle || '—'}</dd></div>
-          <div><dt>Boot</dt><dd>{p.boot || '—'}{p.company ? ` · ${p.company}` : ''}</dd></div>
-          <div className="enf-wide"><dt>Location</dt><dd>{placeLine(p)}{map ? <> · <a href={map} target="_blank" rel="noreferrer">map</a></> : null}{p.gps?.accuracy_m ? ` · ±${Math.round(p.gps.accuracy_m)} m` : ''}</dd></div>
-          <div><dt>Agent's property</dt><dd>{p.property || '—'}</dd></div>
-          <div><dt>Placed</dt><dd>{stamp(p.applied_at)}{p.driver ? ` · ${p.driver}` : ''}</dd></div>
-          <div><dt>Released</dt><dd>{p.released_at ? `${stamp(p.released_at)} · ${p.release_reason}` : '—'}{p.unlocked_at ? ` · removed ${stamp(p.unlocked_at)}` : ''}</dd></div>
-          <div><dt>Payer</dt><dd>{[p.payer_phone, p.payer_email || q?.buyer_email].filter(Boolean).join(' · ') || '—'}</dd></div>
-          <div><dt>Split</dt><dd>LotLogic {money(p.lotlogic_share_cents)} · partner {money(p.partner_share_cents)}</dd></div>
-        </dl>
-      )}
-      {q && (
-        <dl className="enf-facts">
-          <div><dt>Card</dt><dd>{q.card_brand ? `${q.card_brand} ${q.card_last4 || ''}` : '—'}</dd></div>
-          <div><dt>Square fee</dt><dd>{q.fee_cents == null ? 'pending' : money(q.fee_cents)}</dd></div>
-          <div><dt>Net</dt><dd>{money(q.net_cents)}</dd></div>
-          <div><dt>Refunded</dt><dd>{q.refunded_cents ? money(q.refunded_cents) : '—'}</dd></div>
-          <div className="enf-wide"><dt>Square</dt><dd>
-            {q.receipt_url ? <><a href={q.receipt_url} target="_blank" rel="noreferrer">Receipt {q.receipt_number || ''}</a> · </> : null}
-            <a href={q.dashboard_url} target="_blank" rel="noreferrer">Open in Square</a> · <span className="enf-mono">{q.id}</span>
-          </dd></div>
-        </dl>
+        {q && q.status !== 'COMPLETED' && <Chip tone="warn">{q.status.toLowerCase()}</Chip>}
+        {bad.map(f => <Chip key={f.key} tone={f.tone}>{f.label}</Chip>)}
+      </button>
+      {open && (
+        <>
+          {flags.length > 0 && <div className="enf-pay-top">{flags.map(f => <Chip key={f.key} tone={f.tone}>{f.label}</Chip>)}</div>}
+          {p && (
+            <dl className="enf-facts">
+              <div><dt>Plate</dt><dd className="enf-mono">{p.plate}{p.plate_state ? ` (${p.plate_state})` : ''}</dd></div>
+              <div><dt>Vehicle</dt><dd>{p.vehicle || '—'}</dd></div>
+              <div><dt>Boot</dt><dd>{p.boot || '—'}{p.company ? ` · ${p.company}` : ''}</dd></div>
+              <div className="enf-wide"><dt>Location</dt><dd>{placeLine(p)}{map ? <> · <a href={map} target="_blank" rel="noreferrer">map</a></> : null}{p.gps?.accuracy_m ? ` · ±${Math.round(p.gps.accuracy_m)} m` : ''}</dd></div>
+              <div><dt>Agent's property</dt><dd>{p.property || '—'}</dd></div>
+              <div><dt>Placed</dt><dd>{stamp(p.applied_at)}{p.driver ? ` · ${p.driver}` : ''}</dd></div>
+              <div><dt>Released</dt><dd>{p.released_at ? `${stamp(p.released_at)} · ${p.release_reason}` : '—'}{p.unlocked_at ? ` · removed ${stamp(p.unlocked_at)}` : ''}</dd></div>
+              <div><dt>Payer</dt><dd>{[p.payer_phone, p.payer_email || q?.buyer_email].filter(Boolean).join(' · ') || '—'}</dd></div>
+              <div><dt>Split</dt><dd>LotLogic {money(p.lotlogic_share_cents)} · partner {money(p.partner_share_cents)}</dd></div>
+            </dl>
+          )}
+          {q && (
+            <dl className="enf-facts">
+              <div><dt>Square fee</dt><dd>{q.fee_cents == null ? 'pending' : money(q.fee_cents)}</dd></div>
+              <div><dt>Net</dt><dd>{money(q.net_cents)}</dd></div>
+              <div><dt>Refunded</dt><dd>{q.refunded_cents ? money(q.refunded_cents) : '—'}</dd></div>
+              <div className="enf-wide"><dt>Square</dt><dd>
+                {q.receipt_url ? <><a href={q.receipt_url} target="_blank" rel="noreferrer">Receipt {q.receipt_number || ''}</a> · </> : null}
+                <a href={q.dashboard_url} target="_blank" rel="noreferrer">Open in Square</a>
+              </dd></div>
+            </dl>
+          )}
+        </>
       )}
     </li>
   );
 }
 
+const PAY_FILTERS = [{ id: 'all', label: 'All' }, { id: 'card', label: 'Card' }, { id: 'cash', label: 'Cash' }];
+const rowTime = (r) => Date.parse(r.square?.created_at || r.placement?.paid_at || '') || 0;
+
 // The server starts the log on 2026-11-15 (Gabe: "it should only go back to today"); earlier payments were tests.
 function PaymentsLog() {
   const [d, setD] = React.useState(null);
   const [err, setErr] = React.useState('');
+  const [filter, setFilter] = React.useState('all');
+  const [showNoMoney, setShowNoMoney] = React.useState(false);
   const load = React.useCallback(async () => {
     try { setD(await portal('payments')); setErr(''); } catch (x) { setErr(x.message || 'Could not load payments.'); }
   }, []);
@@ -915,31 +961,49 @@ function PaymentsLog() {
     const id = setInterval(load, 60000);
     return () => clearInterval(id);
   }, [load]);
-  const s = paymentsSummary(d?.rows);
-  const since = d?.since ? new Date(d.since).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'America/New_York' }) : '';
+  const s = moneySplit(d?.rows);
+  const since = d?.since ? new Date(d.since).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'America/New_York' }) : '';
+  const rows = (d?.rows || [])
+    .filter(r => showNoMoney || !isNoMoney(r))
+    .filter(r => filter === 'all' || (filter === 'cash' ? r.cash : !!r.square))
+    .sort((a, b) => rowTime(b) - rowTime(a));
+  const tile = (id, label, cents, n) => (
+    <button type="button" className="ls-tile" onClick={() => setFilter(id)} aria-pressed={filter === id}
+      style={{ cursor: 'pointer', textAlign: 'left', font: 'inherit', outline: filter === id ? '2px solid var(--accent)' : undefined }}>
+      <span className="ls-tile-l" style={{ display: 'block' }}>{label}</span>
+      <span className="ls-tile-n" style={{ display: 'block' }}>{money(cents)}</span>
+      <span className="enf-muted">{n} payment{n === 1 ? '' : 's'}</span>
+    </button>
+  );
   return (
     <section className="ls-card enf-pay" aria-labelledby="enf-pay-title" data-testid="enf-payments">
       <div className="ls-card-head">
-        <h3 id="enf-pay-title" className="ls-card-title">Payments</h3>
+        <h3 id="enf-pay-title" className="ls-card-title">Payments{since ? ` since ${since}` : ''}</h3>
       </div>
-      <p className="ls-note">Every Square payment{since ? ` since ${since}` : ''}, joined to the boot placement it paid for, with the placement's GPS matched to our properties.</p>
       {err && <p className="enf-err" role="alert">{err}</p>}
-      {d && !d.square_ok && <p className="enf-warn">Square did not answer ({d.square_error}). Showing what the boots recorded.</p>}
+      {d && !d.square_ok && <p className="enf-warn">Square did not answer ({d.square_error}). Showing cash only.</p>}
       {!d && !err && <p className="ls-note">Loading payments…</p>}
       {d && (
         <>
-          <dl className="ls-tiles ls-tiles--wrap" aria-label="Payment totals">
-            <div className="ls-tile"><dt className="ls-tile-l">Boot payments</dt><dd className="ls-tile-n">{s.count}</dd></div>
-            <div className="ls-tile"><dt className="ls-tile-l">Collected</dt><dd className="ls-tile-n">{money(s.gross)}</dd></div>
-            <div className="ls-tile"><dt className="ls-tile-l">Square fees</dt><dd className="ls-tile-n">{money(s.fees)}</dd></div>
-            <div className="ls-tile"><dt className="ls-tile-l">Refunded</dt><dd className="ls-tile-n">{money(s.refunded)}</dd></div>
-            <div className="ls-tile"><dt className="ls-tile-l">Net</dt><dd className="ls-tile-n">{money(s.net)}</dd></div>
-            <div className="ls-tile"><dt className="ls-tile-l">At a property</dt><dd className="ls-tile-n">{s.atProperty} of {s.count}</dd></div>
-          </dl>
-          {d.rows.length === 0 && <p className="ls-note">No Square payments yet{since ? ` since ${since}` : ''}.</p>}
+          <div className="ls-tiles ls-tiles--wrap" aria-label="Payment totals" data-testid="enf-pay-totals">
+            {tile('card', 'Card', s.cardCents, s.card)}
+            {tile('cash', 'Cash', s.cashCents, s.cash)}
+            {tile('all', 'Total', s.totalCents, s.card + s.cash)}
+          </div>
+          <div className="pq-segments" role="group" aria-label="Show">
+            {PAY_FILTERS.map(f => (
+              <button key={f.id} type="button" className="pq-segment" aria-pressed={filter === f.id} onClick={() => setFilter(f.id)}>{f.label}</button>
+            ))}
+          </div>
+          {rows.length === 0 && <p className="ls-note">No payments here yet.</p>}
           <ul className="enf-pay-list">
-            {d.rows.map((r, i) => <PaymentRow key={r.square?.id || r.placement?.id || i} r={r} />)}
+            {rows.map((r, i) => <PaymentRow key={r.square?.id || r.placement?.id || i} r={r} />)}
           </ul>
+          {s.hidden > 0 && (
+            <button type="button" className="ls-refresh" onClick={() => setShowNoMoney(v => !v)} data-testid="enf-pay-nomoney">
+              {showNoMoney ? 'Hide declined and $0 attempts' : `Show declined and $0 attempts (${s.hidden})`}
+            </button>
+          )}
         </>
       )}
     </section>
@@ -1061,6 +1125,38 @@ function AgentsPanel() {
   );
 }
 
+// ── the Enforcement tab's own tabs ─────────────────────────────
+// Owner, 2026-12-24: "organize the enforcement panel so everything is under tabs ... needs to be simplified".
+// Admins: Boots · Requests · Payments · Agents. Agents: Boots · Requests · Properties. No pay sticker (owner, 2026-12-24).
+const ENF_TAB_KEY = 'lotlogic_enf_tab';
+const ADMIN_TABS = [{ id: 'boots', label: 'Boots' }, { id: 'requests', label: 'Requests' }, { id: 'payments', label: 'Payments' }, { id: 'agents', label: 'Agents' }];
+const AGENT_TABS = [{ id: 'boots', label: 'Boots' }, { id: 'requests', label: 'Requests' }, { id: 'properties', label: 'Properties' }];
+
+function EnfTabs({ tabs, value, onChange }) {
+  const onKey = (e) => {
+    const i = tabs.findIndex(t => t.id === value);
+    const step = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+    if (!step) return;
+    e.preventDefault();
+    const next = tabs[(Math.max(0, i) + step + tabs.length) % tabs.length];
+    onChange(next.id);
+    requestAnimationFrame(() => document.getElementById(`enf-tab-${next.id}`)?.focus());
+  };
+  return (
+    <div className="pp-tabbar" style={{ marginBottom: 14 }}>
+      <div className="pp-tabs" role="tablist" aria-label="Enforcement" onKeyDown={onKey}>
+        {tabs.map(t => (
+          <button key={t.id} id={`enf-tab-${t.id}`} type="button" role="tab" className="pp-tab" aria-selected={value === t.id}
+            aria-controls="enf-panel" tabIndex={value === t.id ? 0 : -1} onClick={() => onChange(t.id)} data-testid={`enf-tab-${t.id}`}>
+            <span className="pp-tab-long">{t.label}{t.count ? ` (${t.count})` : ''}</span>
+            <span className="pp-tab-short">{t.label}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export default function EnforcementPage({ agent = false }) {
   const [placements, setPlacements] = React.useState(null);
   const [me, setMe] = React.useState(null);
@@ -1071,6 +1167,13 @@ export default function EnforcementPage({ agent = false }) {
   const [open, setOpen] = React.useState(null);
   const [placing, setPlacing] = React.useState(false);
   const [asOf, setAsOf] = React.useState(null);
+  const tabs = agent ? AGENT_TABS : ADMIN_TABS;
+  const [tab, setTabState] = React.useState(() => {
+    let t = null;
+    try { t = localStorage.getItem(ENF_TAB_KEY); } catch { /* none kept */ }
+    return tabs.some(x => x.id === t) ? t : 'boots';
+  });
+  const setTab = (t) => { setTabState(t); try { localStorage.setItem(ENF_TAB_KEY, t); } catch { /* not kept */ } };
 
   const load = React.useCallback(async () => {
     try {
@@ -1081,7 +1184,7 @@ export default function EnforcementPage({ agent = false }) {
     }
   }, []);
   const square = useSquareReturn(() => load());
-  React.useEffect(() => { if (square.openId) setOpen(square.openId); }, [square.openId]);
+  React.useEffect(() => { if (square.openId) { setOpen(square.openId); setTabState('boots'); } }, [square.openId]);
   // The properties, each with its `paused_until`: on open and again whenever a
   // placement starts, so a pause set since is said before the photo.
   const loadProperties = React.useCallback(() => portal('properties')
@@ -1116,7 +1219,7 @@ export default function EnforcementPage({ agent = false }) {
           <button type="button" className="ls-refresh" onClick={load}>Refresh</button>
         </div>
       </div>
-      <p className="ls-source">{agent ? `Boots on cars · ${me?.name || 'LotLogic agent'}` : 'Boots on cars · LotLogic admins only'}</p>
+      <EnfTabs tabs={tabs.map(t => (t.id === 'boots' && counts.onCars ? { ...t, count: counts.onCars } : t))} value={tab} onChange={setTab} />
 
       {err && <div className="pq-banner" role="status">{err}</div>}
       {square.note && (
@@ -1124,48 +1227,55 @@ export default function EnforcementPage({ agent = false }) {
           {square.note.text}
         </p>
       )}
-      {placements === null && !err && <p className="ls-note">Loading the boots on cars…</p>}
 
-      {placements && (
-        <>
-          <div className="enf-actions">
-            <button type="button" className="pq-btn pq-btn--primary" data-testid="boot-a-car" onClick={() => { setPlacing(true); window.scrollTo(0, 0); }}>Boot a car</button>
-          </div>
-          <dl className="ls-tiles ls-tiles--wrap" aria-label="Boots on cars">
-            <div className="ls-tile"><dt className="ls-tile-l">On cars</dt><dd className="ls-tile-n">{counts.onCars}</dd></div>
-            <div className="ls-tile"><dt className="ls-tile-l">To take off</dt><dd className="ls-tile-n">{counts.toRemove}</dd></div>
-          </dl>
-
-          {list.length === 0 && <p className="ls-note">No boots on cars, and none taken off today.</p>}
-          <ul className="enf-list">
-            {list.map(p => {
-              const st = placementStatus(p);
-              const isOpen = open === p.id;
-              const when = onCar(p.status) ? `placed ${ago(p.applied_at)}` : p.unlocked_at ? `taken off ${ago(p.unlocked_at)}` : '';
-              const sub = [p.property, bootNo(p.boot_number), when].filter(Boolean).join(' · ');
-              return (
-                <li key={p.id} className={`ls-card enf-boot${isOpen ? ' is-open' : ''}`} data-testid="placement-row">
-                  <button type="button" className="enf-boot-head" onClick={() => setOpen(isOpen ? null : p.id)} aria-expanded={isOpen}>
-                    <span className="enf-boot-name enf-mono">{p.plate_text}{p.plate_state ? ` ${p.plate_state}` : ''}</span>
-                    <span className="enf-boot-meta">
-                      <Chip tone={STATUS_TONE[st.tone]}>{st.text}</Chip>
-                      {sub && <span className="enf-muted">{sub}</span>}
-                    </span>
-                  </button>
-                  {isOpen && <PlacementDetail placementId={p.id} admin={!agent} onChanged={load} />}
-                </li>
-              );
-            })}
-          </ul>
-        </>
-      )}
-
-      {properties !== null && <BootRequestsSection properties={properties} />}
-      {agent && <PropertiesCard properties={properties} error={propsErr} />}
-      {agent && <StripMallCamerasCard />}
-      {!agent && <PaySticker />}
-      {!agent && <AgentsPanel />}
-      {!agent && <PaymentsLog />}
+      <div id="enf-panel" role="tabpanel" aria-labelledby={`enf-tab-${tab}`}>
+        {tab === 'boots' && (
+          <>
+            {placements === null && !err && <p className="ls-note">Loading the boots on cars…</p>}
+            {placements && (
+              <>
+                <div className="enf-actions">
+                  <button type="button" className="pq-btn pq-btn--primary" data-testid="boot-a-car" onClick={() => { setPlacing(true); window.scrollTo(0, 0); }}>Boot a car</button>
+                </div>
+                <dl className="ls-tiles ls-tiles--wrap" aria-label="Boots on cars">
+                  <div className="ls-tile"><dt className="ls-tile-l">On cars</dt><dd className="ls-tile-n">{counts.onCars}</dd></div>
+                  <div className="ls-tile"><dt className="ls-tile-l">To take off</dt><dd className="ls-tile-n">{counts.toRemove}</dd></div>
+                </dl>
+                {list.length === 0 && <p className="ls-note">No boots on cars, and none taken off today.</p>}
+                <ul className="enf-list">
+                  {list.map(p => {
+                    const st = placementStatus(p);
+                    const isOpen = open === p.id;
+                    const when = onCar(p.status) ? `placed ${ago(p.applied_at)}` : p.unlocked_at ? `taken off ${ago(p.unlocked_at)}` : '';
+                    const sub = [p.property, bootNo(p.boot_number), when].filter(Boolean).join(' · ');
+                    return (
+                      <li key={p.id} className={`ls-card enf-boot${isOpen ? ' is-open' : ''}`} data-testid="placement-row">
+                        <button type="button" className="enf-boot-head" onClick={() => setOpen(isOpen ? null : p.id)} aria-expanded={isOpen}>
+                          <span className="enf-boot-name enf-mono">{p.plate_text}{p.plate_state ? ` ${p.plate_state}` : ''}</span>
+                          <span className="enf-boot-meta">
+                            <Chip tone={STATUS_TONE[st.tone]}>{st.text}</Chip>
+                            {sub && <span className="enf-muted">{sub}</span>}
+                          </span>
+                        </button>
+                        {isOpen && <PlacementDetail placementId={p.id} admin={!agent} onChanged={load} />}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </>
+            )}
+          </>
+        )}
+        {tab === 'requests' && (properties !== null ? <BootRequestsSection properties={properties} /> : <p className="ls-note">Loading…</p>)}
+        {tab === 'properties' && agent && (
+          <>
+            <PropertiesCard properties={properties} error={propsErr} />
+            <StripMallCamerasCard />
+          </>
+        )}
+        {tab === 'payments' && !agent && <PaymentsLog />}
+        {tab === 'agents' && !agent && <AgentsPanel />}
+      </div>
     </section>
   );
 }
