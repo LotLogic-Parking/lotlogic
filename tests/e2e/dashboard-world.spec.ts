@@ -188,6 +188,29 @@ test.describe('Dashboard mock world: today\'s screens @desktop-only', () => {
       expectClean(world);
     });
 
+    test('partner: Boot tows lists the open tow requests; Confirm tow, then the ETA button', async ({ page }) => {
+      const world = await enter(page, server.origin, 'partner');
+      world.boots.towRequests = [
+        { id: 'dt1', plate: 'VFH3749', plate_state: 'NC', vehicle: 'Black Nissan Altima', boot_number: '4', property: PROPERTIES.mayfield.name,
+          address: '4912 Daybreak Dr', booted_at: world.now.toISOString(), map_url: 'https://www.google.com/maps/search/?api=1&query=35.3,-80.7',
+          state: 'open', tow: { at: world.now.toISOString(), by: 'Dana Reyes', company: 'N Style Towing LLC', confirmed_at: null, eta: null }, eta_token: 'b'.repeat(32) },
+        { id: 'dt2', plate: 'KMD4821', plate_state: 'NC', vehicle: null, boot_number: null, property: PROPERTIES.mayfield.name, address: null,
+          booted_at: world.now.toISOString(), map_url: null, state: 'cancelled', tow: { at: world.now.toISOString(), by: 'Dana Reyes', company: 'N Style Towing LLC', confirmed_at: null, eta: null }, eta_token: null },
+      ];
+      await expect(nav(page).filter({ hasText: 'Boot tows' })).toBeVisible({ timeout: 30_000 });
+      await nav(page).filter({ hasText: 'Boot tows' }).click();
+      const open = page.getByTestId('boot-tow').filter({ hasText: 'VFH3749' });
+      await expect(open.getByTestId('boot-tow-state')).toHaveText('Waiting for you');
+      await expect(open).toContainText('Black Nissan Altima · boot No. 4');
+      await expect(page.getByTestId('boot-tow').filter({ hasText: 'KMD4821' }).getByTestId('boot-tow-state')).toHaveText('Cancelled: do not tow');
+      await open.getByRole('button', { name: 'Confirm tow' }).click();
+      await expect(open.getByTestId('boot-tow-msg')).toHaveText('Tow confirmed: VFH3749. Now send your location for the ETA.');
+      await expect(open.getByTestId('boot-tow-state')).toHaveText('Confirmed');
+      await expect(open.getByRole('button', { name: 'Send my location for the ETA' })).toBeVisible();
+      await settle(page, world);
+      expectClean(world);
+    });
+
     test('officeTwo: two properties list, and /app?property=…&section=requests opens that property\'s Requests', async ({ page }) => {
       const world = await enter(page, server.origin, 'officeTwo');
       await expect(nav(page)).toHaveText(['Properties', 'Account'], { timeout: 30_000 });

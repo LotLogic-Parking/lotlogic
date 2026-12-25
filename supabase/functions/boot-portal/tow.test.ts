@@ -14,9 +14,9 @@ Deno.test("towText: the boot's details, one per line, skipping what is unknown",
     "Booted: 12/24, 5:40 PM",
     "Agent: Dana Reyes",
     "Map: https://www.google.com/maps/search/?api=1&query=35.25,-80.8",
-    "Reply YES to confirm.",
+    "Reply YES to confirm, or open your tow requests: https://lotlogicparking.com/app?tab=boottows",
   ].join("\n"));
-  assertEquals(towText({ plate: "ABC123" }), "LotLogic TOW REQUEST\nPlate: ABC123\nProperty: unknown\nReply YES to confirm.");
+  assertEquals(towText({ plate: "ABC123" }), "LotLogic TOW REQUEST\nPlate: ABC123\nProperty: unknown\nReply YES to confirm, or open your tow requests: https://lotlogicparking.com/app?tab=boottows");
 });
 
 Deno.test("towState: the newest tow_dispatched event, or null", () => {

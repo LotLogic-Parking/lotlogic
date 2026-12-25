@@ -31,6 +31,7 @@ import { OperatorActivityPage } from './pages/OperatorActivityPage.jsx';
 import { OverviewPage } from './pages/OverviewPage.jsx';
 import { AccountPage } from './pages/AccountPage.jsx';
 import { PlateLookupPage } from './pages/PlateLookupPage.jsx';
+import BootTowsPage from './pages/BootTowsPage.jsx';
 import { SignupPage } from './pages/SignupPage.jsx';
 import { headerName, partnerFieldsFromMe, isTruck, askAdminSentence } from './lib/partnerTeam.js';
 import { SQUARE_RETURN_KEY } from './agent/logic.js';
@@ -1285,6 +1286,7 @@ export function App() {
             noPropertyNote={noPropertyNote}
           />}
           {tab === 'problems' && problemsAllowed && <ServiceRequestsPage onCountChange={setProblemsBadge} />}
+          {tab === 'boottows' && isOperator && !truck && <BootTowsPage />}
           {tab === 'lookup' && isOperator && <PlateLookupPage user={effectiveUser} plate={deepLink.plate} property={deepLink.property} noPropertyNote={noPropertyNote} />}
           {tab === 'activity' && isOperator && !truck && <OperatorActivityPage violations={effectiveViolations} lots={effectiveLots} />}
           {tab === 'account' && <AccountPage user={effectiveUser} isImpersonating={!!viewAs} onLogout={logout} autoRefresh={autoRefresh} setAutoRefresh={setAutoRefresh} refreshInterval={refreshInterval} setRefreshInterval={setRefreshInterval} showFees={showMoney} isPlatformAdmin={isPlatformAdmin} properties={isOwner ? properties : []} onPropertyAdded={refreshProperties} office={officeMode} theme={theme} onToggleTheme={toggleTheme} />}

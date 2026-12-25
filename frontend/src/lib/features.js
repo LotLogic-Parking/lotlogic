@@ -35,6 +35,7 @@ export const KNOWN_TAB_IDS = [
   'overview', 'lots', 'requests', 'analytics', 'towactivity',
   'earnings', 'invoices', 'admin', 'lookup', 'activity', 'account', 'money',
   'problems', // Parking problems (App.jsx adds it to the nav)
+  'boottows', // a tow company's boot tow requests (owner, 2026-12-24)
 ];
 
 export function isKnownTab(id) {
@@ -121,6 +122,9 @@ export function navTabsFor(role, properties, opts = {}) {
     return [
       { id: 'lots', label: 'Lots' },
       ...(requestsReady ? [{ id: 'requests', label: 'Requests' }] : []),
+      // LotLogic's agents text the property's tow company to tow a booted car; the company answers here (owner,
+      // 2026-12-24). Apartment / portal properties only, like Requests.
+      ...(onPortal ? [{ id: 'boottows', label: 'Boot tows' }] : []),
       // Plate lookup — portal partners only (see onPortal above).
       ...(onPortal ? [{ id: 'lookup', label: 'Lookup' }] : []),
       { id: 'activity', label: 'Activity' },

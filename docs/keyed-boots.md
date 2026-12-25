@@ -61,3 +61,9 @@ On a boot that is on the car and unpaid, any agent sees **Dispatch tow** (second
 - The tow text ends "Reply TOW-<ref> to confirm." (`towRef`: the first 12 hex of the placement id). Replies to the 877 number go to the backend's `/violations/sms-webhook` (lotlogic-backend `routers/violations.py`). It records a `tow_confirmed` boot event when the reply comes from that property's tow company phone and the boot is still on, texts back "Tow confirmed for <plate>", and says "do not tow" if the boot is already off. The agent's notice turns to "Tow confirmed at ...".
 - Taking off a boot a tow was dispatched for: Mark removed asks "Was the car towed?" instead of "Was a tow dispatched?". **No** texts the tow company "TOW CANCELLED - do not tow" (`tow_cancelled` event; a failed text logs `tow_cancel_failed` and tells the agent to call). **Yes** sends nothing.
 
+### The tow company's side (owner, 2026-12-24)
+
+- The tow text says "Reply YES to confirm, or open your tow requests: lotlogicparking.com/app?tab=boottows". A one-word YES (Y, OK, 10-4, thumbs-up...) confirms the company's oldest open request (backend `_confirm_next_boot_tow`) and replies with the ETA link and how many more are open; `TOW-<ref>` still confirms a specific one.
+- **Boot tows** tab (`frontend/src/pages/BootTowsPage.jsx`, tow-company logins on portal properties): open requests at the properties the company tows for (`properties.tow_company_id`), and ones cancelled in the last 6 h. **Confirm tow** (boot-portal `POST /tow-confirm`), then **Send my location for the ETA**. Reads boot-portal `GET /tow-requests`.
+- ETA: `lotlogicparking.com/eta?t=<token>` (`frontend/eta.html`) or the tab's button posts the phone's location to boot-portal `/tow-eta` (public, by the dispatch's `eta_token`, 12 h, boot still on). No routing service: straight line x1.3, 50 km/h for the first 8 km then 80, plus 3 min. Kept as a `tow_eta` event; the agent sees "Truck ETA about 11 min (around ...)".
+

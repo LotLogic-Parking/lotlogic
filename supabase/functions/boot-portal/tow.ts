@@ -30,7 +30,7 @@ export function towText(f: TowFacts): string {
     typeof f.lat === "number" && typeof f.lon === "number" ? `Map: https://www.google.com/maps/search/?api=1&query=${f.lat},${f.lon}` : null,
     // Owner, 2026-12-24: "make it easier for him to respond". YES confirms (the backend matches it to his oldest open
     // request); TOW-<ref> still works for a specific one.
-    "Reply YES to confirm.",
+    "Reply YES to confirm, or open your tow requests: https://lotlogicparking.com/app?tab=boottows",
   ];
   return lines.filter(Boolean).join("\n");
 }

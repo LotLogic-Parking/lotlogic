@@ -34,6 +34,9 @@
 //                                   pay page for this one placement) charges; any amount above zero
 //   POST /boot-portal/emergency    {deployment_id, reason, explanation, photo_path?, lat?, lon?, accuracy_m?}
 //                                   -> any signed-in user: release now, paid or not; logged permanently for review
+//   GET  /boot-portal/tow-requests -> a tow company's boot tow requests at the properties it tows for (open ones, and
+//                                  ones cancelled in the last 6 h), with confirm / ETA state. Any signed-in member.
+//   POST /boot-portal/tow-confirm  {deployment_id} -> the tow company confirms from its portal (same as texting YES)
 //   POST /boot-portal/tow          {deployment_id}  -> texts the property's tow company the boot's details (any agent;
 //                                  once per boot, while it is on the car and unpaid)
 //   POST /boot-portal/removed      {deployment_id, removed_at, collected_cents, tow_dispatched, note?, lat?, lon?, accuracy_m?}
@@ -107,6 +110,7 @@ Deno.serve(async (req) => {
       if (route === "agents") return json(await listAgents(supabaseStore(db), me));
       if (route === "placements") return json(await listPlacements(db, me));
       if (route === "placement") return json(await placementDetail(db, me, url.searchParams.get("id")));
+      if (route === "tow-requests") return json(await towRequests(db, me));
       if (route === "properties") return json(annotatePauses(await listProperties(db, me), await readPauses(db, new Date())));
       if (route === "payments") return json(await payments(db, me, url));
       if (route === "camera-pass") return json(await cameraPassFor(me));
@@ -130,6 +134,7 @@ Deno.serve(async (req) => {
       if (route === "emergency") return json(await emergency(db, me, body, req));
       if (route === "removed") return json(await removed(db, me, body));
       if (route === "tow") return json(await dispatchTow(db, me, body));
+      if (route === "tow-confirm") return json(await confirmTow(db, me, body));
       if (route === "agent-add") return json(await addAgent(supabaseStore(db), teamCall(dashToken), me, body));
       if (route === "agent-resend") return json(await resendAgent(supabaseStore(db), teamCall(dashToken), me, body));
       if (route === "agent-remove") return json(await removeAgent(supabaseStore(db), teamCall(dashToken), me, body));
@@ -989,6 +994,69 @@ async function towEta(db: SupabaseClient, req: Request, url: URL) {
     details: { tow_company: ev.details?.tow_company ?? null, eta_minutes: minutes, arrive_at },
   });
   return { ...facts, eta_minutes: minutes, arrive_at };
+}
+
+// ---------------------------------------------------------------- the tow company's side (owner, 2026-12-24)
+// "we want marcus to get a link to respond to the open tow requests for the property for his account". A tow
+// company's member signs in to the dashboard; its Boot tows tab reads these. Scope: properties whose tow_company_id is
+// the member's company (a LotLogic admin sees every company's).
+const CANCEL_SHOW_MS = 6 * 3600 * 1000;
+
+async function towRequests(db: SupabaseClient, me: Me) {
+  let pq = db.from("properties").select("id, name, address, tow_company_id").not("tow_company_id", "is", null);
+  if (!me.lotlogic) pq = pq.eq("tow_company_id", me.partner_id);
+  const { data: props, error } = await pq;
+  if (error) throw error;
+  const byProp = new Map((props ?? []).map((p) => [p.id, p]));
+  if (!byProp.size) return { ok: true, requests: [] };
+  const since = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
+  const { data: deps } = await db.from("boot_deployments").select("*").in("property_id", [...byProp.keys()])
+    .or(`status.in.(${OPEN.join(",")}),unlocked_at.gte.${since}`).order("applied_at", { ascending: false }).limit(100);
+  const ids = (deps ?? []).map((d) => d.id);
+  if (!ids.length) return { ok: true, requests: [] };
+  const { data: evs } = await db.from("boot_events").select("deployment_id, action, server_ts, details").in("deployment_id", ids)
+    .in("action", ["tow_dispatched", "tow_confirmed", "tow_eta", "tow_cancelled", "tow_cancel_failed"]).order("server_ts", { ascending: false });
+  const ev = (id: string, action: string) => (evs ?? []).filter((e) => e.deployment_id === id && e.action === action);
+  const requests = [];
+  for (const d of deps ?? []) {
+    const dispatched = ev(d.id, "tow_dispatched");
+    if (!dispatched.length) continue;
+    const open = OPEN.includes(d.status);
+    const cancel = [...ev(d.id, "tow_cancelled"), ...ev(d.id, "tow_cancel_failed")][0];
+    if (!open && !(cancel && Date.now() - Date.parse(cancel.server_ts) < CANCEL_SHOW_MS)) continue;
+    const p = byProp.get(d.property_id)!;
+    const point = placementPoint(d);
+    requests.push({
+      id: d.id, plate: d.plate_text, plate_state: d.plate_state, vehicle: vehicleOf(d), boot_number: d.boot_number ?? null,
+      property: p.name, address: p.address, booted_at: d.lock_confirmed_at ?? d.applied_at ?? d.created_at,
+      map_url: point ? `https://www.google.com/maps/search/?api=1&query=${point.lat},${point.lon}` : null,
+      state: open ? "open" : "cancelled",
+      tow: towState(dispatched, ev(d.id, "tow_confirmed"), ev(d.id, "tow_eta")),
+      // the key the ETA page uses; only while the boot is on (boot-portal /tow-eta refuses once it is off)
+      eta_token: open ? (dispatched[0].details?.eta_token ?? null) : null,
+    });
+  }
+  return { ok: true, requests };
+}
+
+async function confirmTow(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
+  const id = String(body.deployment_id ?? "");
+  const { data: dep } = await db.from("boot_deployments").select("id, boot_id, plate_text, status, property_id").eq("id", id).maybeSingle();
+  const prop = dep?.property_id ? (await db.from("properties").select("tow_company_id").eq("id", dep.property_id).maybeSingle()).data : null;
+  if (!dep || !prop?.tow_company_id || (!me.lotlogic && prop.tow_company_id !== me.partner_id)) {
+    throw new HttpError(404, "unknown_request", "That tow request isn't yours.");
+  }
+  const { data: dispatched } = await db.from("boot_events").select("id").eq("deployment_id", id).eq("action", "tow_dispatched").limit(1);
+  if (!dispatched?.length) throw new HttpError(404, "unknown_request", "That tow request isn't yours.");
+  if (!OPEN.includes(dep.status)) throw new HttpError(409, "boot_off", `That boot (${dep.plate_text}) is already off. Do not tow.`);
+  const { data: prior } = await db.from("boot_events").select("id").eq("deployment_id", id).eq("action", "tow_confirmed").limit(1);
+  if (prior?.length) return { ok: true, message: `Already confirmed: ${dep.plate_text}.` };
+  const { data: co } = await db.from("enforcement_partners").select("company_name").eq("id", prop.tow_company_id).maybeSingle();
+  await db.from("boot_events").insert({
+    boot_id: dep.boot_id, deployment_id: id, source: "web", transport: "web", action: "tow_confirmed", actor_member_id: me.member_id,
+    details: { via: "portal", name: me.name, ...by(me), tow_company: co?.company_name ?? null },
+  });
+  return { ok: true, message: `Tow confirmed: ${dep.plate_text}. Now send your location for the ETA.` };
 }
 
 // ---------------------------------------------------------------- payments log (LotLogic admins)

@@ -229,7 +229,9 @@ export interface World {
    * answers as the function does when it could not read the pauses: no `paused_until`, and
    * `pauses_unknown: true`.
    */
-  boots: { me: Row; placements: Row[]; properties: Row[]; agents: Row[]; admin: boolean; pausesUnknown?: boolean; cameraRunner?: string; doNotTow?: Row[] };
+  boots: { me: Row; placements: Row[]; properties: Row[]; agents: Row[]; admin: boolean; pausesUnknown?: boolean; cameraRunner?: string; doNotTow?: Row[];
+    /** A tow company's boot tow requests (boot-portal towRequests), for its Boot tows tab. */
+    towRequests?: Row[] };
   /**
    * `enforcement_pauses` rows (backend contract C): `{id, property_id, starts_at, ends_at (planned), reason,
    * created_at, created_by_name, ended_early_at, ended_by_name, cancelled_at, cancelled_by_name}`. Status is
@@ -1566,6 +1568,14 @@ function answerBootPortal(world: World, method: string, route: string, q: URLSea
     }
     b.doNotTow = rows.filter((r) => !(r.id === body?.id && r.property_id === pid));
     return { reply: ok({ ok: true }), handledBy: 'boot-portal.do-not-tow-remove' };
+  }
+  // A tow company's side of Dispatch tow (boot-portal towRequests / confirmTow).
+  if (route === 'tow-requests') return { reply: ok({ ok: true, requests: b.towRequests ?? [] }), handledBy: 'boot-portal.tow-requests' };
+  if (route === 'tow-confirm' && method === 'POST') {
+    const r = (b.towRequests ?? []).find((x) => x.id === body?.deployment_id);
+    if (!r) return { reply: no(404, 'unknown_request', "That tow request isn't yours."), handledBy: 'boot-portal.tow-confirm' };
+    r.tow = { ...r.tow, confirmed_at: world.now.toISOString() };
+    return { reply: ok({ ok: true, message: `Tow confirmed: ${r.plate}. Now send your location for the ETA.` }), handledBy: 'boot-portal.tow-confirm' };
   }
   if (method !== 'GET') return { reply: ok({}), handledBy: null };          // placing, cash and removing live in agent.spec.ts's own fake
   if (route === 'placements') return { reply: ok({ ok: true, me: b.me, placements: b.placements }), handledBy: 'boot-portal.placements' };
