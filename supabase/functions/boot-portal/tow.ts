@@ -50,3 +50,15 @@ export async function sendSms(o: { sid: string; token: string; from: string; to:
   if (!res.ok) throw new Error(j?.message || `Twilio ${res.status}`);
   return j.sid as string;
 }
+
+/** The cancellation the tow company gets when the boot comes off a car that was not towed. */
+export function towCancelText(f: Pick<TowFacts, "plate" | "state" | "vehicle" | "property" | "address" | "bootNumber">): string {
+  return [
+    "LotLogic TOW CANCELLED - do not tow",
+    `Plate: ${f.plate}${f.state ? ` (${f.state})` : ""}`,
+    f.vehicle ? `Vehicle: ${f.vehicle}` : null,
+    `Property: ${f.property ?? "unknown"}${f.address ? `, ${f.address}` : ""}`,
+    f.bootNumber ? `Boot No. ${f.bootNumber}` : null,
+    "The boot is off and the car is released.",
+  ].filter(Boolean).join("\n");
+}

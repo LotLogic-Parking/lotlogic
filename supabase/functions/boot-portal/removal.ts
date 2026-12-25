@@ -7,9 +7,11 @@ export const MAX_COLLECTED_CENTS = 500000;
 const DAY_MS = 24 * 3600 * 1000;
 const FUTURE_SLACK_MS = 5 * 60 * 1000;
 
-export interface Removal { removedAt: string; collectedCents: number; towDispatched: boolean; note: string }
+export interface Removal { removedAt: string; collectedCents: number; towDispatched: boolean; towed: boolean | null; note: string }
 
-export function removalBody(body: Record<string, unknown>, now = Date.now()): Removal {
+/** towWasDispatched: a tow_dispatched event exists for the boot. Then the agent says whether the car was towed instead
+ * (owner, 2026-12-24: taking off a boot marked for tow texts the tow company a cancellation, unless it was towed). */
+export function removalBody(body: Record<string, unknown>, now = Date.now(), towWasDispatched = false): Removal {
   const at = typeof body.removed_at === "string" ? Date.parse(body.removed_at) : NaN;
   if (!Number.isFinite(at)) throw new HttpError(400, "time_required", "Enter the time the boot came off.");
   if (at > now + FUTURE_SLACK_MS) throw new HttpError(400, "time_future", "That time is in the future. Check it.");
@@ -19,9 +21,14 @@ export function removalBody(body: Record<string, unknown>, now = Date.now()): Re
     throw new HttpError(400, "collected_required", "Enter how much was collected ($0 if nothing).");
   }
   if (c > MAX_COLLECTED_CENTS) throw new HttpError(400, "collected_too_high", "That amount is too high. Check it.");
-  if (typeof body.tow_dispatched !== "boolean") throw new HttpError(400, "tow_required", "Say whether a tow was dispatched.");
   const note = typeof body.note === "string" ? body.note.trim().slice(0, 1000) : "";
-  return { removedAt: new Date(at).toISOString(), collectedCents: c, towDispatched: body.tow_dispatched, note };
+  const removedAt = new Date(at).toISOString();
+  if (towWasDispatched) {
+    if (typeof body.towed !== "boolean") throw new HttpError(400, "towed_required", "Say whether the car was towed.");
+    return { removedAt, collectedCents: c, towDispatched: true, towed: body.towed, note };
+  }
+  if (typeof body.tow_dispatched !== "boolean") throw new HttpError(400, "tow_required", "Say whether a tow was dispatched.");
+  return { removedAt, collectedCents: c, towDispatched: body.tow_dispatched, towed: null, note };
 }
 
 /** One line for the placement's notes, in Eastern time. */
@@ -30,5 +37,5 @@ export function removalLine(r: Removal): string {
     timeZone: "America/New_York", month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit",
   });
   return `Removed ${t} · collected $${(r.collectedCents / 100).toFixed(2)} · tow dispatched: ${r.towDispatched ? "yes" : "no"}` +
-    (r.note ? ` · ${r.note}` : "");
+    (r.towed === null ? "" : ` · towed: ${r.towed ? "yes" : "no"}`) + (r.note ? ` · ${r.note}` : "");
 }

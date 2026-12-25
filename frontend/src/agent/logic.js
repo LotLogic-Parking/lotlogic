@@ -345,16 +345,16 @@ export function removalMissing(f) {
   if (!removalTimeIso(f?.time)) m.push('the time the boot came off');
   const c = dollarsToCents(f?.collected);
   if (c == null || c < 0) m.push('how much was collected ($0 if nothing)');
-  if (f?.tow !== 'yes' && f?.tow !== 'no') m.push('whether a tow was dispatched');
+  if (f?.towDispatched) { if (f?.towed !== 'yes' && f?.towed !== 'no') m.push('whether the car was towed'); }
+  else if (f?.tow !== 'yes' && f?.tow !== 'no') m.push('whether a tow was dispatched');
   return m;
 }
 
 /** The POST /removed body for a complete note. */
 export function removalBody(f, now = new Date()) {
-  return {
-    removed_at: removalTimeIso(f.time, now), collected_cents: dollarsToCents(f.collected), tow_dispatched: f.tow === 'yes',
-    note: String(f.note || '').trim(),
-  };
+  const base = { removed_at: removalTimeIso(f.time, now), collected_cents: dollarsToCents(f.collected), note: String(f.note || '').trim() };
+  // A tow already dispatched: "was the car towed?" (No texts the tow company a cancellation).
+  return f.towDispatched ? { ...base, towed: f.towed === 'yes' } : { ...base, tow_dispatched: f.tow === 'yes' };
 }
 
 // ── charge the card on Square (Tap to Pay) ─────────────────────────────────

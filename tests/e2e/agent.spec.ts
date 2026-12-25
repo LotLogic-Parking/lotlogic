@@ -127,8 +127,10 @@ function world() {
     if (route === 'removed') {
       if (!isOpen(p)) return no(409, 'not_on_car', 'That boot is not on a car.');
       if (p.status !== 'release_authorized') return no(402, 'not_released', `The boot on ${p.plate_text} hasn't been paid.`);
-      if (!body.removed_at || typeof body.collected_cents !== 'number' || typeof body.tow_dispatched !== 'boolean') return no(400, 'note_required', 'Missing the removal note.');
+      if (!body.removed_at || typeof body.collected_cents !== 'number') return no(400, 'note_required', 'Missing the removal note.');
+      if (p.tow ? typeof body.towed !== 'boolean' : typeof body.tow_dispatched !== 'boolean') return no(400, 'note_required', 'Missing the removal note.');
       Object.assign(p, { status: 'unlocked', unlocked_at: now() });
+      if (p.tow && body.towed === false) return ok({ message: `Marked removed. Tow cancellation texted to ${p.tow.company}.` });
       return ok({ message: 'Marked removed.' });
     }
     if (route === 'unlock') {
@@ -479,6 +481,29 @@ test.describe('Enforcement tab for a LotLogic agent @desktop-only', () => {
     expect(w.calls.filter((c) => c.route === 'tow')).toHaveLength(2);
     expect(w.calls.filter((c) => c.route === 'tow').at(-1)!.body).toMatchObject({ deployment_id: 'd2' });
     await shot(page, '25-tow-dispatched');
+  });
+
+  test('taking off a boot marked for tow: was the car towed? No texts the tow company a cancellation', async ({ page }) => {
+    const { w, install } = world();
+    const p = w.placements.find((x) => x.id === 'd4')!;
+    p.tow = { at: iso(900e3), by: 'Eli Turner', company: 'Advance Towing CLT' };
+    await install(page); await signIn(page);
+    await openRow(page, 'TXL9034');
+    const d = row(page, 'TXL9034').getByTestId('placement-detail');
+    await d.getByRole('button', { name: 'Mark removed' }).click();
+    const rf = d.getByTestId('remove-form');
+    await expect(rf).toContainText('Was the car towed?');
+    await expect(rf).toContainText('A tow was dispatched to Advance Towing CLT. No texts them a cancellation.');
+    await expect(rf).not.toContainText('Was a tow dispatched?');
+    await rf.getByLabel('Amount collected ($)').fill('0');
+    await rf.getByRole('button', { name: 'Mark removed' }).click();
+    await expect(d.getByTestId('remove-error')).toHaveText('Still needed: whether the car was towed.');
+    await rf.getByRole('radio', { name: 'No' }).check();
+    await shot(page, '26-remove-after-tow');
+    await rf.getByRole('button', { name: 'Mark removed' }).click();
+    await expect(d.getByTestId('toast')).toHaveText('Marked removed. Tow cancellation texted to Advance Towing CLT.');
+    expect(w.calls.filter((c) => c.route === 'removed').at(-1)!.body).toMatchObject({ deployment_id: 'd4', collected_cents: 0, towed: false });
+    expect(w.calls.filter((c) => c.route === 'removed').at(-1)!.body.tow_dispatched).toBeUndefined();
   });
 
   test('release without payment: a driver sees the server refuse it', async ({ page }) => {

@@ -66,7 +66,7 @@ import { agentCardReleaseText, cashReleaseText } from "../_shared/release.ts";
 import { attestation, bootNumber, OPEN, openCheck, removeCheck } from "./keyed.ts";
 import { cashBody } from "./cash.ts";
 import { removalBody, removalLine } from "./removal.ts";
-import { sendSms, towState, towText } from "./tow.ts";
+import { sendSms, towCancelText, towState, towText } from "./tow.ts";
 import { cardBody, checkCardPayment, feeAmount, paymentIdFromOrder, unclaimedCardPayments } from "./card.ts";
 import { adminEmails, adminFromAuthMe, DEFAULT_DASHBOARD_API, looksLikeJwt, memberFromAuthMe } from "./admin.ts";
 import { addAgent, isLotLogicAgent, listAgents, removeAgent, resendAgent, supabaseStore, type TeamCall } from "./agents.ts";
@@ -862,7 +862,8 @@ async function emergency(db: SupabaseClient, me: Me, body: Record<string, unknow
 async function removed(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
   const dep = await myPlacement(db, me, body.deployment_id);
   removeCheck(dep);
-  const r = removalBody(body);
+  const { data: towEv } = await db.from("boot_events").select("details").eq("deployment_id", dep.id).eq("action", "tow_dispatched").limit(1);
+  const r = removalBody(body, Date.now(), !!towEv?.length);
   const lat = num(body.lat), lon = num(body.lon), acc = num(body.accuracy_m);
   const now = new Date().toISOString();
   const { data: done, error } = await db.from("boot_deployments")
@@ -873,9 +874,39 @@ async function removed(db: SupabaseClient, me: Me, body: Record<string, unknown>
   await db.from("boot_events").insert({
     boot_id: dep.boot_id, deployment_id: dep.id, source: "server", transport: "web", action: "removed", actor_member_id: me.member_id,
     lat, lon, gps_accuracy_m: acc,
-    details: { name: me.name, ...by(me), removed_at: r.removedAt, collected_cents: r.collectedCents, tow_dispatched: r.towDispatched, note: r.note || null },
+    details: { name: me.name, ...by(me), removed_at: r.removedAt, collected_cents: r.collectedCents, tow_dispatched: r.towDispatched, towed: r.towed, note: r.note || null },
   });
+  if (r.towed === false) return { ok: true, message: `Marked removed. ${await cancelTow(db, me, dep)}` };
   return { ok: true, message: "Marked removed." };
+}
+
+/** The boot came off a car marked for tow that was not towed: text the tow company to cancel. Never blocks the removal;
+ * a failure tells the agent to call. */
+// deno-lint-ignore no-explicit-any
+async function cancelTow(db: SupabaseClient, me: Me, dep: Record<string, any>): Promise<string> {
+  const prop = dep.property_id
+    ? (await db.from("properties").select("name, address, tow_company_id").eq("id", dep.property_id).maybeSingle()).data
+    : null;
+  const co = prop?.tow_company_id
+    ? (await db.from("enforcement_partners").select("company_name, phone").eq("id", prop.tow_company_id).maybeSingle()).data
+    : null;
+  const who = co?.company_name ?? "the tow company";
+  const sid = Deno.env.get("TWILIO_ACCOUNT_SID"), token = Deno.env.get("TWILIO_AUTH_TOKEN"), from = Deno.env.get("TWILIO_FROM_NUMBER");
+  let messageSid: string | null = null;
+  if (co?.phone && sid && token && from) {
+    try {
+      messageSid = await sendSms({ sid, token, from, to: co.phone, body: towCancelText({
+        plate: dep.plate_text, state: dep.plate_state, vehicle: vehicleOf(dep), property: prop?.name, address: prop?.address, bootNumber: dep.boot_number,
+      }) });
+    } catch (e) { console.error("tow cancel sms", e); }
+  }
+  await db.from("boot_events").insert({
+    boot_id: dep.boot_id, deployment_id: dep.id, source: "server", transport: "web", action: messageSid ? "tow_cancelled" : "tow_cancel_failed",
+    actor_member_id: me.member_id, details: { name: me.name, ...by(me), tow_company: co?.company_name ?? null, message_sid: messageSid },
+  });
+  return messageSid
+    ? `Tow cancellation texted to ${who}.`
+    : `The tow cancellation to ${who} didn't send. Call them${co?.phone ? ` at ${co.phone}` : ""} to cancel the tow.`;
 }
 
 // ---------------------------------------------------------------- dispatch tow (owner, 2026-12-24)

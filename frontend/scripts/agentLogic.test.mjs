@@ -245,3 +245,12 @@ test('removal note: time, amount collected and tow dispatched are required; the 
     removed_at: new Date(2026, 11, 24, 21, 10).toISOString(), collected_cents: 15000, tow_dispatched: true, note: 'towed after',
   });
 });
+
+test('removal note after a tow was dispatched: was the car towed? replaces the tow question', () => {
+  const now = new Date(2026, 11, 24, 21, 30);
+  assert.deepEqual(removalMissing({ time: '21:10', collected: '0', towDispatched: true, towed: '' }), ['whether the car was towed']);
+  assert.deepEqual(removalMissing({ time: '21:10', collected: '0', towDispatched: true, towed: 'no' }), []);
+  assert.deepEqual(removalBody({ time: '21:10', collected: '250', towDispatched: true, towed: 'no', note: '' }, now), {
+    removed_at: new Date(2026, 11, 24, 21, 10).toISOString(), collected_cents: 25000, note: '', towed: false,
+  });
+});

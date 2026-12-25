@@ -401,7 +401,7 @@ function TowForm({ dep, onDone, onCancel }) {
 // tow was dispatched (all required), plus anything else in the notes. boot-portal POST /removed checks them too.
 function RemoveForm({ dep, onDone, onCancel }) {
   const paid = dep?.paid_amount_cents;
-  const [f, setF] = React.useState({ time: hhmmNow(), collected: paid ? (paid / 100).toFixed(2) : '', tow: dep?.tow ? 'yes' : '', note: '' });
+  const [f, setF] = React.useState({ time: hhmmNow(), collected: paid ? (paid / 100).toFixed(2) : '', tow: '', towDispatched: !!dep?.tow, towed: '', note: '' });
   const [busy, setBusy] = React.useState(false);
   const [err, setErr] = React.useState('');
   const missing = removalMissing(f);
@@ -425,11 +425,20 @@ function RemoveForm({ dep, onDone, onCancel }) {
           placeholder="0.00" required data-testid="remove-collected" />
         <span className="enf-muted">Everything you took for this boot, card and cash. $0 if nothing.</span>
       </label>
+      {f.towDispatched ? (
+      <fieldset className="pq-field enf-tow" style={{ border: 0, padding: 0, margin: 0 }}>
+        <legend className="pq-label">Was the car towed?</legend>
+        <label style={{ display: "inline-flex", gap: 8, alignItems: "center", marginRight: 24, fontSize: 16 }}><input type="radio" name="towed" value="no" checked={f.towed === 'no'} onChange={set('towed')} /> No</label>
+        <label style={{ display: "inline-flex", gap: 8, alignItems: "center", fontSize: 16 }}><input type="radio" name="towed" value="yes" checked={f.towed === 'yes'} onChange={set('towed')} /> Yes</label>
+        <span className="enf-muted">A tow was dispatched to {dep.tow?.company || 'the tow company'}. No texts them a cancellation.</span>
+      </fieldset>
+      ) : (
       <fieldset className="pq-field enf-tow" style={{ border: 0, padding: 0, margin: 0 }}>
         <legend className="pq-label">Was a tow dispatched?</legend>
         <label style={{ display: "inline-flex", gap: 8, alignItems: "center", marginRight: 24, fontSize: 16 }}><input type="radio" name="tow" value="no" checked={f.tow === 'no'} onChange={set('tow')} /> No</label>
         <label style={{ display: "inline-flex", gap: 8, alignItems: "center", fontSize: 16 }}><input type="radio" name="tow" value="yes" checked={f.tow === 'yes'} onChange={set('tow')} /> Yes</label>
       </fieldset>
+      )}
       <label className="pq-field"><span className="pq-label">Notes</span>
         <textarea rows={3} value={f.note} onChange={set('note')} maxLength={1000} data-testid="remove-note"
           placeholder="Anything dispatch should know: a lower amount agreed, who came, what happened" />
