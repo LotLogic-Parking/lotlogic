@@ -46,7 +46,7 @@ test('bootNo and cleanBootNumber: the number painted on the boot, optional', () 
   assert.equal(cleanBootNumber('x'.repeat(30)).length, 20);
 });
 
-test('PAY_PAGE: the one sticker on every boot opens the pay page, no code in it', () => {
+test('PAY_PAGE: the motorist pay page the pay QR opens', () => {
   assert.equal(PAY_PAGE, 'https://boot-release.vercel.app');
 });
 
@@ -68,7 +68,7 @@ test('placementActions: pay QR, charge card, take cash, waive or emergency relea
 test('placementNotices: waiting for payment; released by card, cash, waiver or emergency', () => {
   assert.deepEqual(placementNotices({ status: 'active', fee_cents: 25000 }), [{
     tone: 'on', title: 'Waiting for payment',
-    text: '$250.00 fee. The motorist pays by scanning the QR code on the boot, or scans your pay QR (Show pay QR), or pays you: by card on Square (Charge card) or in cash (Take cash).',
+    text: '$250.00 fee. The motorist pays on their phone by scanning your pay QR (Show pay QR), or pays you: by card on Square (Charge card) or in cash (Take cash).',
   }]);
   const released = (dep) => placementNotices({ status: 'release_authorized', ...dep })[0];
   const cash = released({ release_reason: 'cash', paid_at: '2026-11-16T20:05:00Z', paid_amount_cents: 25000, cash_received_by: 'Sam Lee', property: 'Mayfield' });
@@ -95,7 +95,7 @@ test('placementMissing: one page, two photos; the plate is asked for once its ph
   assert.deepEqual(placementMissing({ ...both, plate: 'kmd-4821', plate_state: '' }, { properties: [{ id: 'p1' }] }), ['plate state']);
   assert.deepEqual(placementMissing({ ...both, plate: 'kmd-4821' }, { properties: [{ id: 'p1' }] }), []);
   assert.equal(PLATE_PHOTO.label, 'Photo of the plate');
-  assert.equal(PLACEMENT_PHOTO.label, 'Boot on the car, sticker on the window');
+  assert.equal(PLACEMENT_PHOTO.label, 'Boot on the car');
 
   assert.deepEqual(signMissing(f), ['your full name', 'signature']);
   assert.deepEqual(signMissing(signPlacement({ ...f, signed_name: 'Dana Reyes' }, PNG)), []);

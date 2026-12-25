@@ -7,7 +7,7 @@ import {
 import {
   agentCardReleaseText, applyPlateRead, attestation, BOOT_NUMBER_MAX, bootNo, bootPauseNotice, cardMissing, cashMissing,
   cashReleaseText, cleanBootNumber, readSquareReturn, SQUARE_PENDING_KEY, SQUARE_PENDING_MAX_MS, SQUARE_RETURN_KEY, squareChargeUrl,
-  dollarsToCents, editPlacement, esc, lockBody, newPlacement, normPlate, onCar, PAY_PAGE, payPageFor, PLACEMENT_PHOTO, PLATE_PHOTO,
+  dollarsToCents, editPlacement, lockBody, newPlacement, normPlate, onCar, payPageFor, PLACEMENT_PHOTO, PLATE_PHOTO,
   placementActions, placementCounts, placementMissing, placementNotices, placementStatus, signMissing, signPlacement,
   sortPlacements, vehicleLine,
 } from '../agent/logic.js';
@@ -24,7 +24,7 @@ const LiveCameras = lazyPage(() => import('./LiveCameras.jsx'));
 // LotLogic's keyed boots: ordinary numbered boots and their keys, with no
 // electronics and no registry (docs/keyed-boots.md): the record is each
 // placement. LotLogic's two admins see every placement, the agents, the payments
-// and the one pay sticker; a LotLogic boot agent sees their company's placements
+// a LotLogic boot agent sees their company's placements
 // and the properties they cover (lib/enforcement.js says how each is scoped).
 // Booting a car is one page and a signature (agent/logic.js holds its rules).
 // Everything goes through the boot-portal edge function, which records what the
@@ -111,8 +111,8 @@ function SignaturePad({ value, onSign, hint }) {
 }
 
 // ── boot a car: one page, then sign ───────────────────────────
-// Owner, 2026-12-18: the property, then the agent fits the boot and puts the sticker on the window, takes two photos on
-// this page (the plate; the boot on the car with the sticker), submits, and signs to confirm. The plate, its state and
+// Owner, 2026-12-18: the property, then the agent fits the boot, takes two photos on
+// this page (the plate; the boot on the car; no sticker since 2026-12-24), submits, and signs to confirm. The plate, its state and
 // the car are read from the plate photo (boot-portal read-plate), so the agent types only what the reader missed.
 // Keyed boots are not registered (docs/keyed-boots.md): the boot is on the car as soon as boot-portal accepts it, and
 // the agent lands on the new placement.
@@ -256,7 +256,7 @@ function PlaceFlow({ properties, pausesUnknown = false, me, onExit, onChanged })
         )
         : <p className="enf-warn">No properties are live yet.</p>}
       {pause}
-      <p className="enf-muted">Put the boot on and the sticker on the window, then take the two photos.</p>
+      <p className="enf-muted">Put the boot on, then take the two photos.</p>
       <PhotoField testid="place-plate-photo" photo={PLATE_PHOTO} preview={f.plate_photo_preview} uploading={uploading.plate}
         onFile={(file) => photo(file, 'plate')} />
       {f.plate_photo_path && (
@@ -634,53 +634,6 @@ function useSquareReturn(onRecorded) {
     return () => { live = false; };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   return state;
-}
-
-// ── the pay sticker ───────────────────────────────────────────
-// One sticker for every boot: a QR code of the pay page (boot-release), where the motorist types their plate. Made
-// on this device: no QR service is called. Print opens a window holding only the sticker.
-const STICKER_HINT = 'Pay by card: scan, then enter your plate';
-const PAY_HOST = PAY_PAGE.replace(/^https?:\/\//, '');
-
-function PaySticker() {
-  const [png, setPng] = React.useState('');
-  React.useEffect(() => {
-    let live = true;
-    QRCode.toDataURL(PAY_PAGE, { errorCorrectionLevel: 'M', margin: 2, width: 512 })
-      .then(p => { if (live) setPng(p); }).catch(() => { if (live) setPng(''); });
-    return () => { live = false; };
-  }, []);
-  const print = () => {
-    const w = window.open('', '_blank', 'width=480,height=640');
-    if (!w) return;
-    w.document.write(`<!DOCTYPE html><html><head><title>Pay sticker</title><style>
-      body{margin:0;font-family:system-ui,sans-serif;display:flex;justify-content:center}
-      .s{width:2.6in;padding:.15in;text-align:center}
-      img{width:2.3in;height:2.3in}
-      .t{font-weight:700;font-size:12pt;line-height:1.3;margin:.04in 0}
-      .h{font-size:9pt;line-height:1.3}
-      @page{margin:.2in}
-    </style></head><body><div class="s"><img src="${png}" alt=""><div class="t">${esc(STICKER_HINT)}</div><div class="h">${esc(PAY_HOST)}</div></div></body></html>`);
-    w.document.close();
-    w.onload = () => { w.focus(); w.print(); };
-  };
-  return (
-    <section className="ls-card enf-cmds" aria-labelledby="enf-sticker-title" data-testid="pay-sticker">
-      <div className="ls-card-head">
-        <h3 id="enf-sticker-title" className="ls-card-title">Pay sticker</h3>
-      </div>
-      <p className="ls-note">The same sticker goes on every boot. The motorist scans it, enters their plate, signs the release and pays by card.</p>
-      <div className="enf-sticker"
-        style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'center', gap: 6, padding: 12, border: '1px dashed var(--border)', borderRadius: 12, background: '#fff', color: '#0F172A', maxWidth: 260, textAlign: 'center' }}>
-        {png
-          ? <img src={png} alt="QR code for the pay page" width={180} height={180} data-testid="sticker-qr" />
-          : <span className="enf-muted" style={{ width: 180, height: 180, display: 'grid', placeItems: 'center' }}>Making the QR code…</span>}
-        <span style={{ fontSize: 15, fontWeight: 700, lineHeight: 1.3 }} data-testid="sticker-text">{STICKER_HINT}</span>
-        <span className="enf-mono" style={{ fontSize: 12 }}>{PAY_HOST}</span>
-        <button type="button" className="pq-btn pq-btn--small" onClick={print} disabled={!png}>Print sticker</button>
-      </div>
-    </section>
-  );
 }
 
 const ACT_CLASS = { primary: ' pq-btn--primary', danger: ' pq-btn--danger', 'danger-ghost': ' pq-btn--deny-quiet', secondary: '' };
@@ -1096,9 +1049,9 @@ function AgentsPanel() {
 
 // ── the Enforcement tab's own tabs ─────────────────────────────
 // Owner, 2026-12-24: "organize the enforcement panel so everything is under tabs ... needs to be simplified".
-// Admins: Boots · Requests · Payments · Setup (agents, pay sticker). Agents: Boots · Requests · Properties.
+// Admins: Boots · Requests · Payments · Agents. Agents: Boots · Requests · Properties. No pay sticker (owner, 2026-12-24).
 const ENF_TAB_KEY = 'lotlogic_enf_tab';
-const ADMIN_TABS = [{ id: 'boots', label: 'Boots' }, { id: 'requests', label: 'Requests' }, { id: 'payments', label: 'Payments' }, { id: 'setup', label: 'Setup' }];
+const ADMIN_TABS = [{ id: 'boots', label: 'Boots' }, { id: 'requests', label: 'Requests' }, { id: 'payments', label: 'Payments' }, { id: 'agents', label: 'Agents' }];
 const AGENT_TABS = [{ id: 'boots', label: 'Boots' }, { id: 'requests', label: 'Requests' }, { id: 'properties', label: 'Properties' }];
 
 function EnfTabs({ tabs, value, onChange }) {
@@ -1243,12 +1196,7 @@ export default function EnforcementPage({ agent = false }) {
           </>
         )}
         {tab === 'payments' && !agent && <PaymentsLog />}
-        {tab === 'setup' && !agent && (
-          <>
-            <AgentsPanel />
-            <PaySticker />
-          </>
-        )}
+        {tab === 'agents' && !agent && <AgentsPanel />}
       </div>
     </section>
   );

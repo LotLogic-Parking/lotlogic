@@ -17,7 +17,7 @@
 //   POST /boot-portal/lock         {plate_text, plate_state?, property_id?, boot_number?, plate_photo_path?, plate_read?,
 //                                   photo_path, signature_path, signed_name, vehicle_*?, lat?, lon?, accuracy_m?, notes?}
 //                                   -> place a boot: the photo of the plate, one wide photo of the boot on the car with the
-//                                   sticker on the window, the plate (read from the photo, checked by the agent), the
+//                                   the plate (read from the photo, checked by the agent), the
 //                                   agent's signed attestation, and the number on the boot if they typed it. One open
 //                                   placement per plate.
 //   POST /boot-portal/unlock       {deployment_id, waive: true, note}  -> admin/dispatch: release without payment
@@ -572,7 +572,7 @@ async function lock(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
   });
   return {
     ok: true, deployment_id: dep.id, attestation: attest,
-    message: "Signed. The boot is on the car. The motorist pays by card on the pay page (scan the QR on the boot) or in cash; then take it off and mark it removed.",
+    message: "Signed. The boot is on the car. Show the motorist your pay QR, or take their card or cash; then take it off and mark it removed.",
   };
 }
 

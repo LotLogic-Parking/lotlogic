@@ -15,7 +15,7 @@ import { fmtPauseTime } from '../lib/pause.js';
 
 export const OPEN_DEPLOYMENT = ['locking', 'active', 'release_authorized'];
 export const EMERGENCY_MIN_CHARS = 20;                      // boot-portal EMERGENCY_MIN_CHARS
-/** What the one pay sticker on every boot encodes: the motorist's pay page (boot-release), where they type their plate. */
+/** The motorist's pay page (boot-release). No sticker goes on boots any more (owner, 2026-12-24): the agent shows the pay QR. */
 export const PAY_PAGE = 'https://boot-release.vercel.app';
 /** The pay page opened at one placement (boot-release ?d=): the QR the agent shows the motorist, no plate to type. */
 export const payPageFor = (id) => `${PAY_PAGE}/?d=${encodeURIComponent(id)}`;
@@ -122,7 +122,7 @@ export function placementNotices(p) {
   if (d) {
     return [{
       tone: 'on', title: 'Waiting for payment',
-      text: `${money(d.fee_cents)} fee. The motorist pays by scanning the QR code on the boot, or scans your pay QR (Show pay QR), or pays you: by card on Square (Charge card) or in cash (Take cash).`,
+      text: `${money(d.fee_cents)} fee. The motorist pays on their phone by scanning your pay QR (Show pay QR), or pays you: by card on Square (Charge card) or in cash (Take cash).`,
     }];
   }
   return [];
@@ -147,7 +147,7 @@ export function placementActions(p) {
 
 // ── boot a car: one page, then sign ────────────────────────────────────────
 // Owner, 2026-12-18: property, place the boot, two photos on the same page (the plate; then the boot on the car with
-// the sticker on the window), submit, then sign as the confirmation. The plate, state and car are read from the plate
+// no sticker since 2026-12-24), submit, then sign as the confirmation. The plate, state and car are read from the plate
 // photo (boot-portal read-plate): the agent checks them and types only what could not be read.
 /** boot_deployments.boot_number: 1 to 20 characters (migration 20261214160000). */
 export const BOOT_NUMBER_MAX = 20;
@@ -158,10 +158,10 @@ export const PLATE_PHOTO = {
   hint: 'Close up, the whole plate in the frame',
   missing: 'photo of the plate',
 };
-/** The placement photo (kind "lock"): the whole car with the boot on the wheel and the sticker on the window. */
+/** The placement photo (kind "lock"): the whole car with the boot on the wheel. */
 export const PLACEMENT_PHOTO = {
-  label: 'Boot on the car, sticker on the window',
-  hint: 'Step back: the whole car, the boot on the wheel and the sticker on the window',
+  label: 'Boot on the car',
+  hint: 'Step back: the whole car with the boot on the wheel',
   missing: 'photo of the boot on the car',
 };
 

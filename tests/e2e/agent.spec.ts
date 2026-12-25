@@ -240,7 +240,6 @@ test.describe('Enforcement tab for a LotLogic agent @desktop-only', () => {
     await expect(props.getByRole('link', { name: 'Directions' })).toHaveAttribute('href', /google\.com\/maps\/search\/.*4912%20Daybreak%20Dr/);
     await expect(page.getByTestId('enf-agents')).toHaveCount(0);
     await expect(page.getByTestId('enf-payments')).toHaveCount(0);
-    await expect(page.getByTestId('pay-sticker')).toHaveCount(0);
     await shot(page, '01-agent-boots');
     await props.scrollIntoViewIfNeeded();
     await shot(page, '02-agent-properties');
@@ -256,7 +255,7 @@ test.describe('Enforcement tab for a LotLogic agent @desktop-only', () => {
   test('a placement: each notice and the actions it offers', async ({ page }) => {
     const { install } = world(); await install(page); await signIn(page);
     const cases: Array<[string, string, string, string[], string]> = [
-      ['KMD4821', 'Waiting for payment', '$250.00 fee. The motorist pays by scanning the QR code on the boot, or scans your pay QR (Show pay QR), or pays you: by card on Square (Charge card) or in cash (Take cash).',
+      ['KMD4821', 'Waiting for payment', '$250.00 fee. The motorist pays on their phone by scanning your pay QR (Show pay QR), or pays you: by card on Square (Charge card) or in cash (Take cash).',
         ['Show pay QR', 'Charge card', 'Take cash', 'Release without payment', 'Emergency release'], '03-placement-waiting-for-payment'],
       ['MWE6012', 'Paid $250.00 at', `Take the boot off with its key at ${MAYFIELD}, then mark it removed.`, ['Mark removed'], '04-placement-paid'],
       ['TXL9034', 'Fee waived', `Take the boot off with its key at ${MAYFIELD}, then mark it removed.`, ['Mark removed'], '05-placement-waived'],
@@ -306,7 +305,7 @@ test.describe('Enforcement tab for a LotLogic agent @desktop-only', () => {
     await expect(form).toBeVisible();
     await expect(page.getByLabel('Property', { exact: true })).toHaveValue('p1');
     await expect(page.getByLabel('Property', { exact: true }).locator('option')).toHaveText(['Select property', MAYFIELD]);
-    await expect(form).toContainText('Put the boot on and the sticker on the window, then take the two photos.');
+    await expect(form).toContainText('Put the boot on, then take the two photos.');
     await expect(form.getByLabel('Plate', { exact: true })).toHaveCount(0);
     await expect(missing).toHaveText('Still needed: photo of the plate, photo of the boot on the car');
     await expect(page.getByRole('button', { name: 'Submit' })).toBeDisabled();
@@ -473,31 +472,24 @@ test.describe('Enforcement tab for a LotLogic agent @desktop-only', () => {
 });
 
 test.describe('Enforcement tab for a LotLogic admin @desktop-only', () => {
-  test('an admin keeps the placements, the agents and the payments, and prints the one pay sticker; no boot registry', async ({ page }) => {
+  test('an admin keeps the placements, the agents and the payments; no pay sticker, no boot registry', async ({ page }) => {
     const { w, install } = world(); w.admin = true; await install(page);
     await signIn(page, 'admin');
     const tiles = page.getByLabel('Boots on cars');
     await expect(tiles.locator('dt')).toHaveText(['On cars', 'To take off']);
     await expect(tiles.locator('dd')).toHaveText(['3', '2']);
     await expect(page.getByTestId('placement-row')).toHaveCount(4);
-    // the admin's tabs: Boots, Requests, Payments, Setup (the agents and the pay sticker)
-    await expect(enfTabs(page)).toHaveText(['Boots (3)', 'Requests', 'Payments', 'Setup']);
+    // the admin's tabs: Boots, Requests, Payments, Agents (no pay sticker: owner, 2026-12-24)
+    await expect(enfTabs(page)).toHaveText(['Boots (3)', 'Requests', 'Payments', 'Agents']);
     await expect(page.getByTestId('enf-properties')).toHaveCount(0);
     await enfTab(page, 'payments');
     await expect(page.getByTestId('enf-payments')).toBeVisible();
-    await enfTab(page, 'setup');
+    await enfTab(page, 'agents');
     await expect(page.getByTestId('enf-agents')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Add boot' })).toHaveCount(0);
 
-    // the same sticker for every boot: a QR code of the pay page, where the motorist enters their plate
-    const sticker = page.getByTestId('pay-sticker');
-    await expect(sticker).toContainText('Pay sticker');
-    await expect(sticker.getByTestId('sticker-text')).toHaveText('Pay by card: scan, then enter your plate');
-    await expect(sticker).toContainText('boot-release.vercel.app');
-    await expect(sticker.getByTestId('sticker-qr')).toHaveAttribute('src', /^data:image\/png;base64,/);
-    await expect(sticker.getByRole('button', { name: 'Print sticker' })).toBeEnabled();
-    await sticker.scrollIntoViewIfNeeded();
-    await shot(page, '30-admin-pay-sticker');
+    await expect(page.getByTestId('pay-sticker')).toHaveCount(0);
+    await shot(page, '30-admin-agents');
 
     // an admin sees where a boot was placed
     await enfTab(page, 'boots');
