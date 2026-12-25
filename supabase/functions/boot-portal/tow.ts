@@ -28,21 +28,45 @@ export function towText(f: TowFacts): string {
     f.placedAt ? `Booted: ${et(f.placedAt)}` : null,
     f.agent ? `Agent: ${f.agent}` : null,
     typeof f.lat === "number" && typeof f.lon === "number" ? `Map: https://www.google.com/maps/search/?api=1&query=${f.lat},${f.lon}` : null,
-    f.ref ? `Reply TOW-${f.ref} to confirm.` : null,
+    // Owner, 2026-12-24: "make it easier for him to respond". YES confirms (the backend matches it to his oldest open
+    // request); TOW-<ref> still works for a specific one.
+    "Reply YES to confirm.",
   ];
   return lines.filter(Boolean).join("\n");
 }
 
 export interface TowEvent { server_ts: string; details?: Record<string, unknown> | null }
 
-/** The tow dispatched on a placement, from its "tow_dispatched" events (newest first) and the tow company's
- * "tow_confirmed" reply, if any: {at, by, company, confirmed_at} or null. */
-export function towState(events: TowEvent[] | null | undefined, confirmed?: TowEvent[] | null) {
+/** The tow dispatched on a placement, from its "tow_dispatched" events (newest first), the tow company's
+ * "tow_confirmed" reply and its "tow_eta" (location shared from the link): {at, by, company, confirmed_at, eta} or null. */
+export function towState(events: TowEvent[] | null | undefined, confirmed?: TowEvent[] | null, etas?: TowEvent[] | null) {
   const e = (events ?? [])[0];
   if (!e) return null;
   const d = e.details ?? {};
-  return { at: e.server_ts, by: (d.name as string) ?? null, company: (d.tow_company as string) ?? null, confirmed_at: ((confirmed ?? [])[0]?.server_ts ?? null) as string | null };
+  const x = (etas ?? [])[0];
+  const eta = x ? { at: x.server_ts, minutes: Number(x.details?.eta_minutes) || null, arrive_at: (x.details?.arrive_at as string) ?? null } : null;
+  return {
+    at: e.server_ts, by: (d.name as string) ?? null, company: (d.tow_company as string) ?? null,
+    confirmed_at: ((confirmed ?? [])[0]?.server_ts ?? null) as string | null, eta,
+  };
 }
+
+// ── the tow truck's ETA (owner, 2026-12-24: "ask for his location for the eta to be filled out") ──
+// The confirmation reply carries a link (lotlogicparking.com/eta?t=<token>); one tap shares his phone's location and
+// this estimates the drive. No routing service: straight-line distance x1.3 for roads, the first 8 km at 50 km/h
+// (city) and the rest at 80 km/h (highway), plus 3 minutes to get rolling; at least 5. Shown as "about".
+export const ETA_TOKEN_TTL_MS = 12 * 3600 * 1000;
+export function etaMinutes(from: { lat: number; lon: number }, to: { lat: number; lon: number }): number {
+  const R = 6371, rad = (x: number) => (x * Math.PI) / 180;
+  const dLat = rad(to.lat - from.lat), dLon = rad(to.lon - from.lon);
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(rad(from.lat)) * Math.cos(rad(to.lat)) * Math.sin(dLon / 2) ** 2;
+  const km = 2 * R * Math.asin(Math.sqrt(a));
+  const road = km * 1.3, city = Math.min(road, 8);
+  return Math.max(5, Math.round((city / 50 + (road - city) / 80) * 60 + 3));
+}
+export const validLatLon = (lat: unknown, lon: unknown) =>
+  typeof lat === "number" && typeof lon === "number" && Math.abs(lat) <= 90 && Math.abs(lon) <= 180 && !(lat === 0 && lon === 0);
+export const newEtaToken = () => [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
 
 /** Twilio: one SMS (MMS when a photo URL is given). Throws with Twilio's message on failure. */
 export async function sendSms(o: { sid: string; token: string; from: string; to: string; body: string; mediaUrl?: string | null }) {

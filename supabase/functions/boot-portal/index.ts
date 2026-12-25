@@ -66,7 +66,7 @@ import { agentCardReleaseText, cashReleaseText } from "../_shared/release.ts";
 import { attestation, bootNumber, OPEN, openCheck, removeCheck } from "./keyed.ts";
 import { cashBody } from "./cash.ts";
 import { removalBody, removalLine } from "./removal.ts";
-import { sendSms, towCancelText, towRef, towState, towText } from "./tow.ts";
+import { ETA_TOKEN_TTL_MS, etaMinutes, newEtaToken, sendSms, towCancelText, towRef, towState, towText, validLatLon } from "./tow.ts";
 import { cardBody, checkCardPayment, feeAmount, paymentIdFromOrder, unclaimedCardPayments } from "./card.ts";
 import { adminEmails, adminFromAuthMe, DEFAULT_DASHBOARD_API, looksLikeJwt, memberFromAuthMe } from "./admin.ts";
 import { addAgent, isLotLogicAgent, listAgents, removeAgent, resendAgent, supabaseStore, type TeamCall } from "./agents.ts";
@@ -99,6 +99,8 @@ Deno.serve(async (req) => {
   const route = url.pathname.split("/").filter(Boolean).pop();
   try {
     if (route === "login" && req.method === "POST") return json(await login(db, req));
+    // The tow truck's location link (no login: the token in the link is the key). See towEta.
+    if (route === "tow-eta") return json(await towEta(db, req, url));
     const { me, tokenHash, dashToken } = await requireSession(db, req);
     if (req.method === "GET") {
       if (route === "me") return json({ ok: true, me });
@@ -394,8 +396,8 @@ async function placementDetail(db: SupabaseClient, me: Me, id: string | null) {
   }
   const towEvents = (action: string) => db.from("boot_events").select("server_ts, details").eq("deployment_id", dep.id).eq("action", action)
     .order("server_ts", { ascending: false }).limit(1);
-  const [dispatched, confirmed] = await Promise.all([towEvents("tow_dispatched"), towEvents("tow_confirmed")]);
-  const tow = towState(dispatched.data, confirmed.data);
+  const [dispatched, confirmed, etas] = await Promise.all([towEvents("tow_dispatched"), towEvents("tow_confirmed"), towEvents("tow_eta")]);
+  const tow = towState(dispatched.data, confirmed.data, etas.data);
   const point = placementPoint(dep);
   const geo = point ? matchProperty(point.lat, point.lon, await propertyPoints(db)) : null;
   return {
@@ -948,12 +950,45 @@ async function dispatchTow(db: SupabaseClient, me: Me, body: Record<string, unkn
   const lat = num(body.lat), lon = num(body.lon), acc = num(body.accuracy_m);
   await db.from("boot_events").insert({
     boot_id: dep.boot_id, deployment_id: dep.id, source: "server", transport: "web", action: "tow_dispatched", actor_member_id: me.member_id,
-    lat, lon, gps_accuracy_m: acc, details: { name: me.name, ...by(me), tow_company: co.company_name, message_sid: messageSid },
+    lat, lon, gps_accuracy_m: acc,
+    // eta_token: the key in the location link the backend texts back once the tow company replies YES.
+    details: { name: me.name, ...by(me), tow_company: co.company_name, message_sid: messageSid, eta_token: newEtaToken() },
   });
   const at = new Date().toLocaleString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" });
   await db.from("boot_deployments").update({ notes: [dep.notes, `Tow dispatched ${at} to ${co.company_name} by ${me.name}`].filter(Boolean).join("\n") })
     .eq("id", dep.id);
   return { ok: true, message: `Tow request texted to ${co.company_name}.` };
+}
+
+// ---------------------------------------------------------------- the tow truck's ETA (public, by token)
+// GET  /tow-eta?t=<token>              -> {plate, property, address, eta} for the page at lotlogicparking.com/eta
+// POST /tow-eta {t, lat, lon, accuracy_m?} -> the tow truck shared its location: an ETA estimate, kept as a "tow_eta"
+//                                        event the agent's screen shows. The token is the dispatch's eta_token; it
+//                                        works for 12 h and only while the boot is on the car.
+async function towEta(db: SupabaseClient, req: Request, url: URL) {
+  const body = req.method === "POST" ? await req.json().catch(() => ({})) : {};
+  const t = String((req.method === "POST" ? body.t : url.searchParams.get("t")) ?? "");
+  const gone = new HttpError(404, "link_expired", "This link has expired. Call LotLogic for the location.");
+  if (!/^[0-9a-f]{32}$/.test(t)) throw gone;
+  const { data: ev } = await db.from("boot_events").select("deployment_id, boot_id, server_ts, details")
+    .eq("action", "tow_dispatched").eq("details->>eta_token", t).limit(1).maybeSingle();
+  if (!ev || Date.now() - Date.parse(ev.server_ts) > ETA_TOKEN_TTL_MS) throw gone;
+  const { data: dep } = await db.from("boot_deployments").select("*").eq("id", ev.deployment_id).maybeSingle();
+  if (!dep || !OPEN.includes(dep.status)) throw new HttpError(409, "boot_off", "That boot is already off. Do not tow.");
+  const prop = dep.property_id ? (await db.from("properties").select("name, address, lat, lng").eq("id", dep.property_id).maybeSingle()).data : null;
+  const point = placementPoint(dep) ?? (prop?.lat != null && prop?.lng != null ? { lat: Number(prop.lat), lon: Number(prop.lng) } : null);
+  const facts = { ok: true, plate: dep.plate_text, property: prop?.name ?? null, address: prop?.address ?? null };
+  if (req.method !== "POST") return facts;
+  if (!validLatLon(body.lat, body.lon)) throw new HttpError(400, "location_required", "We couldn't read your location. Try again.");
+  if (!point) throw new HttpError(409, "no_boot_location", "We don't have the boot's location. Call LotLogic.");
+  const minutes = etaMinutes({ lat: body.lat, lon: body.lon }, point);
+  const arrive_at = new Date(Date.now() + minutes * 60_000).toISOString();
+  await db.from("boot_events").insert({
+    boot_id: ev.boot_id, deployment_id: ev.deployment_id, source: "web", transport: "web", action: "tow_eta",
+    lat: body.lat, lon: body.lon, gps_accuracy_m: num(body.accuracy_m),
+    details: { tow_company: ev.details?.tow_company ?? null, eta_minutes: minutes, arrive_at },
+  });
+  return { ...facts, eta_minutes: minutes, arrive_at };
 }
 
 // ---------------------------------------------------------------- payments log (LotLogic admins)

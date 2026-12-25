@@ -68,7 +68,9 @@ test('placementActions: pay QR, charge card, take cash, waive or emergency relea
   assert.equal(placementNotices(towed)[0].text, 'Texted to Advance Towing CLT by Dana Reyes. Waiting for them to text back to confirm. Mark it removed once the boot is off.');
   const ok = placementNotices({ ...towed, tow: { ...towed.tow, confirmed_at: '2026-12-24T22:45:00Z' } })[0];
   assert.match(ok.title, /^Tow confirmed at /);
-  assert.match(ok.text, /Advance Towing CLT texted back to confirm\./);
+  assert.match(ok.text, /Advance Towing CLT texted back to confirm\. ETA not sent yet\./);
+  const eta = placementNotices({ ...towed, tow: { ...towed.tow, confirmed_at: '2026-12-24T22:45:00Z', eta: { minutes: 14, arrive_at: '2026-12-24T23:00:00Z' } } })[0];
+  assert.match(eta.text, /Truck ETA about 14 min \(around /);
   assert.deepEqual(placementActions({ status: 'unlocked' }), []);
   assert.deepEqual(placementActions({ status: 'cancelled' }), []);
   assert.deepEqual(placementActions(null), []);

@@ -120,6 +120,7 @@ export function towNotice(t) {
     tone: 'ready', title: t.confirmed_at ? `Tow confirmed at ${timeOf(t.confirmed_at)}` : `Tow dispatched${t.at ? ` at ${timeOf(t.at)}` : ''}`,
     text: `Texted to ${t.company || 'the tow company'}${t.by ? ` by ${t.by}` : ''}${t.at && t.confirmed_at ? ` at ${timeOf(t.at)}` : ''}. ` +
       (t.confirmed_at ? `${t.company || 'The tow company'} texted back to confirm. ` : 'Waiting for them to text back to confirm. ') +
+      (t.eta?.minutes ? `Truck ETA about ${t.eta.minutes} min (around ${timeOf(t.eta.arrive_at)}). ` : t.confirmed_at ? 'ETA not sent yet. ' : '') +
       'Mark it removed once the boot is off.',
   };
 }
