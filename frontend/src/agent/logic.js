@@ -114,16 +114,26 @@ export function releaseTitle(d) {
 }
 
 /** The notices at the top of a placement (GET /placement's `placement`): {tone, title, text}. */
+/** The notice for a tow already dispatched: {at, by, company}. */
+export function towNotice(t) {
+  return {
+    tone: 'ready', title: `Tow dispatched${t.at ? ` at ${timeOf(t.at)}` : ''}`,
+    text: `Texted to ${t.company || 'the tow company'}${t.by ? ` by ${t.by}` : ''}. Wait for the truck; mark it removed once the boot is off.`,
+  };
+}
+
 export function placementNotices(p) {
   const d = openPlacement(p);
   if (d?.status === 'release_authorized') {
     return [{ tone: 'done', title: releaseTitle(d), text: `Take the boot off with its key${d.property ? ` at ${d.property}` : ''}, then mark it removed.` }];
   }
   if (d) {
-    return [{
+    const n = [{
       tone: 'on', title: 'Waiting for payment',
       text: `${money(d.fee_cents)} fee. The motorist pays on their phone by scanning your pay QR (Show pay QR), or pays you: by card on Square (Charge card) or in cash (Take cash).`,
     }];
+    if (d.tow) n.unshift(towNotice(d.tow));
+    return n;
   }
   return [];
 }
@@ -138,6 +148,8 @@ export function placementActions(p) {
   if (d.status === 'release_authorized') return [{ act: 'removed', label: 'Mark removed', kind: 'primary' }];
   return [
     { act: 'qr', label: 'Show pay QR', kind: 'primary' },
+    // Dispatch tow (owner, 2026-12-24): any agent; gone once a tow is dispatched for this boot.
+    ...(d.tow ? [] : [{ act: 'tow', label: 'Dispatch tow', kind: 'primary' }]),
     { act: 'card', label: 'Charge card', kind: 'secondary' },
     { act: 'cash', label: 'Take cash', kind: 'secondary' },
     { act: 'waive', label: 'Release without payment', kind: 'secondary' },

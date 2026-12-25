@@ -34,6 +34,8 @@
 //                                   pay page for this one placement) charges; any amount above zero
 //   POST /boot-portal/emergency    {deployment_id, reason, explanation, photo_path?, lat?, lon?, accuracy_m?}
 //                                   -> any signed-in user: release now, paid or not; logged permanently for review
+//   POST /boot-portal/tow          {deployment_id}  -> texts the property's tow company the boot's details (any agent;
+//                                  once per boot, while it is on the car and unpaid)
 //   POST /boot-portal/removed      {deployment_id, removed_at, collected_cents, tow_dispatched, note?, lat?, lon?, accuracy_m?}
 //                                  -> the agent took the released boot off (time, amount collected and tow required)
 //   GET  /boot-portal/payments     LotLogic admins: every Square payment since PAYMENTS_LOG_START (2026-11-15) joined
@@ -64,6 +66,7 @@ import { agentCardReleaseText, cashReleaseText } from "../_shared/release.ts";
 import { attestation, bootNumber, OPEN, openCheck, removeCheck } from "./keyed.ts";
 import { cashBody } from "./cash.ts";
 import { removalBody, removalLine } from "./removal.ts";
+import { sendSms, towState, towText } from "./tow.ts";
 import { cardBody, checkCardPayment, feeAmount, paymentIdFromOrder, unclaimedCardPayments } from "./card.ts";
 import { adminEmails, adminFromAuthMe, DEFAULT_DASHBOARD_API, looksLikeJwt, memberFromAuthMe } from "./admin.ts";
 import { addAgent, isLotLogicAgent, listAgents, removeAgent, resendAgent, supabaseStore, type TeamCall } from "./agents.ts";
@@ -124,6 +127,7 @@ Deno.serve(async (req) => {
       if (route === "fee") return json(await setFee(db, me, body));
       if (route === "emergency") return json(await emergency(db, me, body, req));
       if (route === "removed") return json(await removed(db, me, body));
+      if (route === "tow") return json(await dispatchTow(db, me, body));
       if (route === "agent-add") return json(await addAgent(supabaseStore(db), teamCall(dashToken), me, body));
       if (route === "agent-resend") return json(await resendAgent(supabaseStore(db), teamCall(dashToken), me, body));
       if (route === "agent-remove") return json(await removeAgent(supabaseStore(db), teamCall(dashToken), me, body));
@@ -382,7 +386,14 @@ async function placementDetail(db: SupabaseClient, me: Me, id: string | null) {
     cash_received_by_name = (await db.from("partner_members").select("name").eq("id", dep.cash_received_by).maybeSingle()).data?.name ?? null;
   }
   let property: string | null = null;
-  if (dep.property_id) property = (await db.from("properties").select("name").eq("id", dep.property_id).maybeSingle()).data?.name ?? null;
+  let tow_company: string | null = null;
+  if (dep.property_id) {
+    const p = (await db.from("properties").select("name, tow_company_id").eq("id", dep.property_id).maybeSingle()).data;
+    property = p?.name ?? null;
+    if (p?.tow_company_id) tow_company = (await db.from("enforcement_partners").select("company_name").eq("id", p.tow_company_id).maybeSingle()).data?.company_name ?? null;
+  }
+  const tow = towState((await db.from("boot_events").select("server_ts, details").eq("deployment_id", dep.id).eq("action", "tow_dispatched")
+    .order("server_ts", { ascending: false }).limit(1)).data);
   const point = placementPoint(dep);
   const geo = point ? matchProperty(point.lat, point.lon, await propertyPoints(db)) : null;
   return {
@@ -401,7 +412,7 @@ async function placementDetail(db: SupabaseClient, me: Me, id: string | null) {
       emergency_reason_label: dep.emergency_reason ? EMERGENCY_REASONS[dep.emergency_reason] ?? dep.emergency_reason : null,
       emergency_explanation: dep.emergency_explanation,
       gps: point ? { ...point, accuracy_m: dep.lock_accuracy_m ?? null } : null,
-      geo,
+      geo, tow, tow_company,
     },
     emergency_reasons: EMERGENCY_REASONS,
   };
@@ -865,6 +876,51 @@ async function removed(db: SupabaseClient, me: Me, body: Record<string, unknown>
     details: { name: me.name, ...by(me), removed_at: r.removedAt, collected_cents: r.collectedCents, tow_dispatched: r.towDispatched, note: r.note || null },
   });
   return { ok: true, message: "Marked removed." };
+}
+
+// ---------------------------------------------------------------- dispatch tow (owner, 2026-12-24)
+// Any agent, on a boot that is on the car and unpaid, once. Texts the property's tow company from the Twilio number.
+async function dispatchTow(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
+  const dep = await myPlacement(db, me, body.deployment_id);
+  openCheck(dep);
+  if (dep.status === "release_authorized" || dep.paid_at) throw new HttpError(409, "already_released", "This boot is already paid or released.");
+  const { data: prior } = await db.from("boot_events").select("id").eq("deployment_id", dep.id).eq("action", "tow_dispatched").limit(1);
+  if (prior?.length) throw new HttpError(409, "already_dispatched", "A tow was already dispatched for this boot.");
+  const prop = dep.property_id
+    ? (await db.from("properties").select("name, address, tow_company_id").eq("id", dep.property_id).maybeSingle()).data
+    : null;
+  if (!prop?.tow_company_id) {
+    throw new HttpError(409, "no_tow_company", `No tow company is set for ${prop?.name ?? "this property"}. Call dispatch.`);
+  }
+  const { data: co } = await db.from("enforcement_partners").select("company_name, phone").eq("id", prop.tow_company_id).maybeSingle();
+  if (!co?.phone) throw new HttpError(409, "no_tow_phone", `${co?.company_name ?? "The tow company"} has no phone number on file. Call them.`);
+  const sid = Deno.env.get("TWILIO_ACCOUNT_SID"), token = Deno.env.get("TWILIO_AUTH_TOKEN"), from = Deno.env.get("TWILIO_FROM_NUMBER");
+  if (!sid || !token || !from) throw new HttpError(500, "sms_off", `Texting is not set up. Call ${co.company_name} at ${co.phone}.`);
+  const point = placementPoint(dep);
+  const text = towText({
+    plate: dep.plate_text, state: dep.plate_state, vehicle: vehicleOf(dep), property: prop.name, address: prop.address,
+    bootNumber: dep.boot_number, placedAt: dep.lock_confirmed_at ?? dep.applied_at ?? dep.created_at,
+    agent: dep.driver_signed_name ?? me.name, lat: point?.lat ?? null, lon: point?.lon ?? null,
+  });
+  const photo = dep.lock_photo_url
+    ? (await db.storage.from(PHOTO_BUCKET).createSignedUrl(String(dep.lock_photo_url).slice(PHOTO_BUCKET.length + 1), 7 * 24 * 3600)).data?.signedUrl ?? null
+    : null;
+  let messageSid: string;
+  try {
+    messageSid = await sendSms({ sid, token, from, to: co.phone, body: text, mediaUrl: photo });
+  } catch (e) {
+    console.error("tow sms", e);
+    throw new HttpError(502, "sms_failed", `The text to ${co.company_name} didn't send. Call them at ${co.phone}.`);
+  }
+  const lat = num(body.lat), lon = num(body.lon), acc = num(body.accuracy_m);
+  await db.from("boot_events").insert({
+    boot_id: dep.boot_id, deployment_id: dep.id, source: "server", transport: "web", action: "tow_dispatched", actor_member_id: me.member_id,
+    lat, lon, gps_accuracy_m: acc, details: { name: me.name, ...by(me), tow_company: co.company_name, message_sid: messageSid },
+  });
+  const at = new Date().toLocaleString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" });
+  await db.from("boot_deployments").update({ notes: [dep.notes, `Tow dispatched ${at} to ${co.company_name} by ${me.name}`].filter(Boolean).join("\n") })
+    .eq("id", dep.id);
+  return { ok: true, message: `Tow request texted to ${co.company_name}.` };
 }
 
 // ---------------------------------------------------------------- payments log (LotLogic admins)

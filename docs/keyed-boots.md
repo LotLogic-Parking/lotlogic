@@ -51,3 +51,8 @@ vehicle, the property and the fee. (Written when one sticker went on every boot;
 ## Marking a boot removed (owner, 2026-12-24)
 
 **Mark removed** opens a short form. The agent must give the **time the boot came off** (pre-filled with now; a time later than now is read as yesterday), the **amount collected** (card and cash, $0 if nothing; pre-filled with what was paid) and **whether a tow was dispatched** (Yes / No, no default). **Notes** are optional. boot-portal `POST /removed` checks the same (`boot-portal/removal.ts`: time within the last day and not in the future, amount 0 to $5,000, tow a yes or no). It appends one line to the placement's notes, e.g. `Removed 12/24, 9:40 PM · collected $150.00 · tow dispatched: no · <note>`, and stores the fields on the `removed` event. `unlocked_at` stays the server clock.
+
+## Dispatch tow (owner, 2026-12-24)
+
+On a boot that is on the car and unpaid, any agent sees **Dispatch tow** (second, after Show pay QR). It asks once, then boot-portal `POST /tow` texts the property's tow company (`properties.tow_company_id` -> `enforcement_partners.phone`) from `TWILIO_FROM_NUMBER`: plate and state, vehicle, property and address, boot number, when booted, the agent, a map link, and the boot photo (a 7-day signed link, as MMS). Marcus at **Advance Towing CLT** (+1 980-529-5237) is the tow company for 4 Seasons, 3720 North Tryon and 5015 North Tryon. It records a `tow_dispatched` event (who, company, Twilio message id) and a notes line, once per boot; the button is then gone, the boot shows "Tow dispatched at ...", and Mark removed starts with "tow dispatched: yes". A property with no tow company, or a failed text, says so and tells the agent to call.
+

@@ -369,11 +369,39 @@ function WaiveForm({ dep, onDone, onCancel }) {
   );
 }
 
+// Dispatch tow (owner, 2026-12-24): one tap to text the property's tow company the boot's details (boot-portal POST
+// /tow). A confirm step, since a text goes out at once.
+function TowForm({ dep, onDone, onCancel }) {
+  const [busy, setBusy] = React.useState(false);
+  const [err, setErr] = React.useState('');
+  const who = dep.tow_company || 'the tow company';
+  const send = async () => {
+    setBusy(true); setErr('');
+    try {
+      const pos = await getPosition();
+      onDone(await portal('tow', { method: 'POST', body: { deployment_id: dep.id, ...pos } }));
+    } catch (x) { setErr(x.message || 'The tow request did not send.'); } finally { setBusy(false); }
+  };
+  return (
+    <div className="enf-form" data-testid="tow-form">
+      <p className="ls-note">This texts <b>{who}</b> the plate, car, property, boot number and photo for {dep.plate_text} right now.</p>
+      {!dep.tow_company && <p className="enf-err">No tow company is set for {dep.property || 'this property'}. Call dispatch.</p>}
+      {err && <p className="enf-err" role="alert" data-testid="tow-error">{err}</p>}
+      <div className="enf-actions">
+        <button type="button" className="pq-btn pq-btn--primary" onClick={send} disabled={busy || !dep.tow_company}>
+          {busy ? 'Sending…' : `Text ${who}`}
+        </button>
+        <button type="button" className="pq-btn pq-btn--quiet" onClick={onCancel} disabled={busy}>Cancel</button>
+      </div>
+    </div>
+  );
+}
+
 // Marking a boot removed (owner, 2026-12-24): the agent notes when it came off, how much was collected and whether a
 // tow was dispatched (all required), plus anything else in the notes. boot-portal POST /removed checks them too.
 function RemoveForm({ dep, onDone, onCancel }) {
   const paid = dep?.paid_amount_cents;
-  const [f, setF] = React.useState({ time: hhmmNow(), collected: paid ? (paid / 100).toFixed(2) : '', tow: '', note: '' });
+  const [f, setF] = React.useState({ time: hhmmNow(), collected: paid ? (paid / 100).toFixed(2) : '', tow: dep?.tow ? 'yes' : '', note: '' });
   const [busy, setBusy] = React.useState(false);
   const [err, setErr] = React.useState('');
   const missing = removalMissing(f);
@@ -728,6 +756,7 @@ function PlacementDetail({ placementId, admin, onChanged }) {
           ))}
         </div>
       )}
+      {mode === 'tow' && <TowForm dep={dep} onDone={done} onCancel={() => setMode(null)} />}
       {mode === 'removed' && <RemoveForm dep={dep} onDone={done} onCancel={() => setMode(null)} />}
       {mode === 'waive' && <WaiveForm dep={dep} onDone={done} onCancel={() => setMode(null)} />}
       {mode === 'emergency' && <EmergencyForm dep={dep} reasons={d.emergency_reasons} onDone={done} onCancel={() => setMode(null)} />}

@@ -54,12 +54,18 @@ test('PAY_PAGE: the motorist pay page the pay QR opens', () => {
 test('placementActions: pay QR, charge card, take cash, waive or emergency release; then mark removed; nothing once off the car', () => {
   assert.deepEqual(placementActions({ status: 'active' }), [
     { act: 'qr', label: 'Show pay QR', kind: 'primary' },
+    { act: 'tow', label: 'Dispatch tow', kind: 'primary' },
     { act: 'card', label: 'Charge card', kind: 'secondary' },
     { act: 'cash', label: 'Take cash', kind: 'secondary' },
     { act: 'waive', label: 'Release without payment', kind: 'secondary' },
     { act: 'emergency', label: 'Emergency release', kind: 'danger-ghost' },
   ]);
   assert.deepEqual(placementActions({ status: 'release_authorized' }), [{ act: 'removed', label: 'Mark removed', kind: 'primary' }]);
+  // once a tow is dispatched, Dispatch tow is gone and the notice says so
+  const towed = { status: 'active', fee_cents: 25000, tow: { at: '2026-12-24T22:41:00Z', by: 'Dana Reyes', company: 'Advance Towing CLT' } };
+  assert.equal(placementActions(towed).some((a) => a.act === 'tow'), false);
+  assert.match(placementNotices(towed)[0].title, /^Tow dispatched at /);
+  assert.equal(placementNotices(towed)[0].text, 'Texted to Advance Towing CLT by Dana Reyes. Wait for the truck; mark it removed once the boot is off.');
   assert.deepEqual(placementActions({ status: 'unlocked' }), []);
   assert.deepEqual(placementActions({ status: 'cancelled' }), []);
   assert.deepEqual(placementActions(null), []);
