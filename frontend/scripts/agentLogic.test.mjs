@@ -65,7 +65,10 @@ test('placementActions: pay QR, charge card, take cash, waive or emergency relea
   const towed = { status: 'active', fee_cents: 25000, tow: { at: '2026-12-24T22:41:00Z', by: 'Dana Reyes', company: 'Advance Towing CLT' } };
   assert.equal(placementActions(towed).some((a) => a.act === 'tow'), false);
   assert.match(placementNotices(towed)[0].title, /^Tow dispatched at /);
-  assert.equal(placementNotices(towed)[0].text, 'Texted to Advance Towing CLT by Dana Reyes. Wait for the truck; mark it removed once the boot is off.');
+  assert.equal(placementNotices(towed)[0].text, 'Texted to Advance Towing CLT by Dana Reyes. Waiting for them to text back to confirm. Mark it removed once the boot is off.');
+  const ok = placementNotices({ ...towed, tow: { ...towed.tow, confirmed_at: '2026-12-24T22:45:00Z' } })[0];
+  assert.match(ok.title, /^Tow confirmed at /);
+  assert.match(ok.text, /Advance Towing CLT texted back to confirm\./);
   assert.deepEqual(placementActions({ status: 'unlocked' }), []);
   assert.deepEqual(placementActions({ status: 'cancelled' }), []);
   assert.deepEqual(placementActions(null), []);

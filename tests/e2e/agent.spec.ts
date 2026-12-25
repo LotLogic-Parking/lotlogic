@@ -476,7 +476,7 @@ test.describe('Enforcement tab for a LotLogic agent @desktop-only', () => {
     await f.getByRole('button', { name: 'Text N Style Towing LLC' }).click();
     await expect(d.getByTestId('toast')).toHaveText('Tow request texted to N Style Towing LLC.');
     await expect(d.getByTestId('notice').first()).toContainText('Tow dispatched at');
-    await expect(d.getByTestId('notice').first()).toContainText('Texted to N Style Towing LLC by Dana Reyes.');
+    await expect(d.getByTestId('notice').first()).toContainText('Texted to N Style Towing LLC by Dana Reyes. Waiting for them to text back to confirm.');
     await expect(d.getByTestId('placement-actions').getByRole('button')).toHaveText(['Show pay QR', 'Charge card', 'Take cash', 'Release without payment', 'Emergency release']);
     expect(w.calls.filter((c) => c.route === 'tow')).toHaveLength(2);
     expect(w.calls.filter((c) => c.route === 'tow').at(-1)!.body).toMatchObject({ deployment_id: 'd2' });

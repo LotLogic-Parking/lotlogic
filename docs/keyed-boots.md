@@ -56,3 +56,8 @@ vehicle, the property and the fee. (Written when one sticker went on every boot;
 
 On a boot that is on the car and unpaid, any agent sees **Dispatch tow** (second, after Show pay QR). It asks once, then boot-portal `POST /tow` texts the property's tow company (`properties.tow_company_id` -> `enforcement_partners.phone`) from `TWILIO_FROM_NUMBER`: plate and state, vehicle, property and address, boot number, when booted, the agent, a map link, and the boot photo (a 7-day signed link, as MMS). Marcus at **Advance Towing CLT** (+1 980-529-5237) is the tow company for 4 Seasons, 3720 North Tryon and 5015 North Tryon. It records a `tow_dispatched` event (who, company, Twilio message id) and a notes line, once per boot; the button is then gone, the boot shows "Tow dispatched at ...", and Mark removed starts with "tow dispatched: yes". A property with no tow company, or a failed text, says so and tells the agent to call.
 
+### Tow confirmation and cancellation (owner, 2026-12-24)
+
+- The tow text ends "Reply TOW-<ref> to confirm." (`towRef`: the first 12 hex of the placement id). Replies to the 877 number go to the backend's `/violations/sms-webhook` (lotlogic-backend `routers/violations.py`). It records a `tow_confirmed` boot event when the reply comes from that property's tow company phone and the boot is still on, texts back "Tow confirmed for <plate>", and says "do not tow" if the boot is already off. The agent's notice turns to "Tow confirmed at ...".
+- Taking off a boot a tow was dispatched for: Mark removed asks "Was the car towed?" instead of "Was a tow dispatched?". **No** texts the tow company "TOW CANCELLED - do not tow" (`tow_cancelled` event; a failed text logs `tow_cancel_failed` and tells the agent to call). **Yes** sends nothing.
+

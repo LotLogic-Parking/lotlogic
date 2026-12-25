@@ -117,8 +117,10 @@ export function releaseTitle(d) {
 /** The notice for a tow already dispatched: {at, by, company}. */
 export function towNotice(t) {
   return {
-    tone: 'ready', title: `Tow dispatched${t.at ? ` at ${timeOf(t.at)}` : ''}`,
-    text: `Texted to ${t.company || 'the tow company'}${t.by ? ` by ${t.by}` : ''}. Wait for the truck; mark it removed once the boot is off.`,
+    tone: 'ready', title: t.confirmed_at ? `Tow confirmed at ${timeOf(t.confirmed_at)}` : `Tow dispatched${t.at ? ` at ${timeOf(t.at)}` : ''}`,
+    text: `Texted to ${t.company || 'the tow company'}${t.by ? ` by ${t.by}` : ''}${t.at && t.confirmed_at ? ` at ${timeOf(t.at)}` : ''}. ` +
+      (t.confirmed_at ? `${t.company || 'The tow company'} texted back to confirm. ` : 'Waiting for them to text back to confirm. ') +
+      'Mark it removed once the boot is off.',
   };
 }
 

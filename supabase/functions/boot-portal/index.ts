@@ -66,7 +66,7 @@ import { agentCardReleaseText, cashReleaseText } from "../_shared/release.ts";
 import { attestation, bootNumber, OPEN, openCheck, removeCheck } from "./keyed.ts";
 import { cashBody } from "./cash.ts";
 import { removalBody, removalLine } from "./removal.ts";
-import { sendSms, towCancelText, towState, towText } from "./tow.ts";
+import { sendSms, towCancelText, towRef, towState, towText } from "./tow.ts";
 import { cardBody, checkCardPayment, feeAmount, paymentIdFromOrder, unclaimedCardPayments } from "./card.ts";
 import { adminEmails, adminFromAuthMe, DEFAULT_DASHBOARD_API, looksLikeJwt, memberFromAuthMe } from "./admin.ts";
 import { addAgent, isLotLogicAgent, listAgents, removeAgent, resendAgent, supabaseStore, type TeamCall } from "./agents.ts";
@@ -392,8 +392,10 @@ async function placementDetail(db: SupabaseClient, me: Me, id: string | null) {
     property = p?.name ?? null;
     if (p?.tow_company_id) tow_company = (await db.from("enforcement_partners").select("company_name").eq("id", p.tow_company_id).maybeSingle()).data?.company_name ?? null;
   }
-  const tow = towState((await db.from("boot_events").select("server_ts, details").eq("deployment_id", dep.id).eq("action", "tow_dispatched")
-    .order("server_ts", { ascending: false }).limit(1)).data);
+  const towEvents = (action: string) => db.from("boot_events").select("server_ts, details").eq("deployment_id", dep.id).eq("action", action)
+    .order("server_ts", { ascending: false }).limit(1);
+  const [dispatched, confirmed] = await Promise.all([towEvents("tow_dispatched"), towEvents("tow_confirmed")]);
+  const tow = towState(dispatched.data, confirmed.data);
   const point = placementPoint(dep);
   const geo = point ? matchProperty(point.lat, point.lon, await propertyPoints(db)) : null;
   return {
@@ -931,7 +933,7 @@ async function dispatchTow(db: SupabaseClient, me: Me, body: Record<string, unkn
   const text = towText({
     plate: dep.plate_text, state: dep.plate_state, vehicle: vehicleOf(dep), property: prop.name, address: prop.address,
     bootNumber: dep.boot_number, placedAt: dep.lock_confirmed_at ?? dep.applied_at ?? dep.created_at,
-    agent: dep.driver_signed_name ?? me.name, lat: point?.lat ?? null, lon: point?.lon ?? null,
+    agent: dep.driver_signed_name ?? me.name, lat: point?.lat ?? null, lon: point?.lon ?? null, ref: towRef(dep.id),
   });
   const photo = dep.lock_photo_url
     ? (await db.storage.from(PHOTO_BUCKET).createSignedUrl(String(dep.lock_photo_url).slice(PHOTO_BUCKET.length + 1), 7 * 24 * 3600)).data?.signedUrl ?? null
