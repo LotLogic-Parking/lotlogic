@@ -29,5 +29,5 @@ main.da { background: var(--paper-2); padding: 56px 0 72px; border-bottom: 1px s
 .da-done h2 { font-family: 'Inter Tight', sans-serif; font-size: 20px; font-weight: 700; color: var(--status-ok); margin-bottom: 6px; }
 .da-done p { color: var(--ink-2); margin-top: 6px; }
 .da-help { font-size: 14px; color: var(--ink-3); margin-top: 26px; }
-.da-help a { color: var(--blue-deep); text-decoration: underline; }
+.da-help a, .da-hint a { color: var(--blue-deep); text-decoration: underline; }
 @media (max-width: 640px) { .da-card { padding: 26px 20px; border-radius: 0; border-left: 0; border-right: 0; } main.da { padding: 0 0 40px; } }

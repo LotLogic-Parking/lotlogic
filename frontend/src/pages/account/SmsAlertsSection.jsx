@@ -91,7 +91,7 @@ export function SmsAlertsSection() {
       {err && <div role="alert" style={{ color: 'var(--danger, #B91C1C)', fontSize: 13, marginBottom: 8 }}>{err}</div>}
       <button type="button" disabled={!dirty || saving} onClick={save}
         style={{ background: 'var(--accent)', color: 'var(--accent-ink)', border: 'none', borderRadius: 8, padding: '10px 18px', fontSize: 13, fontWeight: 700, cursor: saving ? 'wait' : 'pointer', fontFamily: 'inherit', opacity: (!dirty || saving) ? 0.55 : 1 }}>
-        {saving ? 'Saving…' : 'Save'}
+        {saving ? 'Saving…' : 'Save text alerts'}
       </button>
     </div>
   );
