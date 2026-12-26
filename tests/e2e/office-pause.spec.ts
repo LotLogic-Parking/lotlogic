@@ -465,8 +465,8 @@ test.describe('Enforcement pause @desktop-only', () => {
         await enter(page, server.origin, world);
         await expect(page.getByTestId('enforcement-page')).toBeVisible({ timeout: 30_000 });
         await page.getByTestId('boot-a-car').click();
-        await expect(page.getByTestId('place-step-1')).toBeVisible();
-        await page.getByLabel('Property').selectOption({ label: M.name });
+        await expect(page.getByTestId('place-form')).toBeVisible();
+        await page.getByLabel('Property', { exact: true }).selectOption({ label: M.name });
       }
 
       test('a paused property: the blue "do not boot" notice with the pre-pause exception, and the agent may go on (the server decides at Lock boot)', async ({ page }) => {
@@ -479,11 +479,8 @@ test.describe('Enforcement pause @desktop-only', () => {
         const text = 'Enforcement is paused here until Wed 6:00 PM — do not boot unless LotLogic texted you this car before the pause started';
         await expect(notice).toHaveText(text);
         await expect(notice).toHaveClass(/is-active/);                                   // the blue of every running pause
-        await expect(page.getByTestId('place-missing')).toHaveText('');                      // nothing still needed
+        await expect(page.getByTestId('place-missing')).not.toContainText(/paus/i);          // the pause stops nothing here
         await shots(page, 'pause-agent-place', world);
-        await page.getByRole('button', { name: 'Continue' }).click();
-        await expect(page.getByTestId('place-step-2')).toBeVisible();
-        await expect(page.getByTestId('place-pause')).toHaveText(text);                  // said on every step
         await expectNoMoney(page);
         expectClean(world);
       });
@@ -495,17 +492,15 @@ test.describe('Enforcement pause @desktop-only', () => {
         const line = page.getByTestId('place-pause');
         await expect(line).toHaveText('Could not check for a pause');
         await expect(line).not.toHaveClass(/is-active/);
-        await expect(page.getByRole('button', { name: 'Continue' })).toBeEnabled();
+        await expect(page.getByTestId('place-missing')).not.toContainText(/paus/i);
         await shots(page, 'pause-agent-unknown', world);
         expectClean(world);
       });
 
-      test('no pause: no line, and on to the vehicle', async ({ page }) => {
+      test('no pause: no line', async ({ page }) => {
         const world = createWorld('agent');
         await toStepOne(page, world);
         await expect(page.getByTestId('place-pause')).toHaveCount(0);
-        await page.getByRole('button', { name: 'Continue' }).click();
-        await expect(page.getByTestId('place-step-2')).toBeVisible();
         expectClean(world);
       });
     });

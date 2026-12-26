@@ -55,7 +55,7 @@ function world() {
     { id: 'd2', status: 'active', plate_text: 'KMD4821', plate_state: 'NC', boot_number: '2', property_id: 'p1', property: MAYFIELD, vehicle: 'Black Nissan Altima',
       fee_cents: 25000, applied_at: iso(9000e3), lock_confirmed_at: iso(9000e3), applied_by_name: 'Dana Reyes', driver_signed_name: 'Dana Reyes', driver_signed_at: iso(9000e3),
       driver_attestation: 'I, Dana Reyes, placed boot No. 2 on the vehicle with plate KMD4821 (NC) on 11/16/2026, 10:04:05 AM. The plate, photo and location I submitted are accurate.',
-      photo_url: IMG, signature_url: IMG, notes: 'Location: Building C, row 2', gps: null, geo: null },
+      photo_url: IMG, signature_url: IMG, notes: 'Location: Building C, row 2', gps: null, geo: null, tow_company: 'N Style Towing LLC' },
     { id: 'd3', status: 'release_authorized', release_reason: 'paid', plate_text: 'MWE6012', plate_state: 'NC', boot_number: null, property_id: 'p1', property: MAYFIELD, fee_cents: 25000,
       paid_at: iso(1200e3), paid_amount_cents: 25000, released_at: iso(1200e3), applied_at: iso(90000e3), applied_by_name: 'Dana Reyes', driver_signed_name: 'Dana Reyes',
       photo_url: IMG, signature_url: IMG, motorist_release_name: 'Ana Ortiz', motorist_release_at: iso(1300e3), motorist_release_via: 'pay_page',
@@ -66,7 +66,8 @@ function world() {
       paid_at: iso(5400e3), paid_amount_cents: 25000, released_at: iso(5400e3), unlocked_at: iso(3600e3), applied_at: iso(20000e3), applied_by_name: 'Dana Reyes', cash_received_by: 'Dana Reyes' },
   ];
   const w = {
-    placements, calls: [] as Array<{ route: string; body: any }>, admin: false,
+    placements, calls: [] as Array<{ route: string; body: any }>, admin: false, smsFails: false,
+    read: null as null | Record<string, unknown>,   // what read-plate reads off the plate photo; null: nothing
     properties: [{ id: 'p1', name: MAYFIELD, address: '4912 Daybreak Dr, Charlotte, NC 28269' }] as Array<Record<string, string>>,
   };
   const byId = (id: string) => placements.find((p) => p.id === id);
@@ -94,10 +95,13 @@ function world() {
     }
     if (route === 'photo-url') {
       // boot-portal UPLOAD_KIND: the kind asked for -> the stored file's prefix. A new placement's files have no placement yet.
-      const prefix = ({ lock: 'lock', signature: 'sig', motorist: 'msig', emergency: 'emergency' } as Record<string, string>)[body.kind] ?? 'lock';
+      const prefix = ({ plate: 'plate', lock: 'lock', signature: 'sig', motorist: 'msig', emergency: 'emergency' } as Record<string, string>)[body.kind] ?? 'lock';
       const ext = prefix === 'sig' || prefix === 'msig' ? 'png' : 'jpg';
       const dir = body.deployment_id ?? 'new';
       return ok({ upload_url: `https://storage.test/put/${dir}/${body.kind}`, photo_path: `boot-photos/ll/${dir}/${prefix}-1.${ext}` });
+    }
+    if (route === 'read-plate') {
+      return ok({ read: w.read ?? { plate: null, state: null, score: null, make: null, model: null, color: null } });
     }
     if (route === 'lock') {
       if (placements.some((p) => isOpen(p) && p.plate_text === body.plate_text)) {
@@ -123,13 +127,23 @@ function world() {
     if (route === 'removed') {
       if (!isOpen(p)) return no(409, 'not_on_car', 'That boot is not on a car.');
       if (p.status !== 'release_authorized') return no(402, 'not_released', `The boot on ${p.plate_text} hasn't been paid.`);
+      if (!body.removed_at || typeof body.collected_cents !== 'number') return no(400, 'note_required', 'Missing the removal note.');
+      if (p.tow ? typeof body.towed !== 'boolean' : typeof body.tow_dispatched !== 'boolean') return no(400, 'note_required', 'Missing the removal note.');
       Object.assign(p, { status: 'unlocked', unlocked_at: now() });
+      if (p.tow && body.towed === false) return ok({ message: `Marked removed. Tow cancellation texted to ${p.tow.company}.` });
       return ok({ message: 'Marked removed.' });
     }
     if (route === 'unlock') {
       if (!w.admin) return no(403, 'dispatch_only', 'Only dispatch or an admin can waive the fee.');
       Object.assign(p, { status: 'release_authorized', release_reason: 'waived', released_at: now() });
       return ok({ message: 'Released. Take the boot off with its key, then mark it removed.' });
+    }
+    if (route === 'tow') {
+      if (!isOpen(p) || p.status !== 'active') return no(409, 'not_on_car', 'That boot is not on a car.');
+      if (p.tow) return no(409, 'already_dispatched', 'A tow was already dispatched for this boot.');
+      if (w.smsFails) return no(502, 'sms_failed', "The text to N Style Towing LLC didn't send. Call them at +17045550100.");
+      p.tow = { at: now(), by: ME.name, company: 'N Style Towing LLC' };
+      return ok({ message: 'Tow request texted to N Style Towing LLC.' });
     }
     if (route === 'emergency') {
       if (!isOpen(p)) return no(409, 'not_on_car', 'That boot is not on a car.');
@@ -182,6 +196,8 @@ async function signIn(page: Page, as: 'agent' | 'admin' = 'agent') {
 }
 
 const nav = (page: Page) => page.getByRole('tablist', { name: 'Main navigation' }).getByRole('tab');
+const enfTabs = (page: Page) => page.getByRole('tablist', { name: 'Enforcement' }).locator('.pp-tab-long');
+const enfTab = (page: Page, id: string) => page.getByTestId(`enf-tab-${id}`).click();
 const row = (page: Page, plate: string) => page.getByTestId('placement-row').filter({ hasText: plate });
 const jpg = { mimeType: 'image/jpeg', buffer: Buffer.from([0xff, 0xd8, 0xff, 0xd9]) };
 async function openRow(page: Page, plate: string) {
@@ -222,6 +238,9 @@ test.describe('Enforcement tab for a LotLogic agent @desktop-only', () => {
     for (const word of ['Add boot', 'Battery', 'battery', 'checked in', 'Online', 'Offline', 'Tamper', 'Fault', 'Locked', 'Signal']) {
       await expect(page.getByTestId('enforcement-page')).not.toContainText(word);
     }
+    // the agent's tabs: Boots, Requests, Properties; no Payments or Setup
+    await expect(enfTabs(page)).toHaveText(['Boots (3)', 'Requests', 'Properties']);
+    await enfTab(page, 'properties');
     const props = page.getByTestId('enf-properties');
     await expect(props).toContainText('Where you can boot');
     await expect(props).toContainText("Every LotLogic property. You can't boot at one while its enforcement is paused.");
@@ -231,7 +250,6 @@ test.describe('Enforcement tab for a LotLogic agent @desktop-only', () => {
     await expect(props.getByRole('link', { name: 'Directions' })).toHaveAttribute('href', /google\.com\/maps\/search\/.*4912%20Daybreak%20Dr/);
     await expect(page.getByTestId('enf-agents')).toHaveCount(0);
     await expect(page.getByTestId('enf-payments')).toHaveCount(0);
-    await expect(page.getByTestId('pay-sticker')).toHaveCount(0);
     await shot(page, '01-agent-boots');
     await props.scrollIntoViewIfNeeded();
     await shot(page, '02-agent-properties');
@@ -240,14 +258,15 @@ test.describe('Enforcement tab for a LotLogic agent @desktop-only', () => {
   test('no live property at all: the agent is told so', async ({ page }) => {
     const { w, install } = world(); w.properties = []; await install(page);
     await signIn(page);
+    await enfTab(page, 'properties');
     await expect(page.getByTestId('enf-properties')).toContainText('No properties are live yet.');
   });
 
   test('a placement: each notice and the actions it offers', async ({ page }) => {
     const { install } = world(); await install(page); await signIn(page);
     const cases: Array<[string, string, string, string[], string]> = [
-      ['KMD4821', 'Waiting for payment', '$250.00 fee. The motorist pays by scanning the QR code on the boot, or pays you in cash (Take cash).',
-        ['Take cash', 'Release without payment', 'Emergency release'], '03-placement-waiting-for-payment'],
+      ['KMD4821', 'Waiting for payment', '$250.00 fee. The motorist pays on their phone by scanning your pay QR (Show pay QR), or pays you: by card on Square (Charge card) or in cash (Take cash).',
+        ['Show pay QR', 'Dispatch tow', 'Charge card', 'Take cash', 'Release without payment', 'Emergency release'], '03-placement-waiting-for-payment'],
       ['MWE6012', 'Paid $250.00 at', `Take the boot off with its key at ${MAYFIELD}, then mark it removed.`, ['Mark removed'], '04-placement-paid'],
       ['TXL9034', 'Fee waived', `Take the boot off with its key at ${MAYFIELD}, then mark it removed.`, ['Mark removed'], '05-placement-waived'],
       ['ZRT5512', '', '', [], '07-placement-taken-off'],
@@ -284,104 +303,103 @@ test.describe('Enforcement tab for a LotLogic agent @desktop-only', () => {
     await expect(row(page, 'MWE6012').getByTestId('placement-detail').locator('.enf-facts div').filter({ hasText: 'Boot number' }).locator('dd')).toHaveText('—');
   });
 
-  test('boot a car: 4 steps, one photo and an optional boot number, an already-booted plate refused as the server wrote it, an edit clears the signature', async ({ page }) => {
-    const { w, install } = world(); await install(page); await signIn(page);
+  test('boot a car: one page, the plate and car read from the plate photo, the boot photo, then sign; an already-booted plate refused as the server wrote it', async ({ page }) => {
+    const { w, install } = world();
+    w.read = { plate: 'KMD4821', state: 'NC', score: 0.93, make: 'Nissan', model: 'Altima', color: 'Black' };
+    await install(page); await signIn(page);
     await page.getByTestId('boot-a-car').click();
+    const form = page.getByTestId('place-form');
     const missing = page.getByTestId('place-missing');
 
-    // 1. Where: only the properties this agent covers
-    await expect(page.getByTestId('place-step-1')).toBeVisible();
-    await expect(page.locator('.enf-steps li')).toHaveText(['Where', 'Vehicle', 'Photo', 'Sign']);
-    await expect(page.getByRole('button', { name: 'Continue' })).toBeDisabled();
-    await expect(missing).toHaveText('Still needed: property');
-    await expect(page.getByLabel('Property').locator('option')).toHaveText(['Select property', MAYFIELD]);
-    await shot(page, '12-place-1-where');
-    await page.getByLabel('Property').selectOption('p1');
-    await page.getByRole('button', { name: 'Continue' }).click();
+    // One page: the agent's only property is picked; nothing to type before the plate photo
+    await expect(form).toBeVisible();
+    await expect(page.getByLabel('Property', { exact: true })).toHaveValue('p1');
+    await expect(page.getByLabel('Property', { exact: true }).locator('option')).toHaveText(['Select property', MAYFIELD]);
+    await expect(form).toContainText('Put the boot on and the sticker on the window, then take the two photos.');
+    await expect(form.getByLabel('Plate', { exact: true })).toHaveCount(0);
+    await expect(missing).toHaveText('Still needed: photo of the plate, photo of the boot on the car');
+    await expect(page.getByRole('button', { name: 'Submit' })).toBeDisabled();
+    await shot(page, '12-place-form');
 
-    // 2. Vehicle: the plate is typed (this one already has a boot on it; the server says so at the end)
-    await expect(page.getByTestId('place-step-2')).toBeVisible();
-    await expect(page.getByTestId('place-step-2')).toContainText('Type it exactly as it is on the plate.');
-    await page.getByLabel('Plate').fill('kmd-4821');
-    await page.getByLabel('Make').fill('Nissan');
-    await page.getByLabel('Model').fill('Altima');
-    await page.getByLabel('Color').fill('Black');
-    await page.getByLabel('Location on property').fill('Building C, row 2');
-    await shot(page, '13-place-2-vehicle');
-    await page.getByRole('button', { name: 'Continue' }).click();
+    // Either photo can come from the camera or the phone's library (owner, 2026-12-21): no capture attribute.
+    for (const id of ['place-plate-photo', 'place-photo']) await expect(page.getByTestId(id)).not.toHaveAttribute('capture', /.*/);
 
-    // 3. Photo: no boot to pick; one wide photo, and the number on the boot if the agent wants to note it
-    const step3 = page.getByTestId('place-step-3');
-    await expect(step3).toBeVisible();
-    await expect(step3.locator('input[type="radio"]')).toHaveCount(0);
-    await expect(step3).toContainText('Fit the boot and lock it with its key');
-    await expect(step3).toContainText('Wide photo of the boot on the car');
-    await expect(step3).toContainText('Step back: the whole car, with the boot on the wheel and its number in view');
-    await expect(missing).toHaveText('Still needed: wide photo of the boot on the car');
-    await expect(page.getByTestId('place-photo')).toHaveCount(1);
-    await expect(page.getByLabel('Boot number (optional)')).toHaveValue('');
+    // the plate photo is read: plate, state and car filled in
+    await page.getByTestId('place-plate-photo').setInputFiles({ name: 'plate.jpg', ...jpg });
+    await expect(page.getByTestId('place-plate-read')).toHaveText("Read from the photo: Black Nissan Altima. Fix the plate if it's wrong.");
+    await expect(page.getByLabel('Plate', { exact: true })).toHaveValue('KMD4821');
+    await expect(page.getByLabel('State', { exact: true })).toHaveValue('NC');
+    await expect(missing).toHaveText('Still needed: photo of the boot on the car');
     await page.getByTestId('place-photo').setInputFiles({ name: 'boot.jpg', ...jpg });
-    await expect(page.getByText('Photo taken ✓')).toBeVisible();
-    await expect(missing).toHaveText('');                                                  // the boot number is optional
-    await page.getByRole('button', { name: 'Continue' }).click();
+    await expect(missing).toHaveText('');
+    // the optional details stay folded away
+    await page.getByText('More details (optional)').click();
+    await page.getByLabel('Boot number').fill(' 7 ');
+    await page.getByLabel('Location on property').fill('Building C, row 2');
+    await shot(page, '13-place-photos');
+    await page.getByRole('button', { name: 'Submit' }).click();
 
-    // 4. Sign: without a number it is "a boot"
-    await expect(page.getByTestId('place-step-4')).toBeVisible();
-    await expect(page.getByTestId('attestation')).toContainText('I, Dana Reyes, placed a boot on the vehicle with plate KMD4821 (NC) on ');
-    await page.getByRole('button', { name: 'Back', exact: true }).click();
-    await page.getByLabel('Boot number (optional)').fill(' 7 ');
-    await shot(page, '14-place-3-photo');
-    await page.getByRole('button', { name: 'Continue' }).click();
+    // Sign to confirm: the agent's own name, no typing
+    const sign = page.getByTestId('place-sign');
+    await expect(sign).toBeVisible();
+    await expect(sign).toContainText('Black Nissan Altima');
+    await expect(sign.getByLabel('Full name')).toHaveCount(0);
     await expect(page.getByTestId('attestation')).toContainText('I, Dana Reyes, placed boot No. 7 on the vehicle with plate KMD4821 (NC) on ');
     await expect(page.getByTestId('attestation')).toContainText('The plate, photo and location I submitted are accurate.');
     await expect(page.getByRole('button', { name: 'Sign and place' })).toBeDisabled();
     await drawSignature(page);
     await expect(page.getByTestId('sig-state')).toHaveText('Signed');
-    await expect(page.getByRole('button', { name: 'Sign and place' })).toBeEnabled();
-    await shot(page, '15-place-4-signed');
-
-    // an edit after signing clears the signature and asks again
-    await page.getByLabel('Full name').fill('Dana M. Reyes');
-    await expect(page.getByTestId('sig-state')).toHaveText('Not signed');
-    await expect(page.getByTestId('sig-hint')).toHaveText('You changed the details, so please sign again');
-    await expect(page.getByRole('button', { name: 'Sign and place' })).toBeDisabled();
-    await shot(page, '16-place-4-sign-again');
-    await drawSignature(page);
+    await shot(page, '14-place-signed');
 
     // the server refuses (that plate already has a boot on it): shown as written, the draft is kept
     await page.getByRole('button', { name: 'Sign and place' }).click();
     await expect(page.getByTestId('place-error')).toContainText('KMD4821 already has a boot on it.');
-    await expect(page.getByTestId('place-step-4')).toBeVisible();
-    await shot(page, '17-place-refused');
+    await expect(sign).toBeVisible();
+    await shot(page, '15-place-refused');
 
-    // going back to fix the plate clears the signature too
-    await page.getByRole('button', { name: 'Back', exact: true }).click();
-    await page.getByRole('button', { name: 'Back', exact: true }).click();
-    await page.getByLabel('Plate').fill('KMD4822');
-    await page.getByRole('button', { name: 'Continue' }).click();
-    await page.getByRole('button', { name: 'Continue' }).click();
+    // back to fix the plate: the signature is cleared and asked for again
+    await page.getByRole('button', { name: '‹ Back to the photos' }).click();
+    await page.getByLabel('Plate', { exact: true }).fill('KMD4822');
+    await page.getByRole('button', { name: 'Submit' }).click();
     await expect(page.getByTestId('sig-state')).toHaveText('Not signed');
+    await expect(page.getByTestId('sig-hint')).toHaveText('You changed the details, so please sign again');
     await drawSignature(page);
 
-    // place
+    // place: straight to the new placement
     await page.getByRole('button', { name: 'Sign and place' }).click();
-    await expect(page.getByTestId('place-done')).toContainText('Boot placed');
-    await expect(page.getByTestId('place-done')).toContainText(
-      `Boot No. 7 is on KMD4822 at ${MAYFIELD}. The motorist pays by scanning the QR code on the boot, or pays you in cash. Then take it off with its key and mark it removed.`);
-    const lock = w.calls.filter((c) => c.route === 'lock').at(-1)!;
-    expect(lock.body).toEqual({
-      plate_text: 'KMD4822', plate_state: 'NC', property_id: 'p1', boot_number: '7', photo_path: 'boot-photos/ll/new/lock-1.jpg',
-      signature_path: 'boot-photos/ll/new/sig-1.png', signed_name: 'Dana M. Reyes', vehicle_make: 'Nissan', vehicle_model: 'Altima',
-      vehicle_color: 'Black', notes: 'Location: Building C, row 2',
-    });
-    const uploads = w.calls.filter((c) => c.route === 'photo-url').map((c) => c.body);
-    expect(uploads.map((b) => b.kind)).toEqual(['lock', 'signature', 'signature']);
-    expect(uploads.every((b) => !('deployment_id' in b) && !('boot_id' in b))).toBe(true);   // a new placement: nothing to point at yet
-    await shot(page, '18-place-done');
-    await page.getByRole('button', { name: 'Open KMD4822' }).click();
     await expect(row(page, 'KMD4822').getByTestId('placement-detail')).toContainText('Waiting for payment');
     await expect(row(page, 'KMD4822')).toContainText('boot No. 7');
     await expect(page.getByLabel('Boots on cars').locator('dd')).toHaveText(['4', '2']);
+    const lock = w.calls.filter((c) => c.route === 'lock').at(-1)!;
+    expect(lock.body).toEqual({
+      plate_text: 'KMD4822', plate_state: 'NC', property_id: 'p1', boot_number: '7', plate_photo_path: 'boot-photos/ll/new/plate-1.jpg',
+      plate_read: 'KMD4821', photo_path: 'boot-photos/ll/new/lock-1.jpg', signature_path: 'boot-photos/ll/new/sig-1.png', signed_name: 'Dana Reyes',
+      vehicle_make: 'Nissan', vehicle_model: 'Altima', vehicle_color: 'Black', notes: 'Location: Building C, row 2',
+    });
+    expect(w.calls.filter((c) => c.route === 'read-plate').map((c) => c.body)).toEqual([{ photo_path: 'boot-photos/ll/new/plate-1.jpg' }]);
+    const uploads = w.calls.filter((c) => c.route === 'photo-url').map((c) => c.body);
+    expect(uploads.map((b) => b.kind)).toEqual(['plate', 'lock', 'signature', 'signature']);
+    expect(uploads.every((b) => !('deployment_id' in b) && !('boot_id' in b))).toBe(true);   // a new placement: nothing to point at yet
+    await shot(page, '16-place-done');
+  });
+
+  test('boot a car: a plate the reader cannot read is typed', async ({ page }) => {
+    const { w, install } = world(); await install(page); await signIn(page);
+    await page.getByTestId('boot-a-car').click();
+    await page.getByTestId('place-plate-photo').setInputFiles({ name: 'plate.jpg', ...jpg });
+    await expect(page.getByTestId('place-plate-read')).toHaveText("Couldn't read the plate. Type it, or retake the photo.");
+    await expect(page.getByLabel('Plate', { exact: true })).toHaveValue('');
+    await expect(page.getByTestId('place-missing')).toHaveText('Still needed: plate, photo of the boot on the car');
+    await page.getByLabel('Plate', { exact: true }).fill('tst 900');
+    await page.getByTestId('place-photo').setInputFiles({ name: 'boot.jpg', ...jpg });
+    await page.getByRole('button', { name: 'Submit' }).click();
+    await expect(page.getByTestId('attestation')).toContainText('placed a boot on the vehicle with plate TST900 (NC)');
+    await drawSignature(page);
+    await page.getByRole('button', { name: 'Sign and place' }).click();
+    await expect(row(page, 'TST900').getByTestId('placement-detail')).toContainText('Waiting for payment');
+    const lock = w.calls.filter((c) => c.route === 'lock').at(-1)!.body;
+    expect(lock.plate_text).toBe('TST900');
+    expect(lock.plate_read).toBeUndefined();
   });
 
   test('cash: the motorist reads and signs the release; a short amount is refused; then mark removed', async ({ page }) => {
@@ -420,13 +438,72 @@ test.describe('Enforcement tab for a LotLogic agent @desktop-only', () => {
     await expect(row(page, 'KMD4821')).toContainText('Released, take it off');
     await shot(page, '21-cash-released');
 
-    // off the car
+    // off the car: the time, the amount collected and whether a tow was dispatched are required; the note is not
     await d.getByRole('button', { name: 'Mark removed' }).click();
+    const rf = d.getByTestId('remove-form');
+    await expect(rf.getByLabel('Time the boot came off')).not.toHaveValue('');           // now, to correct if needed
+    await expect(rf.getByLabel('Amount collected ($)')).toHaveValue('250.00');            // what was paid, to correct
+    await rf.getByLabel('Amount collected ($)').fill('');
+    await rf.getByRole('button', { name: 'Mark removed' }).click();
+    await expect(d.getByTestId('remove-error')).toHaveText('Still needed: how much was collected ($0 if nothing), whether a tow was dispatched.');
+    expect(w.calls.filter((c) => c.route === 'removed')).toHaveLength(0);
+    await rf.getByLabel('Time the boot came off').fill('00:01');                       // after now: read as yesterday
+    await rf.getByLabel('Amount collected ($)').fill('150');
+    await rf.getByRole('radio', { name: 'No' }).check();
+    await rf.getByLabel('Notes').fill('Could only pay $150, OK by dispatch');
+    await shot(page, '22a-remove-form');
+    await rf.getByRole('button', { name: 'Mark removed' }).click();
     await expect(d.getByTestId('toast')).toHaveText('Marked removed.');
     await expect(d.getByTestId('placement-actions')).toHaveCount(0);
-    expect(w.calls.filter((c) => c.route === 'removed').at(-1)!.body).toMatchObject({ deployment_id: 'd2' });
+    const sent = w.calls.filter((c) => c.route === 'removed').at(-1)!.body;
+    expect(sent).toMatchObject({ deployment_id: 'd2', collected_cents: 15000, tow_dispatched: false, note: 'Could only pay $150, OK by dispatch' });
+    expect(Date.parse(sent.removed_at)).toBeLessThanOrEqual(Date.now() + 5 * 60 * 1000);
     await expect(row(page, 'KMD4821')).toContainText('Removed');
     await shot(page, '22-removed');
+  });
+
+  test('dispatch tow: any agent texts the tow company once; the button is gone after, and Mark removed says a tow went', async ({ page }) => {
+    const { w, install } = world(); await install(page); await signIn(page);
+    await openRow(page, 'KMD4821');
+    const d = row(page, 'KMD4821').getByTestId('placement-detail');
+    await d.getByRole('button', { name: 'Dispatch tow' }).click();
+    const f = d.getByTestId('tow-form');
+    await expect(f).toContainText('This texts N Style Towing LLC the plate, car, property, boot number and photo for KMD4821 right now.');
+    w.smsFails = true;
+    await f.getByRole('button', { name: 'Text N Style Towing LLC' }).click();
+    await expect(d.getByTestId('tow-error')).toHaveText("The text to N Style Towing LLC didn't send. Call them at +17045550100.");
+    w.smsFails = false;
+    await f.getByRole('button', { name: 'Text N Style Towing LLC' }).click();
+    await expect(d.getByTestId('toast')).toHaveText('Tow request texted to N Style Towing LLC.');
+    await expect(d.getByTestId('notice').first()).toContainText('Tow dispatched at');
+    await expect(d.getByTestId('notice').first()).toContainText('Texted to N Style Towing LLC by Dana Reyes. Waiting for them to text back to confirm.');
+    await expect(d.getByTestId('placement-actions').getByRole('button')).toHaveText(['Show pay QR', 'Charge card', 'Take cash', 'Release without payment', 'Emergency release']);
+    expect(w.calls.filter((c) => c.route === 'tow')).toHaveLength(2);
+    expect(w.calls.filter((c) => c.route === 'tow').at(-1)!.body).toMatchObject({ deployment_id: 'd2' });
+    await shot(page, '25-tow-dispatched');
+  });
+
+  test('taking off a boot marked for tow: was the car towed? No texts the tow company a cancellation', async ({ page }) => {
+    const { w, install } = world();
+    const p = w.placements.find((x) => x.id === 'd4')!;
+    p.tow = { at: iso(900e3), by: 'Eli Turner', company: 'Advance Towing CLT' };
+    await install(page); await signIn(page);
+    await openRow(page, 'TXL9034');
+    const d = row(page, 'TXL9034').getByTestId('placement-detail');
+    await d.getByRole('button', { name: 'Mark removed' }).click();
+    const rf = d.getByTestId('remove-form');
+    await expect(rf).toContainText('Was the car towed?');
+    await expect(rf).toContainText('A tow was dispatched to Advance Towing CLT. No texts them a cancellation.');
+    await expect(rf).not.toContainText('Was a tow dispatched?');
+    await rf.getByLabel('Amount collected ($)').fill('0');
+    await rf.getByRole('button', { name: 'Mark removed' }).click();
+    await expect(d.getByTestId('remove-error')).toHaveText('Still needed: whether the car was towed.');
+    await rf.getByRole('radio', { name: 'No' }).check();
+    await shot(page, '26-remove-after-tow');
+    await rf.getByRole('button', { name: 'Mark removed' }).click();
+    await expect(d.getByTestId('toast')).toHaveText('Marked removed. Tow cancellation texted to Advance Towing CLT.');
+    expect(w.calls.filter((c) => c.route === 'removed').at(-1)!.body).toMatchObject({ deployment_id: 'd4', collected_cents: 0, towed: false });
+    expect(w.calls.filter((c) => c.route === 'removed').at(-1)!.body.tow_dispatched).toBeUndefined();
   });
 
   test('release without payment: a driver sees the server refuse it', async ({ page }) => {
@@ -464,34 +541,32 @@ test.describe('Enforcement tab for a LotLogic agent @desktop-only', () => {
 });
 
 test.describe('Enforcement tab for a LotLogic admin @desktop-only', () => {
-  test('an admin keeps the placements, the agents and the payments, and prints the one pay sticker; no boot registry', async ({ page }) => {
+  test('an admin keeps the placements, the agents and the payments; no pay sticker, no boot registry', async ({ page }) => {
     const { w, install } = world(); w.admin = true; await install(page);
     await signIn(page, 'admin');
     const tiles = page.getByLabel('Boots on cars');
     await expect(tiles.locator('dt')).toHaveText(['On cars', 'To take off']);
     await expect(tiles.locator('dd')).toHaveText(['3', '2']);
     await expect(page.getByTestId('placement-row')).toHaveCount(4);
-    await expect(page.getByTestId('enf-agents')).toBeVisible();
-    await expect(page.getByTestId('enf-payments')).toBeVisible();
+    // the admin's tabs: Boots, Requests, Payments, Agents (no pay sticker: owner, 2026-12-24)
+    await expect(enfTabs(page)).toHaveText(['Boots (3)', 'Requests', 'Payments', 'Agents']);
     await expect(page.getByTestId('enf-properties')).toHaveCount(0);
+    await enfTab(page, 'payments');
+    await expect(page.getByTestId('enf-payments')).toBeVisible();
+    await enfTab(page, 'agents');
+    await expect(page.getByTestId('enf-agents')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Add boot' })).toHaveCount(0);
 
-    // the same sticker for every boot: a QR code of the pay page, where the motorist enters their plate
-    const sticker = page.getByTestId('pay-sticker');
-    await expect(sticker).toContainText('Pay sticker');
-    await expect(sticker.getByTestId('sticker-text')).toHaveText('Pay by card: scan, then enter your plate');
-    await expect(sticker).toContainText('boot-release.vercel.app');
-    await expect(sticker.getByTestId('sticker-qr')).toHaveAttribute('src', /^data:image\/png;base64,/);
-    await expect(sticker.getByRole('button', { name: 'Print sticker' })).toBeEnabled();
-    await sticker.scrollIntoViewIfNeeded();
-    await shot(page, '30-admin-pay-sticker');
+    await expect(page.getByTestId('pay-sticker')).toHaveCount(0);
+    await shot(page, '30-admin-agents');
 
     // an admin sees where a boot was placed
+    await enfTab(page, 'boots');
     await openRow(page, 'KMD4821');
     await expect(row(page, 'KMD4821').getByTestId('placement-detail')).toContainText('No GPS recorded');
     await page.getByTestId('boot-a-car').click();
-    await expect(page.getByTestId('place-step-1')).toBeVisible();
-    await shot(page, '31-admin-place-1');
+    await expect(page.getByTestId('place-form')).toBeVisible();
+    await shot(page, '31-admin-place-form');
   });
 
   test('an admin may waive the fee', async ({ page }) => {

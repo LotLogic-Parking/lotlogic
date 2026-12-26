@@ -3,14 +3,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  ago, attestation, bootNo, cashMissing, cashReleaseText, cleanBootNumber, dollarsToCents, editPlacement, emergencyReady, esc,
-  initials, lockBody, newPlacement, normPlate, bootPauseNotice, PAY_PAGE, placementActions, placementCounts, placementNotes,
-  placementNotices, placementStatus, PLACEMENT_PHOTO, RELEASE_VERSION, signPlacement, sortPlacements, STEP_NAMES, stepMissing,
-} from '../src/agent/logic.js';
+  ago, applyPlateRead, attestation, bootNo, cashMissing, cashReleaseText, cleanBootNumber, dollarsToCents, editPlacement,
+  emergencyReady, esc, initials, lockBody, newPlacement, normPlate, bootPauseNotice, PAY_PAGE, placementActions, placementCounts,
+  placementMissing, placementNotes, placementNotices, placementStatus, PLACEMENT_PHOTO, PLATE_PHOTO, RELEASE_VERSION, signMissing,
+  signPlacement, sortPlacements, vehicleLine,
+hhmmNow, removalBody, removalMissing, removalTimeIso, } from '../src/agent/logic.js';
 
 const NOW = Date.parse('2026-11-16T15:00:00Z');
 const PNG = 'data:image/png;base64,AAAA';
 const PHOTO = 'boot-photos/x/b1/lock-1.jpg';
+const PLATE_SHOT = 'boot-photos/x/placing/plate-1.jpg';
 
 // ── the list (GET /placements) ──────────────────────────────────────────────
 test('placementStatus: on the car, released (take it off), removed', () => {
@@ -44,18 +46,31 @@ test('bootNo and cleanBootNumber: the number painted on the boot, optional', () 
   assert.equal(cleanBootNumber('x'.repeat(30)).length, 20);
 });
 
-test('PAY_PAGE: the one sticker on every boot opens the pay page, no code in it', () => {
+test('PAY_PAGE: the motorist pay page the pay QR opens', () => {
   assert.equal(PAY_PAGE, 'https://boot-release.vercel.app');
 });
 
 // ── one placement (GET /placement?id=) ─────────────────────────────────────
-test('placementActions: take cash, waive or emergency release; then mark removed; nothing once off the car', () => {
+test('placementActions: pay QR, charge card, take cash, waive or emergency release; then mark removed; nothing once off the car', () => {
   assert.deepEqual(placementActions({ status: 'active' }), [
-    { act: 'cash', label: 'Take cash', kind: 'primary' },
+    { act: 'qr', label: 'Show pay QR', kind: 'primary' },
+    { act: 'tow', label: 'Dispatch tow', kind: 'primary' },
+    { act: 'card', label: 'Charge card', kind: 'secondary' },
+    { act: 'cash', label: 'Take cash', kind: 'secondary' },
     { act: 'waive', label: 'Release without payment', kind: 'secondary' },
     { act: 'emergency', label: 'Emergency release', kind: 'danger-ghost' },
   ]);
   assert.deepEqual(placementActions({ status: 'release_authorized' }), [{ act: 'removed', label: 'Mark removed', kind: 'primary' }]);
+  // once a tow is dispatched, Dispatch tow is gone and the notice says so
+  const towed = { status: 'active', fee_cents: 25000, tow: { at: '2026-12-24T22:41:00Z', by: 'Dana Reyes', company: 'Advance Towing CLT' } };
+  assert.equal(placementActions(towed).some((a) => a.act === 'tow'), false);
+  assert.match(placementNotices(towed)[0].title, /^Tow dispatched at /);
+  assert.equal(placementNotices(towed)[0].text, 'Texted to Advance Towing CLT by Dana Reyes. Waiting for them to text back to confirm. Mark it removed once the boot is off.');
+  const ok = placementNotices({ ...towed, tow: { ...towed.tow, confirmed_at: '2026-12-24T22:45:00Z' } })[0];
+  assert.match(ok.title, /^Tow confirmed at /);
+  assert.match(ok.text, /Advance Towing CLT texted back to confirm\. ETA not sent yet\./);
+  const eta = placementNotices({ ...towed, tow: { ...towed.tow, confirmed_at: '2026-12-24T22:45:00Z', eta: { minutes: 14, arrive_at: '2026-12-24T23:00:00Z' } } })[0];
+  assert.match(eta.text, /Truck ETA about 14 min \(around /);
   assert.deepEqual(placementActions({ status: 'unlocked' }), []);
   assert.deepEqual(placementActions({ status: 'cancelled' }), []);
   assert.deepEqual(placementActions(null), []);
@@ -64,7 +79,7 @@ test('placementActions: take cash, waive or emergency release; then mark removed
 test('placementNotices: waiting for payment; released by card, cash, waiver or emergency', () => {
   assert.deepEqual(placementNotices({ status: 'active', fee_cents: 25000 }), [{
     tone: 'on', title: 'Waiting for payment',
-    text: '$250.00 fee. The motorist pays by scanning the QR code on the boot, or pays you in cash (Take cash).',
+    text: '$250.00 fee. The motorist pays on their phone by scanning your pay QR (Show pay QR), or pays you: by card on Square (Charge card) or in cash (Take cash).',
   }]);
   const released = (dep) => placementNotices({ status: 'release_authorized', ...dep })[0];
   const cash = released({ release_reason: 'cash', paid_at: '2026-11-16T20:05:00Z', paid_amount_cents: 25000, cash_received_by: 'Sam Lee', property: 'Mayfield' });
@@ -79,46 +94,50 @@ test('placementNotices: waiting for payment; released by card, cash, waiver or e
 });
 
 // ── boot a car ─────────────────────────────────────────────────────────────
-test('stepMissing: each step names what is still needed; step 3 is one photo, the boot number optional', () => {
-  assert.deepEqual(STEP_NAMES, ['Where', 'Vehicle', 'Photo', 'Sign']);
+test('placementMissing: one page, two photos; the plate is asked for once its photo is in; the boot number optional', () => {
   const f = newPlacement();
-  assert.deepEqual(stepMissing(f, 1, { properties: [] }), ['a property assigned to you (ask LotLogic)']);
-  assert.deepEqual(stepMissing(f, 1, { properties: [{ id: 'p1' }] }), ['property']);
-  assert.deepEqual(stepMissing({ ...f, property_id: 'p1' }, 1, { properties: [{ id: 'p1' }] }), []);
-
-  assert.deepEqual(stepMissing({ ...f, plate_state: '' }, 2), ['plate', 'plate state']);
-  assert.deepEqual(stepMissing({ ...f, plate: 'kmd-4821', plate_state: 'nc' }, 2), []);
-
-  assert.equal(PLACEMENT_PHOTO.missing, 'wide photo of the boot on the car');
-  assert.equal(PLACEMENT_PHOTO.label, 'Wide photo of the boot on the car');
-  assert.deepEqual(stepMissing(f, 3, {}), ['wide photo of the boot on the car']);
-  assert.deepEqual(stepMissing({ ...f, photo_path: PHOTO }, 3, {}), []);
-  assert.deepEqual(stepMissing({ ...f, photo_path: PHOTO, boot_number: '7' }, 3, {}), []);
+  assert.equal(f.stage, 'form');
   assert.equal('boot_id' in f, false);
+  assert.deepEqual(placementMissing(f, { properties: [] }),
+    ['a property assigned to you (ask LotLogic)', 'photo of the plate', 'photo of the boot on the car']);
+  assert.deepEqual(placementMissing(f, { properties: [{ id: 'p1' }] }), ['property', 'photo of the plate', 'photo of the boot on the car']);
+  const both = { ...f, property_id: 'p1', plate_photo_path: PLATE_SHOT, photo_path: PHOTO };
+  assert.deepEqual(placementMissing(both, { properties: [{ id: 'p1' }] }), ['plate']);           // not read, not typed
+  assert.deepEqual(placementMissing({ ...both, plate: 'kmd-4821', plate_state: '' }, { properties: [{ id: 'p1' }] }), ['plate state']);
+  assert.deepEqual(placementMissing({ ...both, plate: 'kmd-4821' }, { properties: [{ id: 'p1' }] }), []);
+  assert.equal(PLATE_PHOTO.label, 'Photo of the plate');
+  assert.equal(PLACEMENT_PHOTO.label, 'Boot on the car, sticker on the window');
 
-  assert.deepEqual(stepMissing(f, 4), ['your full name', 'signature']);
-  assert.deepEqual(stepMissing(signPlacement({ ...f, signed_name: 'Dana Reyes' }, PNG), 4), []);
+  assert.deepEqual(signMissing(f), ['your full name', 'signature']);
+  assert.deepEqual(signMissing(signPlacement({ ...f, signed_name: 'Dana Reyes' }, PNG)), []);
+});
+
+test('applyPlateRead: the plate, state and car from the photo; what was not read is kept; the read plate remembered', () => {
+  const f = { ...newPlacement(), plate_photo_path: PLATE_SHOT };
+  const r = applyPlateRead(f, { plate: 'kmd4821', state: 'sc', make: 'Toyota', model: 'Camry', color: 'White' });
+  assert.deepEqual([r.plate, r.plate_state, r.make, r.model, r.color, r.plate_read], ['KMD4821', 'SC', 'Toyota', 'Camry', 'White', 'KMD4821']);
+  assert.equal(vehicleLine(r), 'White Toyota Camry');
+  const none = applyPlateRead({ ...f, plate: 'X12' }, { plate: null, state: null, make: null, model: null, color: null });
+  assert.deepEqual([none.plate, none.plate_state, none.plate_read], ['X12', 'NC', '']);
+  assert.equal(applyPlateRead(f, null).plate_read, '');
+  assert.equal(vehicleLine(f), '');
 });
 
 // ── an enforcement pause (boot-portal GET /properties: paused_until per property, pauses_unknown) ──
 const PAUSED = { id: 'p1', name: 'Mayfield Memorial Apartments', paused_until: '2026-11-21T23:00:00+00:00' };
 
-test('stepMissing: a paused property does not stop the steps; the server decides at Sign and place (a pre-pause text stands)', () => {
+test('placementMissing: a paused property does not stop the page; the server decides at Sign and place (a pre-pause text stands)', () => {
   // spec Part 3: a car LotLogic texted the drivers to boot before the pause
   // started may still be booted (boot-portal pause_gate.ts dispatchedBeforePause).
   // This screen cannot see those texts, so it warns and lets the agent go on.
-  const f = { ...newPlacement(), property_id: 'p1' };
-  assert.deepEqual(stepMissing(f, 1, { properties: [PAUSED] }), []);
-  const signed = signPlacement({ ...f, signed_name: 'Dana Reyes' }, PNG);
-  assert.deepEqual(stepMissing(signed, 4, { properties: [PAUSED] }), []);
-  // The step's own needs still count at a paused property.
-  assert.deepEqual(stepMissing({ ...f, plate: '' }, 2, { properties: [PAUSED] }), ['plate']);
-  assert.deepEqual(stepMissing(f, 1, { properties: [{ ...PAUSED, paused_until: null }] }), []);
+  const f = { ...newPlacement(), property_id: 'p1', plate: 'KMD4821', plate_photo_path: PLATE_SHOT, photo_path: PHOTO };
+  assert.deepEqual(placementMissing(f, { properties: [PAUSED] }), []);
+  // The page's own needs still count at a paused property.
+  assert.deepEqual(placementMissing({ ...f, plate: '' }, { properties: [PAUSED] }), ['plate']);
+  assert.deepEqual(placementMissing(f, { properties: [{ ...PAUSED, paused_until: null }] }), []);
   // The pauses could not be read: the server decides at Sign and place, so the agent may go on.
-  assert.deepEqual(stepMissing(f, 1, { properties: [{ id: 'p1' }], pausesUnknown: true }), []);
-  for (const step of [1, 2, 3, 4]) {
-    assert.ok(!stepMissing(f, step, { properties: [PAUSED] }).some((w) => /paused/.test(w)), `step ${step} names no pause`);
-  }
+  assert.deepEqual(placementMissing(f, { properties: [{ id: 'p1' }], pausesUnknown: true }), []);
+  assert.deepEqual(signMissing(signPlacement({ ...f, signed_name: 'Dana Reyes' }, PNG)), []);
 });
 
 test('bootPauseNotice: blue "do not boot" with the pre-pause exception for a paused property, a neutral line when unknown, nothing otherwise', () => {
@@ -138,14 +157,15 @@ test('signature: any edit after signing clears it; an unchanged value or the ste
   const signed = signPlacement({ ...newPlacement(), plate: 'KMD4821', signed_name: 'Dana Reyes', photo_path: PHOTO }, PNG, '2026-11-16T15:00:00Z');
   assert.equal(signed.signature, PNG);
   for (const [k, v] of [['plate', 'KMD4822'], ['plate_state', 'SC'], ['make', 'Kia'], ['model', 'Rio'], ['color', 'Red'], ['spot', 'Row 2'],
-    ['notes', 'x'], ['property_id', 'p2'], ['boot_number', '9'], ['photo_path', 'boot-photos/new.jpg'], ['signed_name', 'Dana R']]) {
+    ['notes', 'x'], ['property_id', 'p2'], ['boot_number', '9'], ['photo_path', 'boot-photos/new.jpg'], ['plate_photo_path', 'boot-photos/p.jpg'],
+    ['signed_name', 'Dana R']]) {
     const e = editPlacement(signed, k, v);
     assert.equal(e.signature, null, `${k} should clear the signature`);
     assert.equal(e.signed_at, null);
     assert.equal(e.resign, true);
   }
   assert.equal(editPlacement(signed, 'plate', 'KMD4821').signature, PNG);   // same value
-  assert.equal(editPlacement(signed, 'step', 3).signature, PNG);            // moving between steps
+  assert.equal(editPlacement(signed, 'stage', 'form').signature, PNG);      // back to the photos
   // typing the boot number keeps the photo
   assert.equal(editPlacement(signed, 'boot_number', '9').photo_path, PHOTO);
   // signing again clears the "sign again" hint
@@ -164,11 +184,12 @@ test('attestation: the sentence boot-portal writes, Charlotte time, "boot No. n"
   assert.match(attestation('', '', '', ''), /^I, \[your name\], placed a boot on the vehicle with plate \[plate\] on /);
 });
 
-test('lockBody: the POST /lock fields, no boot id, the boot number if typed, one photo, location carried in notes', () => {
+test('lockBody: the POST /lock fields, no boot id, the boot number if typed, both photos and the read plate, location carried in notes', () => {
   const f = { ...newPlacement(), boot_number: ' 7 ', property_id: 'p1', plate: 'kmd-4821', plate_state: 'nc', make: 'Nissan', model: 'Altima', color: '',
-    spot: 'Building C, row 2', notes: 'Hazards on', photo_path: PHOTO, photo_preview: 'blob:x', signed_name: ' Dana Reyes ' };
+    spot: 'Building C, row 2', notes: 'Hazards on', photo_path: PHOTO, photo_preview: 'blob:x', plate_photo_path: PLATE_SHOT, plate_read: 'KMD4827',
+    signed_name: ' Dana Reyes ' };
   assert.deepEqual(lockBody(f, 'boot-photos/x/b1/sig-1.png', { lat: 35.2, lon: -80.8, accuracy_m: 12 }), {
-    plate_text: 'KMD4821', plate_state: 'NC', property_id: 'p1', boot_number: '7', photo_path: PHOTO,
+    plate_text: 'KMD4821', plate_state: 'NC', property_id: 'p1', boot_number: '7', plate_photo_path: PLATE_SHOT, plate_read: 'KMD4827', photo_path: PHOTO,
     signature_path: 'boot-photos/x/b1/sig-1.png', signed_name: 'Dana Reyes', vehicle_make: 'Nissan', vehicle_model: 'Altima',
     vehicle_color: undefined, notes: 'Location: Building C, row 2\nHazards on', lat: 35.2, lon: -80.8, accuracy_m: 12,
   });
@@ -214,4 +235,27 @@ test('cashReleaseText: word for word what _shared/release.ts writes, with its ve
     'I, Jane Doe, paid $250.00 in cash to Sam Lee of LotLogic on 12/11/2026, 3:05 PM to have the boot' + tail,
   );
   assert.match(cashReleaseText({}), /^I, \[motorist name\], paid \$0\.00 in cash to \[agent\] of LotLogic on .* to have the boot removed from the vehicle with plate \[plate\]\./);
+});
+
+test('removal note: time, amount collected and tow dispatched are required; the note is optional', () => {
+  const now = new Date(2026, 11, 24, 21, 30);
+  assert.deepEqual(removalMissing({ time: '', collected: '', tow: '' }),
+    ['the time the boot came off', 'how much was collected ($0 if nothing)', 'whether a tow was dispatched']);
+  assert.deepEqual(removalMissing({ time: '21:10', collected: '0', tow: 'no' }), []);
+  assert.equal(hhmmNow(now), '21:30');
+  assert.equal(removalTimeIso('21:10', now), new Date(2026, 11, 24, 21, 10).toISOString());
+  assert.equal(removalTimeIso('23:50', now), new Date(2026, 11, 23, 23, 50).toISOString()); // later than now: yesterday
+  assert.equal(removalTimeIso('25:00', now), null);
+  assert.deepEqual(removalBody({ time: '21:10', collected: '150', tow: 'yes', note: ' towed after ' }, now), {
+    removed_at: new Date(2026, 11, 24, 21, 10).toISOString(), collected_cents: 15000, tow_dispatched: true, note: 'towed after',
+  });
+});
+
+test('removal note after a tow was dispatched: was the car towed? replaces the tow question', () => {
+  const now = new Date(2026, 11, 24, 21, 30);
+  assert.deepEqual(removalMissing({ time: '21:10', collected: '0', towDispatched: true, towed: '' }), ['whether the car was towed']);
+  assert.deepEqual(removalMissing({ time: '21:10', collected: '0', towDispatched: true, towed: 'no' }), []);
+  assert.deepEqual(removalBody({ time: '21:10', collected: '250', towDispatched: true, towed: 'no', note: '' }, now), {
+    removed_at: new Date(2026, 11, 24, 21, 10).toISOString(), collected_cents: 25000, note: '', towed: false,
+  });
 });

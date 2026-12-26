@@ -41,11 +41,15 @@ function fake() {
       if (req.method() === 'GET') {
         const q = new URL(req.url()).searchParams;
         s.calls.push({ action: 'get', body: Object.fromEntries(q) });
-        return q.get('plate') === PLATE || q.get('d') === ID ? reply(200, view()) : reply(404, { ok: false, error: 'not_found' });
+        // as boot-pay: by id, the typed plate must still match the booted car's
+        if (q.get('d')) return q.get('d') !== ID ? reply(404, { ok: false, error: 'not_found' })
+          : q.get('plate') === PLATE ? reply(200, view()) : reply(404, { ok: false, error: 'plate_mismatch' });
+        return q.get('plate') === PLATE ? reply(200, view()) : reply(404, { ok: false, error: 'not_found' });
       }
       const body = req.postDataJSON();
       s.calls.push({ action: body.action, body });
       if (body.action === 'checkout') {
+        if (body.plate !== PLATE) return reply(404, { ok: false, error: 'plate_mismatch' });
         if (body.agree !== true) return reply(409, { ok: false, error: 'terms_required' });
         return reply(200, { ok: true, checkout_url: `${origin}/?d=${ID}&paid=1` });
       }
@@ -80,7 +84,7 @@ test('plate typed in, Terms ticked, paid, agent on the way, removed', async ({ p
   // Pay: Square sends them back with paid=1; the page confirms, then follows the placement.
   await pay.click();
   const checkout = s.calls.find((c) => c.action === 'checkout')!;
-  expect(checkout.body).toMatchObject({ d: ID, agree: true });
+  expect(checkout.body).toMatchObject({ d: ID, plate: PLATE, agree: true });
   await expect(page.getByText('Checking your payment…')).toBeVisible();
   s.paid = true; s.status = 'release_authorized';
   await expect(page.getByText('An agent is on the way')).toBeVisible({ timeout: 12_000 });
@@ -88,9 +92,30 @@ test('plate typed in, Terms ticked, paid, agent on the way, removed', async ({ p
   await expect(page.getByText('The boot has been removed')).toBeVisible({ timeout: 12_000 });
 });
 
-test('coming back with ?d= opens the car directly; an unknown plate says so', async ({ page }) => {
-  const { install } = fake(); await install(page);
+test("the agent's pay QR (?d=) still asks for the plate, and a plate that is not the booted car's is refused", async ({ page }) => {
+  const { s, install } = fake(); await install(page);
   await page.goto(`${origin}/?d=${ID}`);
+  await expect(page.getByText('Enter the plate of your car to continue, letters and numbers only.')).toBeVisible();
+  await expect(page.getByText('Pay to release the boot')).toHaveCount(0);
+  expect(s.calls).toHaveLength(0);                                          // nothing about the car before the plate
+  await page.getByLabel('LICENSE PLATE').fill('ABC123');
+  await page.getByRole('button', { name: 'Find my vehicle' }).click();
+  await expect(page.getByRole('alert').first()).toHaveText("That plate doesn't match the booted car. Check the plate and try again.");
+  await page.getByLabel('LICENSE PLATE').fill(PLATE);
+  await page.getByRole('button', { name: 'Find my vehicle' }).click();
+  await expect(page.getByText('Pay to release the boot')).toBeVisible();
+  expect(s.calls.at(-1)!.body).toMatchObject({ d: ID, plate: PLATE });
+  // a reload in the same tab keeps the car without asking again (the plate is kept in the tab, not the URL)
+  await page.reload();
+  await expect(page.getByText('Pay to release the boot')).toBeVisible();
+  await expect(page).toHaveURL(`${origin}/?d=${ID}`);
+});
+
+test('an unknown plate says so', async ({ page }) => {
+  const { install } = fake(); await install(page);
+  await page.goto(origin);
+  await page.getByLabel('LICENSE PLATE').fill(PLATE);
+  await page.getByRole('button', { name: 'Find my vehicle' }).click();
   await expect(page.getByText('Pay to release the boot')).toBeVisible();
   await page.getByRole('button', { name: 'Wrong vehicle? Enter another plate' }).click();
   await page.getByLabel('LICENSE PLATE').fill('NOPE99');
@@ -100,7 +125,9 @@ test('coming back with ?d= opens the car directly; an unknown plate says so', as
 
 test('unticking the box turns Pay now off again', async ({ page }) => {
   const { install } = fake(); await install(page);
-  await page.goto(`${origin}/?d=${ID}`);
+  await page.goto(origin);
+  await page.getByLabel('LICENSE PLATE').fill(PLATE);
+  await page.getByRole('button', { name: 'Find my vehicle' }).click();
   const box = page.getByLabel('I agree to the Terms and Services.'); const pay = page.getByRole('button', { name: 'Pay now' });
   await box.check(); await expect(pay).toBeEnabled();
   await box.uncheck(); await expect(pay).toBeDisabled();

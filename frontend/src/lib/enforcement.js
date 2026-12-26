@@ -118,6 +118,25 @@ export async function uploadPlacementFile(blob, kind, deploymentId = null) {
   return photo_path;
 }
 
+/**
+ * A phone photo made small enough to send to the plate reader quickly over 4G: the long side at most `max` px, as a
+ * JPEG. The file itself when it is small already or the browser cannot draw it.
+ */
+export async function shrinkPhoto(file, max = 1600) {
+  try {
+    const bmp = await createImageBitmap(file);
+    const k = Math.min(1, max / Math.max(bmp.width, bmp.height));
+    if (k === 1 && file.size < 1.5e6) return file;
+    const c = document.createElement('canvas');
+    c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.88));
+    return blob || file;
+  } catch {
+    return file;
+  }
+}
+
 /** A data: URL (the signature pad) as a Blob. */
 export function dataUrlToBlob(url) {
   const [head, b64] = String(url).split(',');
@@ -167,6 +186,29 @@ export function paymentFlags(row) {
 
 /** Square statuses that are money that never arrived; they are listed but never counted. */
 export const UNCOLLECTED = new Set(['FAILED', 'CANCELED']);
+
+/** A row that never brought money in: a declined or canceled card, or a $0 Square entry. Hidden unless asked for. */
+export function isNoMoney(row) {
+  if (row?.cash) return false;
+  if (row?.square) return UNCOLLECTED.has(row.square.status) || !(Number(row.square.amount_cents) > 0);
+  return !(Number(row?.placement?.paid_amount_cents) > 0);
+}
+
+/**
+ * The three numbers the Payments tab leads with: every completed card payment in Square (tied to a boot or not, less
+ * refunds), the cash agents took, and the two together. `card` and `cash` count rows; `hidden` the no-money rows.
+ */
+export function moneySplit(rows) {
+  const list = Array.isArray(rows) ? rows : [];
+  const card = list.filter(r => r.square && !isNoMoney(r));
+  const cash = list.filter(r => r.cash && !isNoMoney(r));
+  const cardCents = card.reduce((a, r) => a + (Number(r.square.amount_cents) || 0) - (Number(r.square.refunded_cents) || 0), 0);
+  const cashCents = cash.reduce((a, r) => a + (Number(r.placement?.paid_amount_cents) || 0), 0);
+  return {
+    cardCents, cashCents, totalCents: cardCents + cashCents,
+    card: card.length, cash: cash.length, hidden: list.filter(isNoMoney).length,
+  };
+}
 
 /** Totals over the payment rows: collected boot payments only, Square's numbers where Square has them. */
 export function paymentsSummary(rows) {

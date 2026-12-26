@@ -130,7 +130,7 @@ function world() {
       : { _token: JWT, _role: 'owner', id: 'o1', email: 'gabriel@lotlogicparking.com', name: 'Gabe', is_platform_admin: true, is_admin: true, email_verified: true, _ts: Date.now() };
     await page.addInitScript(([s, tab]) => {
       if (!sessionStorage.getItem('seeded')) {
-        localStorage.setItem('lotlogic_session', s); localStorage.setItem('lotlogic_tab', tab); sessionStorage.setItem('seeded', '1');
+        localStorage.setItem('lotlogic_session', s); localStorage.setItem('lotlogic_tab', tab); localStorage.setItem('lotlogic_enf_tab', 'requests'); sessionStorage.setItem('seeded', '1');
       }
     }, [JSON.stringify(session), as === 'agent' ? 'lots' : 'enforcement']);
     await page.route(/fonts\.(googleapis|gstatic)\.com/, (r) => r.abort());

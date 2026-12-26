@@ -10,19 +10,37 @@
 //   GET  /boot-portal/placements                                -> boots on cars now, and those taken off in the last 24 h
 //   GET  /boot-portal/placement?id=                             -> one placement, with the evidence
 //   GET  /boot-portal/properties                                -> properties I can boot at
-//   POST /boot-portal/photo-url    {content_type, kind, deployment_id?} -> signed upload URL. kind lock | signature: for a
-//                                   new placement (no deployment_id); motorist | emergency: for an existing one
-//   POST /boot-portal/lock         {plate_text, plate_state?, property_id?, boot_number?, photo_path, signature_path,
-//                                   signed_name, vehicle_*?, lat?, lon?, accuracy_m?, notes?}  -> place a boot: one wide
-//                                   photo of the boot on the car, the plate typed in, the agent's signed attestation, and
-//                                   the number on the boot if they typed it. One open placement per plate.
+//   POST /boot-portal/photo-url    {content_type, kind, deployment_id?} -> signed upload URL. kind plate | lock | signature:
+//                                   for a new placement (no deployment_id); motorist | emergency: for an existing one
+//   POST /boot-portal/read-plate   {photo_path}  -> the plate photo read by Plate Recognizer (plate_read.ts): {read: {plate,
+//                                   state, make, model, color}}, all null when nothing could be read (the agent types it)
+//   POST /boot-portal/lock         {plate_text, plate_state?, property_id?, boot_number?, plate_photo_path?, plate_read?,
+//                                   photo_path, signature_path, signed_name, vehicle_*?, lat?, lon?, accuracy_m?, notes?}
+//                                   -> place a boot: the photo of the plate, one wide photo of the boot on the car with the
+//                                   the plate (read from the photo, checked by the agent), the
+//                                   agent's signed attestation, and the number on the boot if they typed it. One open
+//                                   placement per plate.
 //   POST /boot-portal/unlock       {deployment_id, waive: true, note}  -> admin/dispatch: release without payment
 //   POST /boot-portal/cash         {deployment_id, amount_cents, motorist_name, signature_path, lat?, lon?, accuracy_m?}
 //                                   -> any agent of the company: the motorist paid them in cash and signed the release
 //                                   (_shared/release.ts) on their phone; releases the placement (release_reason cash)
+//   GET  /boot-portal/card-recent                              -> card payments on LotLogic's Square in the last 3 h not yet
+//                                   tied to a boot, newest first (card.ts): the agent picks one if Square didn't send it back
+//   POST /boot-portal/card         {deployment_id, transaction_id? | payment_id?, motorist_name, signature_path, lat?, lon?,
+//                                   accuracy_m?} -> any agent of the company: the agent charged the motorist's card on
+//                                   LotLogic's Square app (Tap to Pay); the payment is looked up in Square, must be
+//                                   completed and unclaimed, and its amount is what is recorded (release_reason paid)
+//   POST /boot-portal/fee          {deployment_id, amount_cents} -> any agent of the company: what the boot's pay QR (the
+//                                   pay page for this one placement) charges; any amount above zero
 //   POST /boot-portal/emergency    {deployment_id, reason, explanation, photo_path?, lat?, lon?, accuracy_m?}
 //                                   -> any signed-in user: release now, paid or not; logged permanently for review
-//   POST /boot-portal/removed      {deployment_id, lat?, lon?, accuracy_m?}  -> the agent took the released boot off
+//   GET  /boot-portal/tow-requests -> a tow company's boot tow requests at the properties it tows for (open ones, and
+//                                  ones cancelled in the last 6 h), with confirm / ETA state. Any signed-in member.
+//   POST /boot-portal/tow-confirm  {deployment_id} -> the tow company confirms from its portal (same as texting YES)
+//   POST /boot-portal/tow          {deployment_id}  -> texts the property's tow company the boot's details (any agent;
+//                                  once per boot, while it is on the car and unpaid)
+//   POST /boot-portal/removed      {deployment_id, removed_at, collected_cents, tow_dispatched, note?, lat?, lon?, accuracy_m?}
+//                                  -> the agent took the released boot off (time, amount collected and tow required)
 //   GET  /boot-portal/payments     LotLogic admins: every Square payment since PAYMENTS_LOG_START (2026-11-15) joined
 //                                   to its boot placement, plus cash taken by agents, with the placement GPS matched
 //                                   to the nearest property (payments.ts); ?days= narrows it to the last n days
@@ -47,9 +65,12 @@
 import bcrypt from "npm:bcryptjs@2.4.3";
 import type { SupabaseClient } from "npm:@supabase/supabase-js@2.45.4";
 import { admin, bytesToHex, CORS, HttpError, json, PHOTO_BUCKET } from "../_shared/boot.ts";
-import { cashReleaseText } from "../_shared/release.ts";
+import { agentCardReleaseText, cashReleaseText } from "../_shared/release.ts";
 import { attestation, bootNumber, OPEN, openCheck, removeCheck } from "./keyed.ts";
 import { cashBody } from "./cash.ts";
+import { removalBody, removalLine } from "./removal.ts";
+import { ETA_TOKEN_TTL_MS, etaMinutes, newEtaToken, sendSms, towCancelText, towRef, towState, towText, validLatLon } from "./tow.ts";
+import { cardBody, checkCardPayment, feeAmount, paymentIdFromOrder, unclaimedCardPayments } from "./card.ts";
 import { adminEmails, adminFromAuthMe, DEFAULT_DASHBOARD_API, looksLikeJwt, memberFromAuthMe } from "./admin.ts";
 import { addAgent, isLotLogicAgent, listAgents, removeAgent, resendAgent, supabaseStore, type TeamCall } from "./agents.ts";
 import { joinSquare, logSince, matchProperty, placementPoint, squareDashboardUrl, squareFeeCents, type PropertyPoint, type SquarePayment } from "./payments.ts";
@@ -58,6 +79,7 @@ import { refuseIfPaused } from "./lock_pause.ts";
 import { cameraPass } from "./cameras.ts";
 import { dntNote, dntPlate, refuseIfDoNotTow, type DntReads } from "./do_not_tow.ts";
 import { readPauses } from "../_shared/pause.ts";
+import { NO_READ, readPlate } from "./plate_read.ts";
 
 const SESSION_H = 12;
 // bcrypt of a random string: compared against when the email is unknown, so timing doesn't reveal accounts.
@@ -69,6 +91,7 @@ type Me = {
 };
 const ADMIN_EMAILS = adminEmails(Deno.env.get("BOOT_ADMIN_EMAILS"));
 const DASHBOARD_API = (Deno.env.get("LOTLOGIC_API_URL") ?? DEFAULT_DASHBOARD_API).replace(/\/+$/, "");
+const PR_TOKEN = Deno.env.get("PLATE_RECOGNIZER_TOKEN") ?? "";
 /** Who did it, for the audit details: the admin's email when there is no member id to point at. */
 const by = (me: Me) => (me.lotlogic ? { admin_email: me.email } : {});
 
@@ -79,16 +102,20 @@ Deno.serve(async (req) => {
   const route = url.pathname.split("/").filter(Boolean).pop();
   try {
     if (route === "login" && req.method === "POST") return json(await login(db, req));
+    // The tow truck's location link (no login: the token in the link is the key). See towEta.
+    if (route === "tow-eta") return json(await towEta(db, req, url));
     const { me, tokenHash, dashToken } = await requireSession(db, req);
     if (req.method === "GET") {
       if (route === "me") return json({ ok: true, me });
       if (route === "agents") return json(await listAgents(supabaseStore(db), me));
       if (route === "placements") return json(await listPlacements(db, me));
       if (route === "placement") return json(await placementDetail(db, me, url.searchParams.get("id")));
+      if (route === "tow-requests") return json(await towRequests(db, me));
       if (route === "properties") return json(annotatePauses(await listProperties(db, me), await readPauses(db, new Date())));
       if (route === "payments") return json(await payments(db, me, url));
-      if (route === "camera-pass") return json(await cameraPassFor(me));
+      if (route === "camera-pass") return json(await cameraPassFor(db, me));
       if (route === "do-not-tow") return json(await listDoNotTow(db, me, url.searchParams.get("property_id")));
+      if (route === "card-recent") return json(await cardRecent(db, me));
       if (route === "strip-malls") return json(await listStripMalls(db, me));
     }
     if (req.method === "POST") {
@@ -98,11 +125,16 @@ Deno.serve(async (req) => {
         return json({ ok: true });
       }
       if (route === "photo-url") return json(await photoUrl(db, me, body));
+      if (route === "read-plate") return json(await readPlatePhoto(db, me, body));
       if (route === "lock") return json(await lock(db, me, body));
       if (route === "unlock") return json(await unlock(db, me, body));
       if (route === "cash") return json(await cash(db, me, body));
+      if (route === "card") return json(await card(db, me, body));
+      if (route === "fee") return json(await setFee(db, me, body));
       if (route === "emergency") return json(await emergency(db, me, body, req));
       if (route === "removed") return json(await removed(db, me, body));
+      if (route === "tow") return json(await dispatchTow(db, me, body));
+      if (route === "tow-confirm") return json(await confirmTow(db, me, body));
       if (route === "agent-add") return json(await addAgent(supabaseStore(db), teamCall(dashToken), me, body));
       if (route === "agent-resend") return json(await resendAgent(supabaseStore(db), teamCall(dashToken), me, body));
       if (route === "agent-remove") return json(await removeAgent(supabaseStore(db), teamCall(dashToken), me, body));
@@ -241,13 +273,27 @@ async function placingPartner(db: SupabaseClient, me: Me): Promise<string> {
 }
 
 /** A short-lived pass for the PTZ camera runner: LotLogic's admins and agents only. */
-async function cameraPassFor(me: Me) {
+/** The property ids a tow company's member may see (properties.tow_company_id = their company). */
+async function towCompanyPropertyIds(db: SupabaseClient, me: Me): Promise<string[]> {
+  const { data, error } = await db.from("properties").select("id").eq("tow_company_id", me.partner_id).is("archived_at", null);
+  if (error) throw error;
+  return (data ?? []).map((p) => p.id);
+}
+
+async function cameraPassFor(db: SupabaseClient, me: Me) {
+  const env = { url: Deno.env.get("CAMERA_RUNNER_URL"), secret: Deno.env.get("CAMERA_RUNNER_SECRET") };
   if (!me.lotlogic && !isLotLogicAgent(me)) {
-    throw new HttpError(403, "not_allowed", "The cameras are for LotLogic's team.");
+    // A tow company: only its properties' cameras, and only once the runner enforces `props` (see cameras.ts).
+    if (Deno.env.get("CAMERA_PASS_TOW_COMPANIES") !== "true") {
+      throw new HttpError(403, "tow_cameras_off", "Live cameras for your properties aren't switched on yet. LotLogic will let you know.");
+    }
+    const props = await towCompanyPropertyIds(db, me);
+    if (!props.length) throw new HttpError(403, "not_allowed", "No properties are assigned to your company.");
+    const pass = await cameraPass(`tow:${me.member_id}`, env, Date.now(), props);
+    if (!pass) throw new HttpError(503, "cameras_not_set_up", "The cameras aren't connected yet.");
+    return { ok: true, ...pass };
   }
-  const pass = await cameraPass(me.member_id ? `member:${me.member_id}` : `admin:${me.email}`, {
-    url: Deno.env.get("CAMERA_RUNNER_URL"), secret: Deno.env.get("CAMERA_RUNNER_SECRET"),
-  });
+  const pass = await cameraPass(me.member_id ? `member:${me.member_id}` : `admin:${me.email}`, env);
   if (!pass) throw new HttpError(503, "cameras_not_set_up", "The cameras aren't connected yet.");
   return { ok: true, ...pass };
 }
@@ -274,7 +320,14 @@ function dntReads(db: SupabaseClient): DntReads {
  * watches every strip mall's cameras, whatever properties they are assigned to).
  */
 async function listStripMalls(db: SupabaseClient, me: Me) {
-  if (!me.lotlogic && !isLotLogicAgent(me)) throw new HttpError(403, "not_allowed", "The cameras are for LotLogic's team.");
+  if (!me.lotlogic && !isLotLogicAgent(me)) {
+    // A tow company: the properties it tows for (its Cameras tab).
+    const ids = await towCompanyPropertyIds(db, me);
+    if (!ids.length) return { ok: true, properties: [] };
+    const { data, error } = await db.from("properties").select("id, name, address").in("id", ids).order("name");
+    if (error) throw error;
+    return { ok: true, properties: data ?? [] };
+  }
   const { data, error } = await db.from("properties").select("id, name, address")
     .eq("is_strip_mall", true).is("archived_at", null).order("name");
   if (error) throw error;
@@ -352,15 +405,25 @@ async function listPlacements(db: SupabaseClient, me: Me) {
 
 async function placementDetail(db: SupabaseClient, me: Me, id: string | null) {
   const dep = await myPlacement(db, me, id);
-  const [photo_url, signature_url, motorist_signature_url] = await Promise.all([
-    signedRead(db, dep.lock_photo_url), signedRead(db, dep.driver_signature_path), signedRead(db, dep.motorist_release_signature_path),
+  const [photo_url, plate_photo_url, signature_url, motorist_signature_url] = await Promise.all([
+    signedRead(db, dep.lock_photo_url), signedRead(db, dep.plate_photo_path), signedRead(db, dep.driver_signature_path),
+    signedRead(db, dep.motorist_release_signature_path),
   ]);
   let cash_received_by_name: string | null = null;
   if (dep.cash_received_by) {
     cash_received_by_name = (await db.from("partner_members").select("name").eq("id", dep.cash_received_by).maybeSingle()).data?.name ?? null;
   }
   let property: string | null = null;
-  if (dep.property_id) property = (await db.from("properties").select("name").eq("id", dep.property_id).maybeSingle()).data?.name ?? null;
+  let tow_company: string | null = null;
+  if (dep.property_id) {
+    const p = (await db.from("properties").select("name, tow_company_id").eq("id", dep.property_id).maybeSingle()).data;
+    property = p?.name ?? null;
+    if (p?.tow_company_id) tow_company = (await db.from("enforcement_partners").select("company_name").eq("id", p.tow_company_id).maybeSingle()).data?.company_name ?? null;
+  }
+  const towEvents = (action: string) => db.from("boot_events").select("server_ts, details").eq("deployment_id", dep.id).eq("action", action)
+    .order("server_ts", { ascending: false }).limit(1);
+  const [dispatched, confirmed, etas] = await Promise.all([towEvents("tow_dispatched"), towEvents("tow_confirmed"), towEvents("tow_eta")]);
+  const tow = towState(dispatched.data, confirmed.data, etas.data);
   const point = placementPoint(dep);
   const geo = point ? matchProperty(point.lat, point.lon, await propertyPoints(db)) : null;
   return {
@@ -370,7 +433,7 @@ async function placementDetail(db: SupabaseClient, me: Me, id: string | null) {
       property, property_id: dep.property_id, vehicle: vehicleOf(dep),
       fee_cents: dep.fee_cents, applied_at: dep.applied_at ?? dep.created_at, lock_confirmed_at: dep.lock_confirmed_at,
       paid_at: dep.paid_at, paid_amount_cents: dep.paid_amount_cents, release_reason: dep.release_reason,
-      released_at: dep.released_at, unlocked_at: dep.unlocked_at, cancelled_at: dep.cancelled_at, notes: dep.notes, photo_url,
+      released_at: dep.released_at, unlocked_at: dep.unlocked_at, cancelled_at: dep.cancelled_at, notes: dep.notes, photo_url, plate_photo_url,
       driver_signed_name: dep.driver_signed_name, driver_signed_at: dep.driver_signed_at, driver_attestation: dep.driver_attestation,
       signature_url, cash_received_by: cash_received_by_name, motorist_release_name: dep.motorist_release_name ?? null,
       motorist_release_at: dep.motorist_release_at ?? null, motorist_release_text: dep.motorist_release_text ?? null,
@@ -379,7 +442,7 @@ async function placementDetail(db: SupabaseClient, me: Me, id: string | null) {
       emergency_reason_label: dep.emergency_reason ? EMERGENCY_REASONS[dep.emergency_reason] ?? dep.emergency_reason : null,
       emergency_explanation: dep.emergency_explanation,
       gps: point ? { ...point, accuracy_m: dep.lock_accuracy_m ?? null } : null,
-      geo,
+      geo, tow, tow_company,
     },
     emergency_reasons: EMERGENCY_REASONS,
   };
@@ -419,11 +482,12 @@ async function listProperties(db: SupabaseClient, me: Me) {
 }
 
 // ---------------------------------------------------------------- photo
-// The kind asked for -> the file-name prefix checkUpload later insists on. lock: the wide photo of the boot on the car;
-// sig: the agent's signature (both before the placement exists, so under <partner>/placing/); msig: the motorist's
-// (cash release); emergency: an emergency release (both under <partner>/<placement id>/).
-type UploadKind = "lock" | "sig" | "msig" | "emergency";
-const UPLOAD_KIND: Record<string, UploadKind> = { lock: "lock", signature: "sig", motorist: "msig", emergency: "emergency" };
+// The kind asked for -> the file-name prefix checkUpload later insists on. plate: the photo of the plate; lock: the wide
+// photo of the boot on the car; sig: the agent's signature (all three before the placement exists, so under
+// <partner>/placing/); msig: the motorist's (cash release); emergency: an emergency release (both under
+// <partner>/<placement id>/).
+type UploadKind = "plate" | "lock" | "sig" | "msig" | "emergency";
+const UPLOAD_KIND: Record<string, UploadKind> = { plate: "plate", lock: "lock", signature: "sig", motorist: "msig", emergency: "emergency" };
 const PLACING = "placing";
 async function photoUrl(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
   const type = str(body.content_type, 40) ?? "image/jpeg";
@@ -432,7 +496,7 @@ async function photoUrl(db: SupabaseClient, me: Me, body: Record<string, unknown
   const kind = UPLOAD_KIND[typeof body.kind === "string" ? body.kind : ""] ?? "lock";
   if ((kind === "sig" || kind === "msig") && type !== "image/png") throw new HttpError(400, "bad_signature_type", "The signature must be a PNG.");
   let folder: string;
-  if (kind === "lock" || kind === "sig") {
+  if (kind === "plate" || kind === "lock" || kind === "sig") {
     folder = `${await placingPartner(db, me)}/${PLACING}`;
   } else {
     const dep = await myPlacement(db, me, body.deployment_id);
@@ -454,6 +518,26 @@ async function checkUpload(db: SupabaseClient, folder: string, path: string | nu
   return !!objs?.some((o) => o.name === name);
 }
 
+// ---------------------------------------------------------------- read the plate photo
+// The agent photographs the plate instead of typing it (plate_read.ts). A reader that is down or finds nothing is not
+// an error: the screen asks the agent to type the plate.
+async function readPlatePhoto(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
+  const folder = `${await placingPartner(db, me)}/${PLACING}`;
+  const photo = str(body.photo_path, 300);
+  if (!(await checkUpload(db, folder, photo, "plate"))) {
+    throw new HttpError(400, "photo_required", "Take the photo of the plate first (or it didn't finish uploading).");
+  }
+  if (!PR_TOKEN) return { ok: true, read: NO_READ };
+  const { data: image } = await db.storage.from(PHOTO_BUCKET).download(photo!.slice(PHOTO_BUCKET.length + 1));
+  if (!image) return { ok: true, read: NO_READ };
+  try {
+    return { ok: true, read: await readPlate(image, { token: PR_TOKEN }) };
+  } catch (e) {
+    console.error("read-plate", e);
+    return { ok: true, read: NO_READ };
+  }
+}
+
 // ---------------------------------------------------------------- place a boot on a car
 async function lock(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
   const partnerId = await placingPartner(db, me);
@@ -462,12 +546,17 @@ async function lock(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
   const number = bootNumber(body.boot_number);
   const photo = str(body.photo_path, 300);
   const sig = str(body.signature_path, 300);
+  const platePhoto = str(body.plate_photo_path, 300);
+  const plateRead = str(body.plate_read, 12);
   const signedName = str(body.signed_name, 80);
   if (!plate) throw new HttpError(400, "plate_required", "Type the plate.");
   if (!signedName || signedName.length < 2) throw new HttpError(400, "name_required", "Type your name to sign.");
   // The evidence trail: one wide photo with the boot on the wheel and the car in view, and the agent's signature.
   const folder = `${partnerId}/${PLACING}`;
-  const [hasPhoto, hasSig] = await Promise.all([checkUpload(db, folder, photo, "lock"), checkUpload(db, folder, sig, "sig")]);
+  const [hasPhoto, hasSig, hasPlatePhoto] = await Promise.all([
+    checkUpload(db, folder, photo, "lock"), checkUpload(db, folder, sig, "sig"), platePhoto ? checkUpload(db, folder, platePhoto, "plate") : true,
+  ]);
+  if (!hasPlatePhoto) throw new HttpError(400, "plate_photo_required", "The photo of the plate didn't finish uploading. Take it again.");
   if (!hasPhoto) throw new HttpError(400, "photo_required", "Take the wide photo of the boot on the car first (or it didn't finish uploading).");
   if (!hasSig) throw new HttpError(400, "signature_required", "Sign in the box first.");
   const { data: already } = await db.from("boot_deployments").select("id").eq("plate_text", plate).in("status", OPEN).limit(1).maybeSingle();
@@ -507,7 +596,7 @@ async function lock(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
     status: "active", lock_confirmed_at: signedAt.toISOString(), applied_at: signedAt.toISOString(),
     boot_id: null, boot_number: number, partner_id: partnerId, property_id: propertyId, plate_text: plate, plate_state: plateState,
     vehicle_make: str(body.vehicle_make, 40), vehicle_model: str(body.vehicle_model, 40), vehicle_color: str(body.vehicle_color, 30),
-    lock_photo_url: photo, lock_lat: num(body.lat), lock_lon: num(body.lon), lock_accuracy_m: num(body.accuracy_m),
+    lock_photo_url: photo, plate_photo_path: platePhoto, lock_lat: num(body.lat), lock_lon: num(body.lon), lock_accuracy_m: num(body.accuracy_m),
     applied_by: me.member_id, fee_cents: fee, notes: [str(body.notes, 1000), geoNote].filter(Boolean).join("\n") || null,
     driver_signature_path: sig, driver_signed_name: signedName, driver_signed_at: signedAt.toISOString(), driver_attestation: attest,
   }).select("id").single();
@@ -518,11 +607,15 @@ async function lock(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
   await db.from("boot_events").insert({
     boot_id: null, deployment_id: dep.id, source: "server", transport: "web", action: "driver_signed", actor_member_id: me.member_id,
     lat: num(body.lat), lon: num(body.lon), gps_accuracy_m: num(body.accuracy_m), photo_url: photo,
-    details: { signed_name: signedName, attestation: attest, signature_path: sig, boot_number: number, ...by(me) },
+    details: {
+      signed_name: signedName, attestation: attest, signature_path: sig, boot_number: number, plate_photo: platePhoto,
+      // What Plate Recognizer read, when the agent changed it before signing.
+      ...(plateRead && plateRead !== plate ? { plate_read: plateRead } : {}), ...by(me),
+    },
   });
   return {
     ok: true, deployment_id: dep.id, attestation: attest,
-    message: "Signed. The boot is on the car. The motorist pays by card on the pay page (scan the QR on the boot) or in cash; then take it off and mark it removed.",
+    message: "Signed. The boot is on the car. Show the motorist your pay QR, or take their card or cash; then take it off and mark it removed.",
   };
 }
 
@@ -555,9 +648,14 @@ async function unlock(db: SupabaseClient, me: Me, body: Record<string, unknown>)
 // a card payment. A Square checkout the motorist had started stays open in Square: if it is paid as well, the payments
 // log shows both on the same placement, to be refunded.
 async function cash(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
-  // The cash is recorded against the agent who holds it (boot_deployments.cash_received_by).
-  if (!me.member_id) throw new HttpError(403, "agent_only", "Cash is recorded against the agent who took it. Sign in as that agent.");
   const dep = await myPlacement(db, me, body.deployment_id);
+  // The cash is recorded against the agent who holds it (boot_deployments.cash_received_by). A LotLogic admin on a
+  // dashboard session has no partner_members row of their own; their cash goes against the company's agent with
+  // their email (owner 2026-12-18: an admin who boots and takes cash is also an agent of the company).
+  const takerId = me.member_id ?? await adminAgentId(db, me, dep.partner_id);
+  if (!takerId) {
+    throw new HttpError(403, "agent_only", "Cash is recorded against the agent who took it. Add yourself as an agent of the company with your email, or sign in as that agent.");
+  }
   openCheck(dep);
   if (dep.status === "release_authorized") {
     throw new HttpError(409, "already_released", `The boot on ${dep.plate_text} is already released (${dep.release_reason}). Don't take cash for it.`);
@@ -575,17 +673,17 @@ async function cash(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
   const lotlogicShare = Math.round(c.amountCents * rate);
   const lat = num(body.lat), lon = num(body.lon), acc = num(body.accuracy_m);
   const { data: done, error } = await db.from("boot_deployments").update({
-    status: "release_authorized", release_reason: "cash", released_at: at.toISOString(), released_by: me.member_id,
+    status: "release_authorized", release_reason: "cash", released_at: at.toISOString(), released_by: takerId,
     paid_at: at.toISOString(), paid_amount_cents: c.amountCents,
     lotlogic_share_cents: lotlogicShare, partner_share_cents: c.amountCents - lotlogicShare,
-    cash_received_by: me.member_id, cash_lat: lat, cash_lon: lon, cash_accuracy_m: acc,
+    cash_received_by: takerId, cash_lat: lat, cash_lon: lon, cash_accuracy_m: acc,
     motorist_release_name: c.name, motorist_release_signature_path: c.signaturePath, motorist_release_text: text,
     motorist_release_at: at.toISOString(), motorist_release_via: "agent",
   }).eq("id", dep.id).in("status", ["locking", "active"]).is("paid_at", null).select("id").maybeSingle();
   if (error) throw error;
   if (!done) throw new HttpError(409, "changed", "This placement changed while you were on it (it may have just been paid). Reload before taking cash.");
   await db.from("boot_events").insert({
-    boot_id: dep.boot_id, deployment_id: dep.id, source: "server", transport: "web", action: "paid_cash", actor_member_id: me.member_id,
+    boot_id: dep.boot_id, deployment_id: dep.id, source: "server", transport: "web", action: "paid_cash", actor_member_id: takerId,
     lat, lon, gps_accuracy_m: acc,
     details: {
       amount_cents: c.amountCents, fee_cents: dep.fee_cents, motorist_name: c.name, signature_path: c.signaturePath,
@@ -593,6 +691,152 @@ async function cash(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
     },
   });
   return { ok: true, release_text: text, message: "Cash recorded and released. Take the boot off with its key, then mark it removed." };
+}
+
+// ---------------------------------------------------------------- the agent charged the card on Square at the car
+// The agent's portal opens LotLogic's Square Point of Sale app with the amount (Tap to Pay). The motorist signs the
+// release on the agent's phone first; Square sends the phone back with its transaction id (the order id), or the agent
+// picks the payment from card-recent. What is recorded is what Square says was paid, at LotLogic's location, never a
+// number from the phone, and one Square payment pays for one boot.
+function squareApi() {
+  const token = Deno.env.get("SQUARE_ACCESS_TOKEN");
+  const location = Deno.env.get("SQUARE_LOCATION_ID") ?? "";
+  if (!token || !location) throw new HttpError(503, "square_not_configured", "Square isn't connected. Call dispatch.");
+  const base = (Deno.env.get("SQUARE_ENV") ?? "sandbox") === "production" ? "https://connect.squareup.com" : "https://connect.squareupsandbox.com";
+  const get = async (path: string): Promise<Record<string, unknown> | null> => {
+    let r: Response;
+    try {
+      r = await fetch(`${base}${path}`, { headers: { Authorization: `Bearer ${token}`, "Square-Version": "2025-01-23" } });
+    } catch {
+      throw new HttpError(502, "square_unreachable", "Couldn't reach Square. Check your signal and try again.");
+    }
+    if (r.status === 404) return null;
+    const j = await r.json().catch(() => null) as Record<string, unknown> | null;
+    if (!r.ok) throw new HttpError(502, `square_${r.status}`, "Square didn't answer. Try again in a moment.");
+    return j;
+  };
+  const del = async (path: string) => {
+    const r = await fetch(`${base}${path}`, { method: "DELETE", headers: { Authorization: `Bearer ${token}`, "Square-Version": "2025-01-23" } });
+    if (!r.ok && r.status !== 404) throw new Error(`square_${r.status}`);
+  };
+  return { location, get, del };
+}
+
+/** Which placement already claims each of these Square payments. */
+async function claimedPaymentIds(db: SupabaseClient, ids: string[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  if (!ids.length) return out;
+  const { data, error } = await db.from("boot_deployments").select("id, square_payment_id").in("square_payment_id", ids);
+  if (error) throw error;
+  for (const d of data ?? []) if (d.square_payment_id) out.set(d.square_payment_id as string, d.id as string);
+  return out;
+}
+
+async function cardRecent(db: SupabaseClient, me: Me) {
+  if (!me.lotlogic && !me.member_id) throw new HttpError(403, "not_allowed");
+  const since = new Date(Date.now() - 3 * 3600_000).toISOString();
+  const sq = await listSquarePayments(since);
+  if (!sq.ok) throw new HttpError(502, sq.error ?? "square_error", "Couldn't read Square's payments. Try again in a moment.");
+  const claimed = await claimedPaymentIds(db, sq.payments.map((p) => p.id));
+  const location = Deno.env.get("SQUARE_LOCATION_ID") ?? "";
+  return { ok: true, payments: unclaimedCardPayments(sq.payments, new Set(claimed.keys()), location) };
+}
+
+async function card(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
+  const dep = await myPlacement(db, me, body.deployment_id);
+  const takerId = me.member_id ?? await adminAgentId(db, me, dep.partner_id);
+  openCheck(dep);
+  if (dep.status === "release_authorized") {
+    throw new HttpError(409, "already_released", `The boot on ${dep.plate_text} is already released (${dep.release_reason}).`);
+  }
+  if (dep.paid_at) throw new HttpError(409, "already_paid", "This boot is already paid. Check Square before charging again.");
+  const c = cardBody(body);
+  if (!await checkUpload(db, `${dep.partner_id}/${dep.id}`, c.signaturePath, "msig")) {
+    throw new HttpError(400, "motorist_signature_required", "Have the motorist sign first (or the signature didn't finish uploading).");
+  }
+  const sq = squareApi();
+  let paymentId = c.paymentId;
+  let orderId: string | null = null;
+  if (!paymentId && c.transactionId) {
+    const o = await sq.get(`/v2/orders/${encodeURIComponent(c.transactionId)}`);
+    orderId = o?.order ? c.transactionId : null;
+    paymentId = o?.order ? paymentIdFromOrder(o.order) : null;
+  }
+  const got = paymentId ? await sq.get(`/v2/payments/${encodeURIComponent(paymentId)}`) : null;
+  const p = (got?.payment as SquarePayment | undefined) ?? null;
+  const claimedBy = p ? (await claimedPaymentIds(db, [p.id])).get(p.id) ?? null : null;
+  const { amountCents } = checkCardPayment(p, { location: sq.location, claimedBy, deploymentId: dep.id });
+  const pay = p as SquarePayment;
+  const at = new Date();
+  const text = agentCardReleaseText({ name: c.name, amountCents, plate: dep.plate_text, bootNumber: dep.boot_number, agent: me.name, at });
+  const { data: partner } = await db.from("enforcement_partners").select("revenue_share").eq("id", dep.partner_id).maybeSingle();
+  // numeric arrives as a string; null means the default, as in boot_mark_paid's COALESCE(revenue_share, 0.25).
+  const rate = partner?.revenue_share == null ? 0.25 : Number(partner.revenue_share);
+  const lotlogicShare = Math.round(amountCents * rate);
+  const lat = num(body.lat), lon = num(body.lon), acc = num(body.accuracy_m);
+  const { data: done, error } = await db.from("boot_deployments").update({
+    status: "release_authorized", release_reason: "paid", released_at: at.toISOString(), released_by: takerId,
+    paid_at: at.toISOString(), paid_amount_cents: amountCents, square_payment_id: pay.id,
+    square_order_id: pay.order_id ?? orderId ?? dep.square_order_id ?? null,
+    lotlogic_share_cents: lotlogicShare, partner_share_cents: amountCents - lotlogicShare,
+    motorist_release_name: c.name, motorist_release_signature_path: c.signaturePath, motorist_release_text: text,
+    motorist_release_at: at.toISOString(), motorist_release_via: "agent",
+  }).eq("id", dep.id).in("status", ["locking", "active"]).is("paid_at", null).select("id").maybeSingle();
+  if (error) throw error;
+  if (!done) throw new HttpError(409, "changed", "This placement changed while you were on it (it may have just been paid). Reload.");
+  await db.from("boot_events").insert({
+    boot_id: dep.boot_id, deployment_id: dep.id, source: "server", transport: "web", action: "paid_card_agent", actor_member_id: takerId,
+    lat, lon, gps_accuracy_m: acc,
+    details: {
+      amount_cents: amountCents, fee_cents: dep.fee_cents, square_payment_id: pay.id, square_order_id: pay.order_id ?? null,
+      card: pay.card_details?.card ?? null, motorist_name: c.name, signature_path: c.signaturePath, release_text: text,
+      name: me.name, role: me.role, ...by(me),
+    },
+  });
+  const last4 = pay.card_details?.card?.last_4;
+  return {
+    ok: true, amount_cents: amountCents, release_text: text,
+    message: `Card payment of $${(amountCents / 100).toFixed(2)}${last4 ? ` (card ending ${last4})` : ""} recorded and released. Take the boot off with its key, then mark it removed.`,
+  };
+}
+
+// ---------------------------------------------------------------- the amount the pay QR charges
+// The agent shows the motorist a QR of the pay page for this one boot (boot-release ?d=<id>); the motorist pays there on
+// their own phone. Before that, the agent may change what it charges (any amount, owner 2026-12-24). The pay page and
+// boot-pay read the placement's fee_cents, so this sets it; a checkout link made at the old amount is dropped (and
+// deactivated in Square) so the next checkout is made at the new one.
+async function setFee(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
+  const dep = await myPlacement(db, me, body.deployment_id);
+  openCheck(dep);
+  if (dep.status === "release_authorized" || dep.paid_at) throw new HttpError(409, "already_paid", "This boot is already paid or released.");
+  const amount = feeAmount(body);
+  if (amount === dep.fee_cents) return { ok: true, fee_cents: amount, message: "Amount unchanged." };
+  const { data: done, error } = await db.from("boot_deployments").update({
+    fee_cents: amount, square_checkout_url: null, square_payment_link_id: null, square_order_id: null,
+  }).eq("id", dep.id).in("status", ["locking", "active"]).is("paid_at", null).select("id").maybeSingle();
+  if (error) throw error;
+  if (!done) throw new HttpError(409, "changed", "This placement changed while you were on it (it may have just been paid). Reload.");
+  // The old link would still charge the old amount: switch it off in Square (best effort; the payments log flags a stray).
+  if (dep.square_payment_link_id) {
+    try {
+      const sq = squareApi();
+      await sq.del(`/v2/online-checkout/payment-links/${encodeURIComponent(dep.square_payment_link_id)}`);
+    } catch (e) { console.warn("boot fee: old payment link not deleted", dep.id, e); }
+  }
+  await db.from("boot_events").insert({
+    boot_id: dep.boot_id, deployment_id: dep.id, source: "server", transport: "web", action: "fee_changed", actor_member_id: me.member_id,
+    details: { from_cents: dep.fee_cents, to_cents: amount, dropped_link: dep.square_payment_link_id ?? null, name: me.name, role: me.role, ...by(me) },
+  });
+  return { ok: true, fee_cents: amount, message: `The pay QR now charges $${(amount / 100).toFixed(2)}.` };
+}
+
+/** A LotLogic admin's own agent row in the placement's company: same email, not removed. Null for anyone else. */
+async function adminAgentId(db: SupabaseClient, me: Me, partnerId: string): Promise<string | null> {
+  if (!me.lotlogic || !me.email) return null;
+  const { data, error } = await db.from("partner_members").select("id, email").eq("partner_id", partnerId).is("removed_at", null);
+  if (error) throw error;
+  const email = me.email.trim().toLowerCase();
+  return (data ?? []).find((m) => (m.email ?? "").trim().toLowerCase() === email)?.id ?? null;
 }
 
 // ---------------------------------------------------------------- emergency release (any signed-in user, always logged)
@@ -648,18 +892,192 @@ async function emergency(db: SupabaseClient, me: Me, body: Record<string, unknow
 async function removed(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
   const dep = await myPlacement(db, me, body.deployment_id);
   removeCheck(dep);
+  const { data: towEv } = await db.from("boot_events").select("details").eq("deployment_id", dep.id).eq("action", "tow_dispatched").limit(1);
+  const r = removalBody(body, Date.now(), !!towEv?.length);
   const lat = num(body.lat), lon = num(body.lon), acc = num(body.accuracy_m);
   const now = new Date().toISOString();
   const { data: done, error } = await db.from("boot_deployments")
-    .update({ status: "unlocked", unlocked_at: now, unlock_transport: "manual" })
+    .update({ status: "unlocked", unlocked_at: now, unlock_transport: "manual", notes: [dep.notes, removalLine(r)].filter(Boolean).join("\n") })
     .eq("id", dep.id).eq("status", "release_authorized").select("id").maybeSingle();
   if (error) throw error;
   if (!done) throw new HttpError(409, "changed", "This placement changed while you were on it. Reload and try again.");
   await db.from("boot_events").insert({
     boot_id: dep.boot_id, deployment_id: dep.id, source: "server", transport: "web", action: "removed", actor_member_id: me.member_id,
-    lat, lon, gps_accuracy_m: acc, details: { name: me.name, ...by(me) },
+    lat, lon, gps_accuracy_m: acc,
+    details: { name: me.name, ...by(me), removed_at: r.removedAt, collected_cents: r.collectedCents, tow_dispatched: r.towDispatched, towed: r.towed, note: r.note || null },
   });
+  if (r.towed === false) return { ok: true, message: `Marked removed. ${await cancelTow(db, me, dep)}` };
   return { ok: true, message: "Marked removed." };
+}
+
+/** The boot came off a car marked for tow that was not towed: text the tow company to cancel. Never blocks the removal;
+ * a failure tells the agent to call. */
+// deno-lint-ignore no-explicit-any
+async function cancelTow(db: SupabaseClient, me: Me, dep: Record<string, any>): Promise<string> {
+  const prop = dep.property_id
+    ? (await db.from("properties").select("name, address, tow_company_id").eq("id", dep.property_id).maybeSingle()).data
+    : null;
+  const co = prop?.tow_company_id
+    ? (await db.from("enforcement_partners").select("company_name, phone").eq("id", prop.tow_company_id).maybeSingle()).data
+    : null;
+  const who = co?.company_name ?? "the tow company";
+  const sid = Deno.env.get("TWILIO_ACCOUNT_SID"), token = Deno.env.get("TWILIO_AUTH_TOKEN"), from = Deno.env.get("TWILIO_FROM_NUMBER");
+  let messageSid: string | null = null;
+  if (co?.phone && sid && token && from) {
+    try {
+      messageSid = await sendSms({ sid, token, from, to: co.phone, body: towCancelText({
+        plate: dep.plate_text, state: dep.plate_state, vehicle: vehicleOf(dep), property: prop?.name, address: prop?.address, bootNumber: dep.boot_number,
+      }) });
+    } catch (e) { console.error("tow cancel sms", e); }
+  }
+  await db.from("boot_events").insert({
+    boot_id: dep.boot_id, deployment_id: dep.id, source: "server", transport: "web", action: messageSid ? "tow_cancelled" : "tow_cancel_failed",
+    actor_member_id: me.member_id, details: { name: me.name, ...by(me), tow_company: co?.company_name ?? null, message_sid: messageSid },
+  });
+  return messageSid
+    ? `Tow cancellation texted to ${who}.`
+    : `The tow cancellation to ${who} didn't send. Call them${co?.phone ? ` at ${co.phone}` : ""} to cancel the tow.`;
+}
+
+// ---------------------------------------------------------------- dispatch tow (owner, 2026-12-24)
+// Any agent, on a boot that is on the car and unpaid, once. Texts the property's tow company from the Twilio number.
+async function dispatchTow(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
+  const dep = await myPlacement(db, me, body.deployment_id);
+  openCheck(dep);
+  if (dep.status === "release_authorized" || dep.paid_at) throw new HttpError(409, "already_released", "This boot is already paid or released.");
+  const { data: prior } = await db.from("boot_events").select("id").eq("deployment_id", dep.id).eq("action", "tow_dispatched").limit(1);
+  if (prior?.length) throw new HttpError(409, "already_dispatched", "A tow was already dispatched for this boot.");
+  const prop = dep.property_id
+    ? (await db.from("properties").select("name, address, tow_company_id").eq("id", dep.property_id).maybeSingle()).data
+    : null;
+  if (!prop?.tow_company_id) {
+    throw new HttpError(409, "no_tow_company", `No tow company is set for ${prop?.name ?? "this property"}. Call dispatch.`);
+  }
+  const { data: co } = await db.from("enforcement_partners").select("company_name, phone").eq("id", prop.tow_company_id).maybeSingle();
+  if (!co?.phone) throw new HttpError(409, "no_tow_phone", `${co?.company_name ?? "The tow company"} has no phone number on file. Call them.`);
+  const sid = Deno.env.get("TWILIO_ACCOUNT_SID"), token = Deno.env.get("TWILIO_AUTH_TOKEN"), from = Deno.env.get("TWILIO_FROM_NUMBER");
+  if (!sid || !token || !from) throw new HttpError(500, "sms_off", `Texting is not set up. Call ${co.company_name} at ${co.phone}.`);
+  const point = placementPoint(dep);
+  const text = towText({
+    plate: dep.plate_text, state: dep.plate_state, vehicle: vehicleOf(dep), property: prop.name, address: prop.address,
+    bootNumber: dep.boot_number, placedAt: dep.lock_confirmed_at ?? dep.applied_at ?? dep.created_at,
+    agent: dep.driver_signed_name ?? me.name, lat: point?.lat ?? null, lon: point?.lon ?? null, ref: towRef(dep.id),
+  });
+  const photo = dep.lock_photo_url
+    ? (await db.storage.from(PHOTO_BUCKET).createSignedUrl(String(dep.lock_photo_url).slice(PHOTO_BUCKET.length + 1), 7 * 24 * 3600)).data?.signedUrl ?? null
+    : null;
+  let messageSid: string;
+  try {
+    messageSid = await sendSms({ sid, token, from, to: co.phone, body: text, mediaUrl: photo });
+  } catch (e) {
+    console.error("tow sms", e);
+    throw new HttpError(502, "sms_failed", `The text to ${co.company_name} didn't send. Call them at ${co.phone}.`);
+  }
+  const lat = num(body.lat), lon = num(body.lon), acc = num(body.accuracy_m);
+  await db.from("boot_events").insert({
+    boot_id: dep.boot_id, deployment_id: dep.id, source: "server", transport: "web", action: "tow_dispatched", actor_member_id: me.member_id,
+    lat, lon, gps_accuracy_m: acc,
+    // eta_token: the key in the location link the backend texts back once the tow company replies YES.
+    details: { name: me.name, ...by(me), tow_company: co.company_name, message_sid: messageSid, eta_token: newEtaToken() },
+  });
+  const at = new Date().toLocaleString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" });
+  await db.from("boot_deployments").update({ notes: [dep.notes, `Tow dispatched ${at} to ${co.company_name} by ${me.name}`].filter(Boolean).join("\n") })
+    .eq("id", dep.id);
+  return { ok: true, message: `Tow request texted to ${co.company_name}.` };
+}
+
+// ---------------------------------------------------------------- the tow truck's ETA (public, by token)
+// GET  /tow-eta?t=<token>              -> {plate, property, address, eta} for the page at lotlogicparking.com/eta
+// POST /tow-eta {t, lat, lon, accuracy_m?} -> the tow truck shared its location: an ETA estimate, kept as a "tow_eta"
+//                                        event the agent's screen shows. The token is the dispatch's eta_token; it
+//                                        works for 12 h and only while the boot is on the car.
+async function towEta(db: SupabaseClient, req: Request, url: URL) {
+  const body = req.method === "POST" ? await req.json().catch(() => ({})) : {};
+  const t = String((req.method === "POST" ? body.t : url.searchParams.get("t")) ?? "");
+  const gone = new HttpError(404, "link_expired", "This link has expired. Call LotLogic for the location.");
+  if (!/^[0-9a-f]{32}$/.test(t)) throw gone;
+  const { data: ev } = await db.from("boot_events").select("deployment_id, boot_id, server_ts, details")
+    .eq("action", "tow_dispatched").eq("details->>eta_token", t).limit(1).maybeSingle();
+  if (!ev || Date.now() - Date.parse(ev.server_ts) > ETA_TOKEN_TTL_MS) throw gone;
+  const { data: dep } = await db.from("boot_deployments").select("*").eq("id", ev.deployment_id).maybeSingle();
+  if (!dep || !OPEN.includes(dep.status)) throw new HttpError(409, "boot_off", "That boot is already off. Do not tow.");
+  const prop = dep.property_id ? (await db.from("properties").select("name, address, lat, lng").eq("id", dep.property_id).maybeSingle()).data : null;
+  const point = placementPoint(dep) ?? (prop?.lat != null && prop?.lng != null ? { lat: Number(prop.lat), lon: Number(prop.lng) } : null);
+  const facts = { ok: true, plate: dep.plate_text, property: prop?.name ?? null, address: prop?.address ?? null };
+  if (req.method !== "POST") return facts;
+  if (!validLatLon(body.lat, body.lon)) throw new HttpError(400, "location_required", "We couldn't read your location. Try again.");
+  if (!point) throw new HttpError(409, "no_boot_location", "We don't have the boot's location. Call LotLogic.");
+  const minutes = etaMinutes({ lat: body.lat, lon: body.lon }, point);
+  const arrive_at = new Date(Date.now() + minutes * 60_000).toISOString();
+  await db.from("boot_events").insert({
+    boot_id: ev.boot_id, deployment_id: ev.deployment_id, source: "web", transport: "web", action: "tow_eta",
+    lat: body.lat, lon: body.lon, gps_accuracy_m: num(body.accuracy_m),
+    details: { tow_company: ev.details?.tow_company ?? null, eta_minutes: minutes, arrive_at },
+  });
+  return { ...facts, eta_minutes: minutes, arrive_at };
+}
+
+// ---------------------------------------------------------------- the tow company's side (owner, 2026-12-24)
+// "we want marcus to get a link to respond to the open tow requests for the property for his account". A tow
+// company's member signs in to the dashboard; its Boot tows tab reads these. Scope: properties whose tow_company_id is
+// the member's company (a LotLogic admin sees every company's).
+const CANCEL_SHOW_MS = 6 * 3600 * 1000;
+
+async function towRequests(db: SupabaseClient, me: Me) {
+  let pq = db.from("properties").select("id, name, address, tow_company_id").not("tow_company_id", "is", null);
+  if (!me.lotlogic) pq = pq.eq("tow_company_id", me.partner_id);
+  const { data: props, error } = await pq;
+  if (error) throw error;
+  const byProp = new Map((props ?? []).map((p) => [p.id, p]));
+  if (!byProp.size) return { ok: true, requests: [] };
+  const since = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
+  const { data: deps } = await db.from("boot_deployments").select("*").in("property_id", [...byProp.keys()])
+    .or(`status.in.(${OPEN.join(",")}),unlocked_at.gte.${since}`).order("applied_at", { ascending: false }).limit(100);
+  const ids = (deps ?? []).map((d) => d.id);
+  if (!ids.length) return { ok: true, requests: [] };
+  const { data: evs } = await db.from("boot_events").select("deployment_id, action, server_ts, details").in("deployment_id", ids)
+    .in("action", ["tow_dispatched", "tow_confirmed", "tow_eta", "tow_cancelled", "tow_cancel_failed"]).order("server_ts", { ascending: false });
+  const ev = (id: string, action: string) => (evs ?? []).filter((e) => e.deployment_id === id && e.action === action);
+  const requests = [];
+  for (const d of deps ?? []) {
+    const dispatched = ev(d.id, "tow_dispatched");
+    if (!dispatched.length) continue;
+    const open = OPEN.includes(d.status);
+    const cancel = [...ev(d.id, "tow_cancelled"), ...ev(d.id, "tow_cancel_failed")][0];
+    if (!open && !(cancel && Date.now() - Date.parse(cancel.server_ts) < CANCEL_SHOW_MS)) continue;
+    const p = byProp.get(d.property_id)!;
+    const point = placementPoint(d);
+    requests.push({
+      id: d.id, plate: d.plate_text, plate_state: d.plate_state, vehicle: vehicleOf(d), boot_number: d.boot_number ?? null,
+      property: p.name, address: p.address, booted_at: d.lock_confirmed_at ?? d.applied_at ?? d.created_at,
+      map_url: point ? `https://www.google.com/maps/search/?api=1&query=${point.lat},${point.lon}` : null,
+      state: open ? "open" : "cancelled",
+      tow: towState(dispatched, ev(d.id, "tow_confirmed"), ev(d.id, "tow_eta")),
+      // the key the ETA page uses; only while the boot is on (boot-portal /tow-eta refuses once it is off)
+      eta_token: open ? (dispatched[0].details?.eta_token ?? null) : null,
+    });
+  }
+  return { ok: true, requests };
+}
+
+async function confirmTow(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
+  const id = String(body.deployment_id ?? "");
+  const { data: dep } = await db.from("boot_deployments").select("id, boot_id, plate_text, status, property_id").eq("id", id).maybeSingle();
+  const prop = dep?.property_id ? (await db.from("properties").select("tow_company_id").eq("id", dep.property_id).maybeSingle()).data : null;
+  if (!dep || !prop?.tow_company_id || (!me.lotlogic && prop.tow_company_id !== me.partner_id)) {
+    throw new HttpError(404, "unknown_request", "That tow request isn't yours.");
+  }
+  const { data: dispatched } = await db.from("boot_events").select("id").eq("deployment_id", id).eq("action", "tow_dispatched").limit(1);
+  if (!dispatched?.length) throw new HttpError(404, "unknown_request", "That tow request isn't yours.");
+  if (!OPEN.includes(dep.status)) throw new HttpError(409, "boot_off", `That boot (${dep.plate_text}) is already off. Do not tow.`);
+  const { data: prior } = await db.from("boot_events").select("id").eq("deployment_id", id).eq("action", "tow_confirmed").limit(1);
+  if (prior?.length) return { ok: true, message: `Already confirmed: ${dep.plate_text}.` };
+  const { data: co } = await db.from("enforcement_partners").select("company_name").eq("id", prop.tow_company_id).maybeSingle();
+  await db.from("boot_events").insert({
+    boot_id: dep.boot_id, deployment_id: id, source: "web", transport: "web", action: "tow_confirmed", actor_member_id: me.member_id,
+    details: { via: "portal", name: me.name, ...by(me), tow_company: co?.company_name ?? null },
+  });
+  return { ok: true, message: `Tow confirmed: ${dep.plate_text}. Now send your location for the ETA.` };
 }
 
 // ---------------------------------------------------------------- payments log (LotLogic admins)
