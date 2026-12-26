@@ -119,8 +119,9 @@ export const getPass = () => portal('camera-pass');
 // Owner, 2026-12-18: the property manager gets the PTZ camera "like we do in the 5015 North Tryon
 // lot", and the motion-flagged events. The office asks the office-cameras function, not boot-portal:
 // its pass carries the property id and the runner shows it that property's cameras only. The SD
-// card can't be read remotely (no ONVIF recording service), so the runner keeps a still of each
-// motion alert instead (lotlogic-camera-runner motion.py), 30 days.
+// card can't be read remotely (no ONVIF recording service) and the cameras never report motion over
+// ONVIF (IsMotion is always false), so the runner compares the video itself and records a minute on
+// motion (lotlogic-camera-runner motion.py), 30 days.
 
 export const OFFICE_CAMERAS_URL = `${SUPABASE_URL}/functions/v1/office-cameras`;
 

@@ -2,8 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { listMotion, motionByDay } from '../lib/cameras.js';
 
 // ── A property's motion recordings ────────────────────────────
-// Every dumpster camera records the minute after each motion alert (lotlogic-camera-runner
-// motion.py; owner, 2026-12-18: "even if there is no management tab we need that info"),
+// The camera runner watches every dumpster camera and records the minute after it sees motion
+// (lotlogic-camera-runner motion.py; owner, 2026-12-18: "even if there is no management tab we need that info"),
 // filed under its property by office-cameras. Shown in the office's camera sheet, and on
 // LotLogic's own property page under Live cameras. Each event is a still to pick from and
 // the clip to play; an event whose clip is still uploading opens its still.
@@ -33,7 +33,7 @@ export function CameraMotion({ propertyId }) {
         <h3 id="ocs-motion-title" className="ocs-title">Motion</h3>
         <button type="button" className="pq-btn pq-btn--quiet pq-btn--small" onClick={() => setN(k => k + 1)}>Refresh</button>
       </div>
-      <p className="ocs-note">A one-minute recording each time the camera sees movement, kept 30 days. Older footage is on the camera's SD card, in the O-KAM app.</p>
+      <p className="ocs-note">A one-minute recording each time the camera sees movement. The latest 60 are listed. Older footage is on the camera's SD card, in the O-KAM app.</p>
       {playing && (
         <div className="ocs-player">
           <video key={playing.clip_url} src={playing.clip_url} poster={playing.url} controls autoPlay muted playsInline data-testid="ocs-video" />
