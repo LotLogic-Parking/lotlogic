@@ -2,13 +2,14 @@ import React from 'react';
 import QRCode from 'qrcode';
 import {
   addressMapUrl, AGENT_ROLES, agentBody, agentCoverage, agentRoleLabel, agentStatus, ago, dataUrlToBlob, deploymentLabel,
-  mapUrl, money, paymentFlags, paymentsSummary, placeLine, portal, shrinkPhoto, uploadPlacementFile,
+  isNoMoney, mapUrl, money, moneySplit, paymentFlags, placeLine, portal, shrinkPhoto, uploadPlacementFile,
 } from '../lib/enforcement.js';
 import {
-  applyPlateRead, attestation, BOOT_NUMBER_MAX, bootNo, bootPauseNotice, cashMissing, cashReleaseText, cleanBootNumber,
-  dollarsToCents, editPlacement, esc, lockBody, newPlacement, normPlate, onCar, PAY_PAGE, PLACEMENT_PHOTO, PLATE_PHOTO,
+  agentCardReleaseText, applyPlateRead, attestation, BOOT_NUMBER_MAX, bootNo, bootPauseNotice, cardMissing, cashMissing,
+  cashReleaseText, cleanBootNumber, readSquareReturn, SQUARE_PENDING_KEY, SQUARE_PENDING_MAX_MS, SQUARE_RETURN_KEY, squareChargeUrl,
+  dollarsToCents, editPlacement, lockBody, newPlacement, normPlate, onCar, payPageFor, PLACEMENT_PHOTO, PLATE_PHOTO,
   placementActions, placementCounts, placementMissing, placementNotices, placementStatus, signMissing, signPlacement,
-  sortPlacements, vehicleLine,
+  sortPlacements, vehicleLine, hhmmNow, removalBody, removalMissing,
 } from '../agent/logic.js';
 import { fmtETStamp } from '../lib/holdTime.js';
 import { PauseIcon } from './office/PauseBanners.jsx';
@@ -23,7 +24,7 @@ const LiveCameras = lazyPage(() => import('./LiveCameras.jsx'));
 // LotLogic's keyed boots: ordinary numbered boots and their keys, with no
 // electronics and no registry (docs/keyed-boots.md): the record is each
 // placement. LotLogic's two admins see every placement, the agents, the payments
-// and the one pay sticker; a LotLogic boot agent sees their company's placements
+// a LotLogic boot agent sees their company's placements
 // and the properties they cover (lib/enforcement.js says how each is scoped).
 // Booting a car is one page and a signature (agent/logic.js holds its rules).
 // Everything goes through the boot-portal edge function, which records what the
@@ -122,9 +123,11 @@ function PhotoField({ testid, photo, preview, uploading, onFile }) {
     <label className={`pq-field enf-shot${preview ? ' is-filled' : ''}`}>
       <span className="pq-label">{photo.label}</span>
       {preview
-        ? <span className="enf-shot-img"><img src={preview} alt="" /><span className="enf-ok">Photo taken ✓ · tap to retake</span></span>
-        : <span className="enf-muted">{uploading ? 'Uploading…' : photo.hint}</span>}
-      <input type="file" accept="image/*" capture="environment" data-testid={testid} disabled={uploading}
+        ? <span className="enf-shot-img"><img src={preview} alt="" /><span className="enf-ok">Photo added ✓ · tap to change</span></span>
+        : <span className="enf-muted">{uploading ? 'Uploading…' : `${photo.hint}. Take one or pick it from your photos.`}</span>}
+      {/* No capture attribute (owner, 2026-12-21): the phone offers the camera or the photo library, so an agent can
+          fill the form from photos already taken on the lot. */}
+      <input type="file" accept="image/*" data-testid={testid} disabled={uploading}
         aria-label={`Photo: ${photo.label}`} onChange={e => { onFile(e.target.files?.[0]); e.target.value = ''; }} />
     </label>
   );
@@ -328,7 +331,7 @@ function EmergencyForm({ dep, reasons, onDone, onCancel }) {
         <textarea rows={3} value={explanation} onChange={e => setExplanation(e.target.value)} />
       </label>
       <label className="pq-field"><span className="pq-label">Photo (optional)</span>
-        <input type="file" accept="image/*" capture="environment" onChange={e => setPhoto(e.target.files?.[0] || null)} />
+        <input type="file" accept="image/*" onChange={e => setPhoto(e.target.files?.[0] || null)} />
       </label>
       {err && <p className="enf-err" role="alert">{err}</p>}
       <div className="enf-actions">
@@ -360,6 +363,89 @@ function WaiveForm({ dep, onDone, onCancel }) {
       {err && <p className="enf-err" role="alert" data-testid="waive-error">{err}</p>}
       <div className="enf-actions">
         <button className="pq-btn pq-btn--primary" disabled={busy}>{busy ? 'Sending…' : 'Waive and release'}</button>
+        <button type="button" className="pq-btn pq-btn--quiet" onClick={onCancel} disabled={busy}>Cancel</button>
+      </div>
+    </form>
+  );
+}
+
+// Dispatch tow (owner, 2026-12-24): one tap to text the property's tow company the boot's details (boot-portal POST
+// /tow). A confirm step, since a text goes out at once.
+function TowForm({ dep, onDone, onCancel }) {
+  const [busy, setBusy] = React.useState(false);
+  const [err, setErr] = React.useState('');
+  const who = dep.tow_company || 'the tow company';
+  const send = async () => {
+    setBusy(true); setErr('');
+    try {
+      const pos = await getPosition();
+      onDone(await portal('tow', { method: 'POST', body: { deployment_id: dep.id, ...pos } }));
+    } catch (x) { setErr(x.message || 'The tow request did not send.'); } finally { setBusy(false); }
+  };
+  return (
+    <div className="enf-form" data-testid="tow-form">
+      <p className="ls-note">This texts <b>{who}</b> the plate, car, property, boot number and photo for {dep.plate_text} right now.</p>
+      {!dep.tow_company && <p className="enf-err">No tow company is set for {dep.property || 'this property'}. Call dispatch.</p>}
+      {err && <p className="enf-err" role="alert" data-testid="tow-error">{err}</p>}
+      <div className="enf-actions">
+        <button type="button" className="pq-btn pq-btn--primary" onClick={send} disabled={busy || !dep.tow_company}>
+          {busy ? 'Sending…' : `Text ${who}`}
+        </button>
+        <button type="button" className="pq-btn pq-btn--quiet" onClick={onCancel} disabled={busy}>Cancel</button>
+      </div>
+    </div>
+  );
+}
+
+// Marking a boot removed (owner, 2026-12-24): the agent notes when it came off, how much was collected and whether a
+// tow was dispatched (all required), plus anything else in the notes. boot-portal POST /removed checks them too.
+function RemoveForm({ dep, onDone, onCancel }) {
+  const paid = dep?.paid_amount_cents;
+  const [f, setF] = React.useState({ time: hhmmNow(), collected: paid ? (paid / 100).toFixed(2) : '', tow: '', towDispatched: !!dep?.tow, towed: '', note: '' });
+  const [busy, setBusy] = React.useState(false);
+  const [err, setErr] = React.useState('');
+  const missing = removalMissing(f);
+  const set = (k) => (e) => { setErr(''); setF(p => ({ ...p, [k]: e.target.value })); };
+  const submit = async (e) => {
+    e.preventDefault();
+    if (missing.length) return setErr(`Still needed: ${missing.join(', ')}.`);
+    setBusy(true); setErr('');
+    try {
+      const pos = await getPosition();
+      onDone(await portal('removed', { method: 'POST', body: { deployment_id: dep.id, ...removalBody(f), ...pos } }));
+    } catch (x) { setErr(x.message || 'Could not mark it removed.'); } finally { setBusy(false); }
+  };
+  return (
+    <form className="enf-form" onSubmit={submit} noValidate data-testid="remove-form">
+      <label className="pq-field"><span className="pq-label">Time the boot came off</span>
+        <input type="time" value={f.time} onChange={set('time')} required data-testid="remove-time" />
+      </label>
+      <label className="pq-field"><span className="pq-label">Amount collected ($)</span>
+        <input value={f.collected} onChange={set('collected')} inputMode="decimal" autoComplete="off" className="enf-mono"
+          placeholder="0.00" required data-testid="remove-collected" />
+        <span className="enf-muted">Everything you took for this boot, card and cash. $0 if nothing.</span>
+      </label>
+      {f.towDispatched ? (
+      <fieldset className="pq-field enf-tow" style={{ border: 0, padding: 0, margin: 0 }}>
+        <legend className="pq-label">Was the car towed?</legend>
+        <label style={{ display: "inline-flex", gap: 8, alignItems: "center", marginRight: 24, fontSize: 16 }}><input type="radio" name="towed" value="no" checked={f.towed === 'no'} onChange={set('towed')} /> No</label>
+        <label style={{ display: "inline-flex", gap: 8, alignItems: "center", fontSize: 16 }}><input type="radio" name="towed" value="yes" checked={f.towed === 'yes'} onChange={set('towed')} /> Yes</label>
+        <span className="enf-muted">A tow was dispatched to {dep.tow?.company || 'the tow company'}. No texts them a cancellation.</span>
+      </fieldset>
+      ) : (
+      <fieldset className="pq-field enf-tow" style={{ border: 0, padding: 0, margin: 0 }}>
+        <legend className="pq-label">Was a tow dispatched?</legend>
+        <label style={{ display: "inline-flex", gap: 8, alignItems: "center", marginRight: 24, fontSize: 16 }}><input type="radio" name="tow" value="no" checked={f.tow === 'no'} onChange={set('tow')} /> No</label>
+        <label style={{ display: "inline-flex", gap: 8, alignItems: "center", fontSize: 16 }}><input type="radio" name="tow" value="yes" checked={f.tow === 'yes'} onChange={set('tow')} /> Yes</label>
+      </fieldset>
+      )}
+      <label className="pq-field"><span className="pq-label">Notes</span>
+        <textarea rows={3} value={f.note} onChange={set('note')} maxLength={1000} data-testid="remove-note"
+          placeholder="Anything dispatch should know: a lower amount agreed, who came, what happened" />
+      </label>
+      {err && <p className="enf-err" role="alert" data-testid="remove-error">{err}</p>}
+      <div className="enf-actions">
+        <button className="pq-btn pq-btn--primary" disabled={busy}>{busy ? 'Saving…' : 'Mark removed'}</button>
         <button type="button" className="pq-btn pq-btn--quiet" onClick={onCancel} disabled={busy}>Cancel</button>
       </div>
     </form>
@@ -413,51 +499,225 @@ function CashForm({ dep, me, onDone, onCancel }) {
   );
 }
 
-// ── the pay sticker ───────────────────────────────────────────
-// One sticker for every boot: a QR code of the pay page (boot-release), where the motorist types their plate. Made
-// on this device: no QR service is called. Print opens a window holding only the sticker.
-const STICKER_HINT = 'Pay by card: scan, then enter your plate';
-const PAY_HOST = PAY_PAGE.replace(/^https?:\/\//, '');
+// ── charge the card on Square (Tap to Pay) ─────────────────────
+// The motorist reads the release and signs on the agent's phone, then the agent taps Charge: the phone opens
+// LotLogic's Square app with the amount, the motorist taps their card, and Square sends the phone back to
+// /app/square-return (App.jsx), where useSquareReturn below records the payment with boot-portal POST /card.
+// Any amount (owner, 2026-12-24). If Square didn't send the phone back, "Already charged" picks the payment.
 
-function PaySticker() {
+const isAndroid = () => /android/i.test(navigator.userAgent || '');
+
+function readPending() {
+  try {
+    const p = JSON.parse(localStorage.getItem(SQUARE_PENDING_KEY) || 'null');
+    return p && Date.now() - p.at < SQUARE_PENDING_MAX_MS ? p : null;
+  } catch { return null; }
+}
+const clearPending = () => { try { localStorage.removeItem(SQUARE_PENDING_KEY); } catch { /* nothing kept */ } };
+
+function CardForm({ dep, me, onDone, onCancel }) {
+  // A charge already sent to Square for this boot keeps its signed release: the agent only picks the payment.
+  const pending = React.useMemo(() => { const p = readPending(); return p?.deployment_id === dep.id ? p : null; }, [dep.id]);
+  const [c, setC] = React.useState({ amount: dep?.fee_cents ? (dep.fee_cents / 100).toFixed(2) : '', name: '', signature: null });
+  const [busy, setBusy] = React.useState(false);
+  const [err, setErr] = React.useState('');
+  const [picking, setPicking] = React.useState(!!pending);
+  const [recent, setRecent] = React.useState(null);
+  const cents = dollarsToCents(c.amount);
+  const missing = cardMissing(c);
+  const text = agentCardReleaseText({
+    name: c.name.trim(), amountCents: cents ?? 0, plate: dep?.plate_text, bootNumber: dep?.boot_number, agent: me?.name,
+  });
+  const set = (k) => (e) => setC(p => ({ ...p, [k]: e.target.value, signature: null }));
+  const signed = async () => pending
+    ? { name: pending.name, signature_path: pending.signature_path }
+    : { name: c.name.trim(), signature_path: await uploadPlacementFile(dataUrlToBlob(c.signature), 'motorist', dep.id) };
+
+  const charge = async (e) => {
+    e.preventDefault();
+    if (missing.length || busy) return;
+    setBusy(true); setErr('');
+    try {
+      const s = await signed();
+      localStorage.setItem(SQUARE_PENDING_KEY, JSON.stringify({ deployment_id: dep.id, plate: dep.plate_text, amount_cents: cents, ...s, at: Date.now() }));
+      window.location.href = squareChargeUrl({
+        amountCents: cents, note: `Boot ${dep.plate_text} boot_deployment:${dep.id}`, state: dep.id, android: isAndroid(),
+      });
+      // The page stays here if Square isn't installed: say so instead of spinning.
+      setTimeout(() => { setBusy(false); setErr("If Square didn't open, install Square Point of Sale and sign in to LotLogic's account."); }, 4000);
+    } catch (x) { setErr(x.message || 'Could not start the charge.'); setBusy(false); }
+  };
+  const loadRecent = React.useCallback(async () => {
+    setRecent(null); setErr('');
+    try { setRecent((await portal('card-recent')).payments || []); } catch (x) { setRecent([]); setErr(x.message || "Couldn't read Square's payments."); }
+  }, []);
+  React.useEffect(() => { if (picking) loadRecent(); }, [picking, loadRecent]);
+  const pick = async (pay) => {
+    if (busy) return;
+    if (!pending && missing.filter(m => m !== 'the amount to charge').length) { setErr('Have the motorist print their name and sign first.'); return; }
+    setBusy(true); setErr('');
+    try {
+      const [s, pos] = await Promise.all([signed(), getPosition()]);
+      const r = await portal('card', { method: 'POST', body: { deployment_id: dep.id, payment_id: pay.id, motorist_name: s.name, signature_path: s.signature_path, ...pos } });
+      clearPending();
+      onDone(r);
+    } catch (x) { setErr(x.message || 'Could not record the payment.'); } finally { setBusy(false); }
+  };
+
+  return (
+    <form className="enf-form" onSubmit={charge} data-testid="card-form">
+      {!pending && (
+        <>
+          <label className="pq-field"><span className="pq-label">Amount to charge</span>
+            <input value={c.amount} onChange={set('amount')} inputMode="decimal" autoComplete="off" className="enf-mono" />
+            <span className="enf-muted">Fee {money(dep?.fee_cents)}. Change it if you agreed a different amount.</span>
+          </label>
+          <p className="enf-warn">Hand the phone to the motorist to read and sign.</p>
+          <p className="enf-attest" data-testid="card-release">{text}</p>
+          <label className="pq-field"><span className="pq-label">Motorist's full name</span>
+            <input value={c.name} onChange={set('name')} autoComplete="off" />
+          </label>
+          <SignaturePad value={c.signature} onSign={(png) => setC(p => ({ ...p, signature: png }))} hint="Motorist signs here" />
+        </>
+      )}
+      {pending && <p className="enf-muted" data-testid="card-pending">Signed by {pending.name}. {money(pending.amount_cents)} was sent to Square. Pick the payment below.</p>}
+      {err && <p className="enf-err" role="alert">{err}</p>}
+      {!pending && <p className="enf-muted" data-testid="card-missing">{missing.length ? `Still needed: ${missing.join(', ')}` : ''}</p>}
+      <div className="enf-actions">
+        {!pending && <button className="pq-btn pq-btn--primary" disabled={busy || missing.length > 0}>{busy ? 'Opening Square…' : `Charge ${cents ? money(cents) : ''} on Square`}</button>}
+        <button type="button" className="pq-btn" onClick={() => setPicking(v => !v)} disabled={busy}>{picking ? 'Hide Square payments' : 'Already charged in Square?'}</button>
+        <button type="button" className="pq-btn pq-btn--quiet" onClick={onCancel} disabled={busy}>Cancel</button>
+      </div>
+      {picking && (
+        <div className="enf-picklist" data-testid="card-recent">
+          <p className="ls-note">Card payments on LotLogic's Square in the last 3 hours that no boot has yet. Tap the one for this car.</p>
+          {recent === null && <p className="ls-note">Loading Square payments…</p>}
+          {recent?.length === 0 && <p className="ls-note">None yet. Square can take a few seconds: <button type="button" className="ls-refresh" onClick={loadRecent}>Refresh</button></p>}
+          {recent?.map(pay => (
+            <button key={pay.id} type="button" className="pq-btn enf-pick" disabled={busy} onClick={() => pick(pay)} data-testid="card-recent-row"
+              style={{ display: 'flex', width: '100%', justifyContent: 'space-between', margin: '6px 0' }}>
+              <strong>{money(pay.amount_cents)}</strong>
+              <span>{pay.card_brand ? `${pay.card_brand} ${pay.card_last4 || ''}` : 'Card'}</span>
+              <span className="enf-muted">{stamp(pay.created_at)}</span>
+            </button>
+          ))}
+          {recent?.length > 0 && <button type="button" className="ls-refresh" onClick={loadRecent}>Refresh</button>}
+        </div>
+      )}
+    </form>
+  );
+}
+
+// ── the pay QR: the motorist pays on their own phone ─────────────
+// A QR of the pay page opened at this one boot (boot-release ?d=<id>): the motorist scans it, types their plate (it must
+// match this boot's; owner 2026-12-24),
+// agrees to the terms and pays by card, Apple Pay or Google Pay; this screen polls the placement and turns to Paid by
+// itself. The agent may change the amount first (POST /fee, any amount; owner 2026-12-24).
+function PayQrPanel({ dep, onChanged, onClose }) {
+  const url = payPageFor(dep.id);
   const [png, setPng] = React.useState('');
+  const [amount, setAmount] = React.useState(dep?.fee_cents ? (dep.fee_cents / 100).toFixed(2) : '');
+  const [busy, setBusy] = React.useState(false);
+  const [msg, setMsg] = React.useState(null); // {tone, text}
   React.useEffect(() => {
     let live = true;
-    QRCode.toDataURL(PAY_PAGE, { errorCorrectionLevel: 'M', margin: 2, width: 512 })
+    QRCode.toDataURL(url, { errorCorrectionLevel: 'M', margin: 2, width: 640 })
       .then(p => { if (live) setPng(p); }).catch(() => { if (live) setPng(''); });
     return () => { live = false; };
-  }, []);
-  const print = () => {
-    const w = window.open('', '_blank', 'width=480,height=640');
-    if (!w) return;
-    w.document.write(`<!DOCTYPE html><html><head><title>Pay sticker</title><style>
-      body{margin:0;font-family:system-ui,sans-serif;display:flex;justify-content:center}
-      .s{width:2.6in;padding:.15in;text-align:center}
-      img{width:2.3in;height:2.3in}
-      .t{font-weight:700;font-size:12pt;line-height:1.3;margin:.04in 0}
-      .h{font-size:9pt;line-height:1.3}
-      @page{margin:.2in}
-    </style></head><body><div class="s"><img src="${png}" alt=""><div class="t">${esc(STICKER_HINT)}</div><div class="h">${esc(PAY_HOST)}</div></div></body></html>`);
-    w.document.close();
-    w.onload = () => { w.focus(); w.print(); };
+  }, [url]);
+  const cents = dollarsToCents(amount);
+  const changed = cents != null && cents !== dep.fee_cents;
+  const save = async (e) => {
+    e.preventDefault();
+    if (!changed || busy) return;
+    if (cents == null || cents <= 0) { setMsg({ tone: 'err', text: 'Enter the amount to charge.' }); return; }
+    setBusy(true); setMsg(null);
+    try {
+      const r = await portal('fee', { method: 'POST', body: { deployment_id: dep.id, amount_cents: cents } });
+      setMsg({ tone: 'ok', text: r.message || 'Amount updated.' });
+      onChanged();
+    } catch (x) { setMsg({ tone: 'err', text: x.message || 'Could not change the amount.' }); } finally { setBusy(false); }
   };
   return (
-    <section className="ls-card enf-cmds" aria-labelledby="enf-sticker-title" data-testid="pay-sticker">
-      <div className="ls-card-head">
-        <h3 id="enf-sticker-title" className="ls-card-title">Pay sticker</h3>
-      </div>
-      <p className="ls-note">The same sticker goes on every boot. The motorist scans it, enters their plate, signs the release and pays by card.</p>
-      <div className="enf-sticker"
-        style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'center', gap: 6, padding: 12, border: '1px dashed var(--border)', borderRadius: 12, background: '#fff', color: '#0F172A', maxWidth: 260, textAlign: 'center' }}>
+    <div className="enf-form" data-testid="pay-qr">
+      <form onSubmit={save} className="pq-field">
+        <span className="pq-label">Amount the QR charges</span>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <input value={amount} onChange={e => { setAmount(e.target.value); setMsg(null); }} inputMode="decimal" autoComplete="off" className="enf-mono" style={{ maxWidth: 140 }} />
+          {changed && <button className="pq-btn pq-btn--small pq-btn--primary" disabled={busy}>{busy ? 'Saving…' : 'Update amount'}</button>}
+        </div>
+        <span className="enf-muted">Now {money(dep.fee_cents)}. Change it before the motorist scans if you agreed a different amount.</span>
+      </form>
+      {msg && <p className={msg.tone === 'err' ? 'enf-err' : 'enf-ok'} role="status">{msg.text}</p>}
+      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8, padding: 16, background: '#fff', color: '#0F172A', borderRadius: 12, border: '1px solid var(--border)' }}>
         {png
-          ? <img src={png} alt="QR code for the pay page" width={180} height={180} data-testid="sticker-qr" />
-          : <span className="enf-muted" style={{ width: 180, height: 180, display: 'grid', placeItems: 'center' }}>Making the QR code…</span>}
-        <span style={{ fontSize: 15, fontWeight: 700, lineHeight: 1.3 }} data-testid="sticker-text">{STICKER_HINT}</span>
-        <span className="enf-mono" style={{ fontSize: 12 }}>{PAY_HOST}</span>
-        <button type="button" className="pq-btn pq-btn--small" onClick={print} disabled={!png}>Print sticker</button>
+          ? <img src={png} alt={`QR code to pay for the boot on ${dep.plate_text}`} width={260} height={260} data-testid="pay-qr-img" />
+          : <span className="enf-muted" style={{ width: 260, height: 260, display: 'grid', placeItems: 'center' }}>Making the QR code…</span>}
+        <strong style={{ fontSize: 18, textAlign: 'center' }}>Scan to pay {money(dep.fee_cents)}</strong>
+        <span style={{ fontSize: 14, textAlign: 'center' }}>Card, Apple Pay or Google Pay · plate {dep.plate_text}</span>
       </div>
-    </section>
+      <p className="ls-note">Have the motorist point their phone camera at the code. This boot turns to Paid here by itself once they pay; then take it off.</p>
+      <div className="enf-actions">
+        <button type="button" className="pq-btn pq-btn--quiet" onClick={onClose}>Close</button>
+      </div>
+    </div>
   );
+}
+
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+/**
+ * Square sent the phone back (App.jsx kept the query in SQUARE_RETURN_KEY): record the charge against the boot it was
+ * for. Returns {note, openId}: a line to show, and the placement to open.
+ */
+function useSquareReturn(onRecorded) {
+  const [state, setState] = React.useState({ note: null, openId: null });
+  React.useEffect(() => {
+    let raw = null;
+    try { raw = localStorage.getItem(SQUARE_RETURN_KEY); localStorage.removeItem(SQUARE_RETURN_KEY); } catch { return; }
+    if (!raw) return;
+    const back = readSquareReturn(raw);
+    const pending = readPending();
+    const openId = pending?.deployment_id || back.state || null;
+    if (!back.ok) {
+      if (/cancel/i.test(back.error)) clearPending();
+      setState({ note: { tone: 'err', text: back.message }, openId });
+      return;
+    }
+    if (!pending) {
+      setState({ note: { tone: 'err', text: "Square took a payment, but this phone has no boot waiting for it. Open the boot, tap Charge card, then Already charged in Square?" }, openId });
+      return;
+    }
+    if (!back.transactionId) {
+      setState({ note: { tone: 'err', text: 'Square took the payment offline. Once it shows in Square, open the boot and tap Already charged in Square?' }, openId });
+      return;
+    }
+    let live = true;
+    setState({ note: { tone: 'info', text: `Recording the card payment for ${pending.plate}…` }, openId });
+    (async () => {
+      const pos = await getPosition();
+      for (let i = 0; i < 5 && live; i++) {
+        try {
+          const r = await portal('card', {
+            method: 'POST',
+            body: { deployment_id: pending.deployment_id, transaction_id: back.transactionId, motorist_name: pending.name, signature_path: pending.signature_path, ...pos },
+          });
+          clearPending();
+          if (live) setState({ note: { tone: 'ok', text: r.message || 'Card payment recorded.' }, openId });
+          onRecorded();
+          return;
+        } catch (x) {
+          if (x.code !== 'not_found_yet' || i === 4) {
+            if (live) setState({ note: { tone: 'err', text: `${x.message || 'Could not record the payment.'} Open the boot and tap Charge card, then Already charged in Square?` }, openId });
+            return;
+          }
+          await sleep(3000); // Square can take a few seconds to show a new payment
+        }
+      }
+    })();
+    return () => { live = false; };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  return state;
 }
 
 const ACT_CLASS = { primary: ' pq-btn--primary', danger: ' pq-btn--danger', 'danger-ghost': ' pq-btn--deny-quiet', secondary: '' };
@@ -485,14 +745,6 @@ function PlacementDetail({ placementId, admin, onChanged }) {
     setToast(r?.message ? { tone: 'done', text: r.message } : null);
     load(); onChanged();
   };
-  // The agent took the released boot off with its key: record it, with where they were (getPosition gives up after 8 s).
-  const removed = async () => {
-    setBusy(true); setToast(null); setErr('');
-    try {
-      const pos = await getPosition();
-      done(await portal('removed', { method: 'POST', body: { deployment_id: placementId, ...pos } }));
-    } catch (x) { setToast({ tone: 'ready', text: x.message }); } finally { setBusy(false); }
-  };
 
   const dep = d?.placement;
   if (!dep) return <div className="enf-detail">{err ? <p className="enf-err">{err}</p> : <p className="ls-note">Loading…</p>}</div>;
@@ -507,15 +759,19 @@ function PlacementDetail({ placementId, admin, onChanged }) {
         <div className="enf-actions" data-testid="placement-actions">
           {actions.map(a => (
             <button key={a.act} type="button" className={`pq-btn pq-btn--small${ACT_CLASS[a.kind] || ''}`} disabled={busy}
-              onClick={() => (a.act === 'removed' ? removed() : setMode(a.act))}>
+              onClick={() => setMode(a.act)}>
               {a.label}
             </button>
           ))}
         </div>
       )}
+      {mode === 'tow' && <TowForm dep={dep} onDone={done} onCancel={() => setMode(null)} />}
+      {mode === 'removed' && <RemoveForm dep={dep} onDone={done} onCancel={() => setMode(null)} />}
       {mode === 'waive' && <WaiveForm dep={dep} onDone={done} onCancel={() => setMode(null)} />}
       {mode === 'emergency' && <EmergencyForm dep={dep} reasons={d.emergency_reasons} onDone={done} onCancel={() => setMode(null)} />}
       {mode === 'cash' && <CashForm dep={dep} me={d.me} onDone={done} onCancel={() => setMode(null)} />}
+      {mode === 'qr' && <PayQrPanel dep={dep} onChanged={() => { load(); onChanged(); }} onClose={() => setMode(null)} />}
+      {mode === 'card' && <CardForm dep={dep} me={d.me} onDone={done} onCancel={() => setMode(null)} />}
 
       <section className="enf-dep">
         <h4>{deploymentLabel(dep.status)}</h4>
@@ -637,51 +893,66 @@ function PropertiesCard({ properties, error }) {
 }
 
 function PaymentRow({ r }) {
+  const [open, setOpen] = React.useState(false);
   const p = r.placement;
   const q = r.square;
   const flags = paymentFlags(r);
   const map = p?.gps ? mapUrl(p.gps.lat, p.gps.lon) : null;
+  const how = r.cash ? `Cash${p?.cash_received_by ? ` · ${p.cash_received_by}` : ''}` : q?.card_brand ? `${q.card_brand} ${q.card_last4 || ''}` : 'Card';
+  const bad = flags.filter(f => f.tone === 'bad');
   return (
     <li className="enf-pay-row" data-testid="enf-payment">
-      <div className="enf-pay-top">
+      <button type="button" className="enf-pay-top" onClick={() => setOpen(v => !v)} aria-expanded={open}
+        style={{ all: 'unset', cursor: 'pointer', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px 10px' }}>
         <span className="enf-pay-amt">{money(q?.amount_cents ?? p?.paid_amount_cents)}</span>
+        <span>{how}</span>
+        {p?.plate && <span className="enf-mono">{p.plate}</span>}
         <span className="enf-muted">{stamp(q?.created_at || p?.paid_at)}</span>
-        {q?.status && <Chip tone={q.status === 'COMPLETED' ? 'ok' : 'warn'}>{q.status.toLowerCase()}</Chip>}
-        {flags.map(f => <Chip key={f.key} tone={f.tone}>{f.label}</Chip>)}
-      </div>
-      {p && (
-        <dl className="enf-facts">
-          <div><dt>Plate</dt><dd className="enf-mono">{p.plate}{p.plate_state ? ` (${p.plate_state})` : ''}</dd></div>
-          <div><dt>Vehicle</dt><dd>{p.vehicle || '—'}</dd></div>
-          <div><dt>Boot</dt><dd>{p.boot || '—'}{p.company ? ` · ${p.company}` : ''}</dd></div>
-          <div className="enf-wide"><dt>Location</dt><dd>{placeLine(p)}{map ? <> · <a href={map} target="_blank" rel="noreferrer">map</a></> : null}{p.gps?.accuracy_m ? ` · ±${Math.round(p.gps.accuracy_m)} m` : ''}</dd></div>
-          <div><dt>Agent's property</dt><dd>{p.property || '—'}</dd></div>
-          <div><dt>Placed</dt><dd>{stamp(p.applied_at)}{p.driver ? ` · ${p.driver}` : ''}</dd></div>
-          <div><dt>Released</dt><dd>{p.released_at ? `${stamp(p.released_at)} · ${p.release_reason}` : '—'}{p.unlocked_at ? ` · removed ${stamp(p.unlocked_at)}` : ''}</dd></div>
-          <div><dt>Payer</dt><dd>{[p.payer_phone, p.payer_email || q?.buyer_email].filter(Boolean).join(' · ') || '—'}</dd></div>
-          <div><dt>Split</dt><dd>LotLogic {money(p.lotlogic_share_cents)} · partner {money(p.partner_share_cents)}</dd></div>
-        </dl>
-      )}
-      {q && (
-        <dl className="enf-facts">
-          <div><dt>Card</dt><dd>{q.card_brand ? `${q.card_brand} ${q.card_last4 || ''}` : '—'}</dd></div>
-          <div><dt>Square fee</dt><dd>{q.fee_cents == null ? 'pending' : money(q.fee_cents)}</dd></div>
-          <div><dt>Net</dt><dd>{money(q.net_cents)}</dd></div>
-          <div><dt>Refunded</dt><dd>{q.refunded_cents ? money(q.refunded_cents) : '—'}</dd></div>
-          <div className="enf-wide"><dt>Square</dt><dd>
-            {q.receipt_url ? <><a href={q.receipt_url} target="_blank" rel="noreferrer">Receipt {q.receipt_number || ''}</a> · </> : null}
-            <a href={q.dashboard_url} target="_blank" rel="noreferrer">Open in Square</a> · <span className="enf-mono">{q.id}</span>
-          </dd></div>
-        </dl>
+        {q && q.status !== 'COMPLETED' && <Chip tone="warn">{q.status.toLowerCase()}</Chip>}
+        {bad.map(f => <Chip key={f.key} tone={f.tone}>{f.label}</Chip>)}
+      </button>
+      {open && (
+        <>
+          {flags.length > 0 && <div className="enf-pay-top">{flags.map(f => <Chip key={f.key} tone={f.tone}>{f.label}</Chip>)}</div>}
+          {p && (
+            <dl className="enf-facts">
+              <div><dt>Plate</dt><dd className="enf-mono">{p.plate}{p.plate_state ? ` (${p.plate_state})` : ''}</dd></div>
+              <div><dt>Vehicle</dt><dd>{p.vehicle || '—'}</dd></div>
+              <div><dt>Boot</dt><dd>{p.boot || '—'}{p.company ? ` · ${p.company}` : ''}</dd></div>
+              <div className="enf-wide"><dt>Location</dt><dd>{placeLine(p)}{map ? <> · <a href={map} target="_blank" rel="noreferrer">map</a></> : null}{p.gps?.accuracy_m ? ` · ±${Math.round(p.gps.accuracy_m)} m` : ''}</dd></div>
+              <div><dt>Agent's property</dt><dd>{p.property || '—'}</dd></div>
+              <div><dt>Placed</dt><dd>{stamp(p.applied_at)}{p.driver ? ` · ${p.driver}` : ''}</dd></div>
+              <div><dt>Released</dt><dd>{p.released_at ? `${stamp(p.released_at)} · ${p.release_reason}` : '—'}{p.unlocked_at ? ` · removed ${stamp(p.unlocked_at)}` : ''}</dd></div>
+              <div><dt>Payer</dt><dd>{[p.payer_phone, p.payer_email || q?.buyer_email].filter(Boolean).join(' · ') || '—'}</dd></div>
+              <div><dt>Split</dt><dd>LotLogic {money(p.lotlogic_share_cents)} · partner {money(p.partner_share_cents)}</dd></div>
+            </dl>
+          )}
+          {q && (
+            <dl className="enf-facts">
+              <div><dt>Square fee</dt><dd>{q.fee_cents == null ? 'pending' : money(q.fee_cents)}</dd></div>
+              <div><dt>Net</dt><dd>{money(q.net_cents)}</dd></div>
+              <div><dt>Refunded</dt><dd>{q.refunded_cents ? money(q.refunded_cents) : '—'}</dd></div>
+              <div className="enf-wide"><dt>Square</dt><dd>
+                {q.receipt_url ? <><a href={q.receipt_url} target="_blank" rel="noreferrer">Receipt {q.receipt_number || ''}</a> · </> : null}
+                <a href={q.dashboard_url} target="_blank" rel="noreferrer">Open in Square</a>
+              </dd></div>
+            </dl>
+          )}
+        </>
       )}
     </li>
   );
 }
 
+const PAY_FILTERS = [{ id: 'all', label: 'All' }, { id: 'card', label: 'Card' }, { id: 'cash', label: 'Cash' }];
+const rowTime = (r) => Date.parse(r.square?.created_at || r.placement?.paid_at || '') || 0;
+
 // The server starts the log on 2026-11-15 (Gabe: "it should only go back to today"); earlier payments were tests.
 function PaymentsLog() {
   const [d, setD] = React.useState(null);
   const [err, setErr] = React.useState('');
+  const [filter, setFilter] = React.useState('all');
+  const [showNoMoney, setShowNoMoney] = React.useState(false);
   const load = React.useCallback(async () => {
     try { setD(await portal('payments')); setErr(''); } catch (x) { setErr(x.message || 'Could not load payments.'); }
   }, []);
@@ -690,31 +961,49 @@ function PaymentsLog() {
     const id = setInterval(load, 60000);
     return () => clearInterval(id);
   }, [load]);
-  const s = paymentsSummary(d?.rows);
-  const since = d?.since ? new Date(d.since).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'America/New_York' }) : '';
+  const s = moneySplit(d?.rows);
+  const since = d?.since ? new Date(d.since).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'America/New_York' }) : '';
+  const rows = (d?.rows || [])
+    .filter(r => showNoMoney || !isNoMoney(r))
+    .filter(r => filter === 'all' || (filter === 'cash' ? r.cash : !!r.square))
+    .sort((a, b) => rowTime(b) - rowTime(a));
+  const tile = (id, label, cents, n) => (
+    <button type="button" className="ls-tile" onClick={() => setFilter(id)} aria-pressed={filter === id}
+      style={{ cursor: 'pointer', textAlign: 'left', font: 'inherit', outline: filter === id ? '2px solid var(--accent)' : undefined }}>
+      <span className="ls-tile-l" style={{ display: 'block' }}>{label}</span>
+      <span className="ls-tile-n" style={{ display: 'block' }}>{money(cents)}</span>
+      <span className="enf-muted">{n} payment{n === 1 ? '' : 's'}</span>
+    </button>
+  );
   return (
     <section className="ls-card enf-pay" aria-labelledby="enf-pay-title" data-testid="enf-payments">
       <div className="ls-card-head">
-        <h3 id="enf-pay-title" className="ls-card-title">Payments</h3>
+        <h3 id="enf-pay-title" className="ls-card-title">Payments{since ? ` since ${since}` : ''}</h3>
       </div>
-      <p className="ls-note">Every Square payment{since ? ` since ${since}` : ''}, joined to the boot placement it paid for, with the placement's GPS matched to our properties.</p>
       {err && <p className="enf-err" role="alert">{err}</p>}
-      {d && !d.square_ok && <p className="enf-warn">Square did not answer ({d.square_error}). Showing what the boots recorded.</p>}
+      {d && !d.square_ok && <p className="enf-warn">Square did not answer ({d.square_error}). Showing cash only.</p>}
       {!d && !err && <p className="ls-note">Loading payments…</p>}
       {d && (
         <>
-          <dl className="ls-tiles ls-tiles--wrap" aria-label="Payment totals">
-            <div className="ls-tile"><dt className="ls-tile-l">Boot payments</dt><dd className="ls-tile-n">{s.count}</dd></div>
-            <div className="ls-tile"><dt className="ls-tile-l">Collected</dt><dd className="ls-tile-n">{money(s.gross)}</dd></div>
-            <div className="ls-tile"><dt className="ls-tile-l">Square fees</dt><dd className="ls-tile-n">{money(s.fees)}</dd></div>
-            <div className="ls-tile"><dt className="ls-tile-l">Refunded</dt><dd className="ls-tile-n">{money(s.refunded)}</dd></div>
-            <div className="ls-tile"><dt className="ls-tile-l">Net</dt><dd className="ls-tile-n">{money(s.net)}</dd></div>
-            <div className="ls-tile"><dt className="ls-tile-l">At a property</dt><dd className="ls-tile-n">{s.atProperty} of {s.count}</dd></div>
-          </dl>
-          {d.rows.length === 0 && <p className="ls-note">No Square payments yet{since ? ` since ${since}` : ''}.</p>}
+          <div className="ls-tiles ls-tiles--wrap" aria-label="Payment totals" data-testid="enf-pay-totals">
+            {tile('card', 'Card', s.cardCents, s.card)}
+            {tile('cash', 'Cash', s.cashCents, s.cash)}
+            {tile('all', 'Total', s.totalCents, s.card + s.cash)}
+          </div>
+          <div className="pq-segments" role="group" aria-label="Show">
+            {PAY_FILTERS.map(f => (
+              <button key={f.id} type="button" className="pq-segment" aria-pressed={filter === f.id} onClick={() => setFilter(f.id)}>{f.label}</button>
+            ))}
+          </div>
+          {rows.length === 0 && <p className="ls-note">No payments here yet.</p>}
           <ul className="enf-pay-list">
-            {d.rows.map((r, i) => <PaymentRow key={r.square?.id || r.placement?.id || i} r={r} />)}
+            {rows.map((r, i) => <PaymentRow key={r.square?.id || r.placement?.id || i} r={r} />)}
           </ul>
+          {s.hidden > 0 && (
+            <button type="button" className="ls-refresh" onClick={() => setShowNoMoney(v => !v)} data-testid="enf-pay-nomoney">
+              {showNoMoney ? 'Hide declined and $0 attempts' : `Show declined and $0 attempts (${s.hidden})`}
+            </button>
+          )}
         </>
       )}
     </section>
@@ -836,6 +1125,38 @@ function AgentsPanel() {
   );
 }
 
+// ── the Enforcement tab's own tabs ─────────────────────────────
+// Owner, 2026-12-24: "organize the enforcement panel so everything is under tabs ... needs to be simplified".
+// Admins: Boots · Requests · Payments · Agents. Agents: Boots · Requests · Properties. No pay sticker (owner, 2026-12-24).
+const ENF_TAB_KEY = 'lotlogic_enf_tab';
+const ADMIN_TABS = [{ id: 'boots', label: 'Boots' }, { id: 'requests', label: 'Requests' }, { id: 'payments', label: 'Payments' }, { id: 'agents', label: 'Agents' }];
+const AGENT_TABS = [{ id: 'boots', label: 'Boots' }, { id: 'requests', label: 'Requests' }, { id: 'properties', label: 'Properties' }];
+
+function EnfTabs({ tabs, value, onChange }) {
+  const onKey = (e) => {
+    const i = tabs.findIndex(t => t.id === value);
+    const step = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+    if (!step) return;
+    e.preventDefault();
+    const next = tabs[(Math.max(0, i) + step + tabs.length) % tabs.length];
+    onChange(next.id);
+    requestAnimationFrame(() => document.getElementById(`enf-tab-${next.id}`)?.focus());
+  };
+  return (
+    <div className="pp-tabbar" style={{ marginBottom: 14 }}>
+      <div className="pp-tabs" role="tablist" aria-label="Enforcement" onKeyDown={onKey}>
+        {tabs.map(t => (
+          <button key={t.id} id={`enf-tab-${t.id}`} type="button" role="tab" className="pp-tab" aria-selected={value === t.id}
+            aria-controls="enf-panel" tabIndex={value === t.id ? 0 : -1} onClick={() => onChange(t.id)} data-testid={`enf-tab-${t.id}`}>
+            <span className="pp-tab-long">{t.label}{t.count ? ` (${t.count})` : ''}</span>
+            <span className="pp-tab-short">{t.label}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export default function EnforcementPage({ agent = false }) {
   const [placements, setPlacements] = React.useState(null);
   const [me, setMe] = React.useState(null);
@@ -846,6 +1167,13 @@ export default function EnforcementPage({ agent = false }) {
   const [open, setOpen] = React.useState(null);
   const [placing, setPlacing] = React.useState(false);
   const [asOf, setAsOf] = React.useState(null);
+  const tabs = agent ? AGENT_TABS : ADMIN_TABS;
+  const [tab, setTabState] = React.useState(() => {
+    let t = null;
+    try { t = localStorage.getItem(ENF_TAB_KEY); } catch { /* none kept */ }
+    return tabs.some(x => x.id === t) ? t : 'boots';
+  });
+  const setTab = (t) => { setTabState(t); try { localStorage.setItem(ENF_TAB_KEY, t); } catch { /* not kept */ } };
 
   const load = React.useCallback(async () => {
     try {
@@ -855,6 +1183,8 @@ export default function EnforcementPage({ agent = false }) {
       setErr(x.message || 'Could not load the boots on cars.');
     }
   }, []);
+  const square = useSquareReturn(() => load());
+  React.useEffect(() => { if (square.openId) { setOpen(square.openId); setTabState('boots'); } }, [square.openId]);
   // The properties, each with its `paused_until`: on open and again whenever a
   // placement starts, so a pause set since is said before the photo.
   const loadProperties = React.useCallback(() => portal('properties')
@@ -889,51 +1219,63 @@ export default function EnforcementPage({ agent = false }) {
           <button type="button" className="ls-refresh" onClick={load}>Refresh</button>
         </div>
       </div>
-      <p className="ls-source">{agent ? `Boots on cars · ${me?.name || 'LotLogic agent'}` : 'Boots on cars · LotLogic admins only'}</p>
+      <EnfTabs tabs={tabs.map(t => (t.id === 'boots' && counts.onCars ? { ...t, count: counts.onCars } : t))} value={tab} onChange={setTab} />
 
       {err && <div className="pq-banner" role="status">{err}</div>}
-      {placements === null && !err && <p className="ls-note">Loading the boots on cars…</p>}
-
-      {placements && (
-        <>
-          <div className="enf-actions">
-            <button type="button" className="pq-btn pq-btn--primary" data-testid="boot-a-car" onClick={() => { setPlacing(true); window.scrollTo(0, 0); }}>Boot a car</button>
-          </div>
-          <dl className="ls-tiles ls-tiles--wrap" aria-label="Boots on cars">
-            <div className="ls-tile"><dt className="ls-tile-l">On cars</dt><dd className="ls-tile-n">{counts.onCars}</dd></div>
-            <div className="ls-tile"><dt className="ls-tile-l">To take off</dt><dd className="ls-tile-n">{counts.toRemove}</dd></div>
-          </dl>
-
-          {list.length === 0 && <p className="ls-note">No boots on cars, and none taken off today.</p>}
-          <ul className="enf-list">
-            {list.map(p => {
-              const st = placementStatus(p);
-              const isOpen = open === p.id;
-              const when = onCar(p.status) ? `placed ${ago(p.applied_at)}` : p.unlocked_at ? `taken off ${ago(p.unlocked_at)}` : '';
-              const sub = [p.property, bootNo(p.boot_number), when].filter(Boolean).join(' · ');
-              return (
-                <li key={p.id} className={`ls-card enf-boot${isOpen ? ' is-open' : ''}`} data-testid="placement-row">
-                  <button type="button" className="enf-boot-head" onClick={() => setOpen(isOpen ? null : p.id)} aria-expanded={isOpen}>
-                    <span className="enf-boot-name enf-mono">{p.plate_text}{p.plate_state ? ` ${p.plate_state}` : ''}</span>
-                    <span className="enf-boot-meta">
-                      <Chip tone={STATUS_TONE[st.tone]}>{st.text}</Chip>
-                      {sub && <span className="enf-muted">{sub}</span>}
-                    </span>
-                  </button>
-                  {isOpen && <PlacementDetail placementId={p.id} admin={!agent} onChanged={load} />}
-                </li>
-              );
-            })}
-          </ul>
-        </>
+      {square.note && (
+        <p className={square.note.tone === 'err' ? 'enf-err' : square.note.tone === 'ok' ? 'enf-ok' : 'enf-muted'} role="status" data-testid="square-return">
+          {square.note.text}
+        </p>
       )}
 
-      {properties !== null && <BootRequestsSection properties={properties} />}
-      {agent && <PropertiesCard properties={properties} error={propsErr} />}
-      {agent && <StripMallCamerasCard />}
-      {!agent && <PaySticker />}
-      {!agent && <AgentsPanel />}
-      {!agent && <PaymentsLog />}
+      <div id="enf-panel" role="tabpanel" aria-labelledby={`enf-tab-${tab}`}>
+        {tab === 'boots' && (
+          <>
+            {placements === null && !err && <p className="ls-note">Loading the boots on cars…</p>}
+            {placements && (
+              <>
+                <div className="enf-actions">
+                  <button type="button" className="pq-btn pq-btn--primary" data-testid="boot-a-car" onClick={() => { setPlacing(true); window.scrollTo(0, 0); }}>Boot a car</button>
+                </div>
+                <dl className="ls-tiles ls-tiles--wrap" aria-label="Boots on cars">
+                  <div className="ls-tile"><dt className="ls-tile-l">On cars</dt><dd className="ls-tile-n">{counts.onCars}</dd></div>
+                  <div className="ls-tile"><dt className="ls-tile-l">To take off</dt><dd className="ls-tile-n">{counts.toRemove}</dd></div>
+                </dl>
+                {list.length === 0 && <p className="ls-note">No boots on cars, and none taken off today.</p>}
+                <ul className="enf-list">
+                  {list.map(p => {
+                    const st = placementStatus(p);
+                    const isOpen = open === p.id;
+                    const when = onCar(p.status) ? `placed ${ago(p.applied_at)}` : p.unlocked_at ? `taken off ${ago(p.unlocked_at)}` : '';
+                    const sub = [p.property, bootNo(p.boot_number), when].filter(Boolean).join(' · ');
+                    return (
+                      <li key={p.id} className={`ls-card enf-boot${isOpen ? ' is-open' : ''}`} data-testid="placement-row">
+                        <button type="button" className="enf-boot-head" onClick={() => setOpen(isOpen ? null : p.id)} aria-expanded={isOpen}>
+                          <span className="enf-boot-name enf-mono">{p.plate_text}{p.plate_state ? ` ${p.plate_state}` : ''}</span>
+                          <span className="enf-boot-meta">
+                            <Chip tone={STATUS_TONE[st.tone]}>{st.text}</Chip>
+                            {sub && <span className="enf-muted">{sub}</span>}
+                          </span>
+                        </button>
+                        {isOpen && <PlacementDetail placementId={p.id} admin={!agent} onChanged={load} />}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </>
+            )}
+          </>
+        )}
+        {tab === 'requests' && (properties !== null ? <BootRequestsSection properties={properties} /> : <p className="ls-note">Loading…</p>)}
+        {tab === 'properties' && agent && (
+          <>
+            <PropertiesCard properties={properties} error={propsErr} />
+            <StripMallCamerasCard />
+          </>
+        )}
+        {tab === 'payments' && !agent && <PaymentsLog />}
+        {tab === 'agents' && !agent && <AgentsPanel />}
+      </div>
     </section>
   );
 }

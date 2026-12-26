@@ -187,6 +187,29 @@ export function paymentFlags(row) {
 /** Square statuses that are money that never arrived; they are listed but never counted. */
 export const UNCOLLECTED = new Set(['FAILED', 'CANCELED']);
 
+/** A row that never brought money in: a declined or canceled card, or a $0 Square entry. Hidden unless asked for. */
+export function isNoMoney(row) {
+  if (row?.cash) return false;
+  if (row?.square) return UNCOLLECTED.has(row.square.status) || !(Number(row.square.amount_cents) > 0);
+  return !(Number(row?.placement?.paid_amount_cents) > 0);
+}
+
+/**
+ * The three numbers the Payments tab leads with: every completed card payment in Square (tied to a boot or not, less
+ * refunds), the cash agents took, and the two together. `card` and `cash` count rows; `hidden` the no-money rows.
+ */
+export function moneySplit(rows) {
+  const list = Array.isArray(rows) ? rows : [];
+  const card = list.filter(r => r.square && !isNoMoney(r));
+  const cash = list.filter(r => r.cash && !isNoMoney(r));
+  const cardCents = card.reduce((a, r) => a + (Number(r.square.amount_cents) || 0) - (Number(r.square.refunded_cents) || 0), 0);
+  const cashCents = cash.reduce((a, r) => a + (Number(r.placement?.paid_amount_cents) || 0), 0);
+  return {
+    cardCents, cashCents, totalCents: cardCents + cashCents,
+    card: card.length, cash: cash.length, hidden: list.filter(isNoMoney).length,
+  };
+}
+
 /** Totals over the payment rows: collected boot payments only, Square's numbers where Square has them. */
 export function paymentsSummary(rows) {
   const list = Array.isArray(rows) ? rows : [];

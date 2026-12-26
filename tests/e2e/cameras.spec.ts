@@ -73,6 +73,8 @@ async function open(page: Page, who: Who, pathname: string, { connected = true, 
   await signIn(page, world);
   await mockBackend(page, world);
   await routeRunner(page, rn); // after the world's routes, so it wins for the runner's origin
+  // The strip mall cameras are on the Enforcement tab's Properties tab.
+  await page.addInitScript(() => { if (!localStorage.getItem('lotlogic_enf_tab')) localStorage.setItem('lotlogic_enf_tab', 'properties'); });
   await page.goto(`${server.origin}${pathname}`);
   return { world, rn };
 }
@@ -248,6 +250,7 @@ test.describe('Live cameras @desktop-only', () => {
     await signIn(page, world);
     await mockBackend(page, world);
     await routeRunner(page, rn);
+    await page.addInitScript(() => { if (!localStorage.getItem('lotlogic_enf_tab')) localStorage.setItem('lotlogic_enf_tab', 'properties'); });
     await page.goto(`${server.origin}/app`);
     const card = page.getByTestId('enf-strip-mall-cameras');
     await expect(card.getByTestId('enf-cam-property')).toHaveCount(2, { timeout: 30_000 });

@@ -67,10 +67,10 @@ dd.mono{font-family:var(--mono);letter-spacing:.08em}
 </div></header>
 
 <main><div class="wrap">
-  <!-- 1. the plate: every boot carries the same QR code to this page, and the plate finds the car -->
+  <!-- 1. the plate: always typed, even from the agent's pay QR (?d=), and it must match the booted car -->
   <form id="enter" class="step" novalidate>
     <label for="plate">LICENSE PLATE</label>
-    <p class="hint">Enter the plate of the booted car exactly as it reads, letters and numbers only.</p>
+    <p id="hint" class="hint">Enter the plate of the booted car exactly as it reads, letters and numbers only.</p>
     <input id="plate" class="big" name="plate" inputmode="text" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="ABC1234" aria-describedby="err">
     <p id="err" class="err" role="alert"></p>
     <button id="find" class="primary" type="submit" disabled>Find my vehicle</button>
@@ -117,6 +117,10 @@ let current = null;   // the id of the placement being shown
 let view = null;      // the last GET answer for it
 let timer = null;
 let paidReturn = false;
+let pendingId = null; // from the agent's pay QR (?d=): the car is known, the plate must still be typed and match
+// The typed plate, kept for this tab only (never in the URL), so polling and Square's return need not ask again.
+const savePlate = (id, p) => { try { sessionStorage.setItem('plate:' + id, p); } catch (_) {} };
+const savedPlate = id => { try { return sessionStorage.getItem('plate:' + id) || ''; } catch (_) { return ''; } };
 
 const cleanPlate = v => String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10);
 const money = (cents, cur) => (cents / 100).toLocaleString('en-US', { style: 'currency', currency: cur || 'USD' });
@@ -143,23 +147,29 @@ function findFail(msg) {
   $('err').textContent = msg; plateIn.setAttribute('aria-invalid', 'true');
   show('enter'); plateIn.focus(); plateIn.select();
 }
-$('enter').addEventListener('submit', e => { e.preventDefault(); const p = cleanPlate(plateIn.value); if (plateOk(p)) load('plate=' + encodeURIComponent(p), true); });
+$('enter').addEventListener('submit', e => {
+  e.preventDefault(); const p = cleanPlate(plateIn.value); if (!plateOk(p)) return;
+  load(pendingId ? 'd=' + pendingId + '&plate=' + encodeURIComponent(p) : 'plate=' + encodeURIComponent(p), true, p);
+});
 
 // ── 2. the vehicle ──────────────────────────────────────
 // query: "plate=..." from the form, or "d=<id>" when coming back (from Square, or a reload).
-async function load(query, fromInput) {
+async function load(query, fromInput, typed) {
   const btn = $('find'); if (fromInput) { btn.disabled = true; btn.textContent = 'Finding…'; }
   try {
     const v = await api(query);
-    current = v.id; view = v;
+    current = v.id; view = v; pendingId = null;
+    if (typed) savePlate(v.id, typed);
     history.replaceState(null, '', '/?d=' + v.id + (paidReturn ? '&paid=1' : ''));
     render();
   } catch (e) {
-    if (e.status === 404) findFail("No boot is on a car with that plate. Check the plate and try again, or call the number on the boot.");
+    if (e.code === 'plate_mismatch') findFail("That plate doesn't match the booted car. Check the plate and try again.");
+    else if (e.status === 404) findFail("No boot is on a car with that plate. Check the plate and try again, or call the number on the boot.");
     else findFail("We couldn't look that up right now. Check your signal and try again.");
   } finally { btn.textContent = 'Find my vehicle'; btn.disabled = !plateOk(cleanPlate(plateIn.value)); }
 }
-const reload = () => api('d=' + encodeURIComponent(current));
+const byId = () => 'd=' + encodeURIComponent(current) + '&plate=' + encodeURIComponent(savedPlate(current));
+const reload = () => api(byId());
 
 function render() {
   const v = view;
@@ -220,17 +230,17 @@ $('pay').addEventListener('click', async () => {
   if (!$('agree').checked) return;
   const btn = $('pay'); btn.disabled = true; btn.textContent = 'Opening checkout…'; $('payErr').textContent = '';
   try {
-    const r = await post({ d: current, action: 'checkout', agree: true });
+    const r = await post({ d: current, plate: savedPlate(current), action: 'checkout', agree: true });
     location.href = r.checkout_url;
   } catch (e) {
-    if (e.code === 'already_paid') { paidReturn = true; load('d=' + current, false); return; }
+    if (e.code === 'already_paid') { paidReturn = true; load(byId(), false); return; }
     $('payErr').textContent = e.code === 'terms_required' ? 'Tick the box to agree to the Terms and Services.' : "We couldn't open checkout. Try again in a moment.";
     btn.textContent = 'Pay now'; payReady();
   }
 });
 
 $('again').addEventListener('click', () => {
-  stopPoll(); current = null; view = null; paidReturn = false;
+  stopPoll(); current = null; view = null; paidReturn = false; pendingId = null; $('hint').textContent = HINT;
   history.replaceState(null, '', '/');
   plateIn.value = ''; $('find').disabled = true; show('enter'); plateIn.focus();
 });
@@ -238,7 +248,12 @@ $('again').addEventListener('click', () => {
 const qs = new URLSearchParams(location.search);
 paidReturn = qs.get('paid') === '1';
 const back = qs.get('d');
-if (back && /^[0-9a-f-]{36}$/i.test(back)) load('d=' + back, false);
+const HINT = $('hint').textContent;
+if (back && /^[0-9a-f-]{36}$/i.test(back)) {
+  const p = savedPlate(back);
+  if (p) load('d=' + back + '&plate=' + encodeURIComponent(p), false);
+  else { pendingId = back; $('hint').textContent = 'Enter the plate of your car to continue, letters and numbers only.'; show('enter'); plateIn.focus(); }
+}
 </script>
 </body>
 </html>

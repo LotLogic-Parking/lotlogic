@@ -7,7 +7,7 @@ import {
   emergencyReady, esc, initials, lockBody, newPlacement, normPlate, bootPauseNotice, PAY_PAGE, placementActions, placementCounts,
   placementMissing, placementNotes, placementNotices, placementStatus, PLACEMENT_PHOTO, PLATE_PHOTO, RELEASE_VERSION, signMissing,
   signPlacement, sortPlacements, vehicleLine,
-} from '../src/agent/logic.js';
+hhmmNow, removalBody, removalMissing, removalTimeIso, } from '../src/agent/logic.js';
 
 const NOW = Date.parse('2026-11-16T15:00:00Z');
 const PNG = 'data:image/png;base64,AAAA';
@@ -46,18 +46,31 @@ test('bootNo and cleanBootNumber: the number painted on the boot, optional', () 
   assert.equal(cleanBootNumber('x'.repeat(30)).length, 20);
 });
 
-test('PAY_PAGE: the one sticker on every boot opens the pay page, no code in it', () => {
+test('PAY_PAGE: the motorist pay page the pay QR opens', () => {
   assert.equal(PAY_PAGE, 'https://boot-release.vercel.app');
 });
 
 // ── one placement (GET /placement?id=) ─────────────────────────────────────
-test('placementActions: take cash, waive or emergency release; then mark removed; nothing once off the car', () => {
+test('placementActions: pay QR, charge card, take cash, waive or emergency release; then mark removed; nothing once off the car', () => {
   assert.deepEqual(placementActions({ status: 'active' }), [
-    { act: 'cash', label: 'Take cash', kind: 'primary' },
+    { act: 'qr', label: 'Show pay QR', kind: 'primary' },
+    { act: 'tow', label: 'Dispatch tow', kind: 'primary' },
+    { act: 'card', label: 'Charge card', kind: 'secondary' },
+    { act: 'cash', label: 'Take cash', kind: 'secondary' },
     { act: 'waive', label: 'Release without payment', kind: 'secondary' },
     { act: 'emergency', label: 'Emergency release', kind: 'danger-ghost' },
   ]);
   assert.deepEqual(placementActions({ status: 'release_authorized' }), [{ act: 'removed', label: 'Mark removed', kind: 'primary' }]);
+  // once a tow is dispatched, Dispatch tow is gone and the notice says so
+  const towed = { status: 'active', fee_cents: 25000, tow: { at: '2026-12-24T22:41:00Z', by: 'Dana Reyes', company: 'Advance Towing CLT' } };
+  assert.equal(placementActions(towed).some((a) => a.act === 'tow'), false);
+  assert.match(placementNotices(towed)[0].title, /^Tow dispatched at /);
+  assert.equal(placementNotices(towed)[0].text, 'Texted to Advance Towing CLT by Dana Reyes. Waiting for them to text back to confirm. Mark it removed once the boot is off.');
+  const ok = placementNotices({ ...towed, tow: { ...towed.tow, confirmed_at: '2026-12-24T22:45:00Z' } })[0];
+  assert.match(ok.title, /^Tow confirmed at /);
+  assert.match(ok.text, /Advance Towing CLT texted back to confirm\. ETA not sent yet\./);
+  const eta = placementNotices({ ...towed, tow: { ...towed.tow, confirmed_at: '2026-12-24T22:45:00Z', eta: { minutes: 14, arrive_at: '2026-12-24T23:00:00Z' } } })[0];
+  assert.match(eta.text, /Truck ETA about 14 min \(around /);
   assert.deepEqual(placementActions({ status: 'unlocked' }), []);
   assert.deepEqual(placementActions({ status: 'cancelled' }), []);
   assert.deepEqual(placementActions(null), []);
@@ -66,7 +79,7 @@ test('placementActions: take cash, waive or emergency release; then mark removed
 test('placementNotices: waiting for payment; released by card, cash, waiver or emergency', () => {
   assert.deepEqual(placementNotices({ status: 'active', fee_cents: 25000 }), [{
     tone: 'on', title: 'Waiting for payment',
-    text: '$250.00 fee. The motorist pays by scanning the QR code on the boot, or pays you in cash (Take cash).',
+    text: '$250.00 fee. The motorist pays on their phone by scanning your pay QR (Show pay QR), or pays you: by card on Square (Charge card) or in cash (Take cash).',
   }]);
   const released = (dep) => placementNotices({ status: 'release_authorized', ...dep })[0];
   const cash = released({ release_reason: 'cash', paid_at: '2026-11-16T20:05:00Z', paid_amount_cents: 25000, cash_received_by: 'Sam Lee', property: 'Mayfield' });
@@ -222,4 +235,27 @@ test('cashReleaseText: word for word what _shared/release.ts writes, with its ve
     'I, Jane Doe, paid $250.00 in cash to Sam Lee of LotLogic on 12/11/2026, 3:05 PM to have the boot' + tail,
   );
   assert.match(cashReleaseText({}), /^I, \[motorist name\], paid \$0\.00 in cash to \[agent\] of LotLogic on .* to have the boot removed from the vehicle with plate \[plate\]\./);
+});
+
+test('removal note: time, amount collected and tow dispatched are required; the note is optional', () => {
+  const now = new Date(2026, 11, 24, 21, 30);
+  assert.deepEqual(removalMissing({ time: '', collected: '', tow: '' }),
+    ['the time the boot came off', 'how much was collected ($0 if nothing)', 'whether a tow was dispatched']);
+  assert.deepEqual(removalMissing({ time: '21:10', collected: '0', tow: 'no' }), []);
+  assert.equal(hhmmNow(now), '21:30');
+  assert.equal(removalTimeIso('21:10', now), new Date(2026, 11, 24, 21, 10).toISOString());
+  assert.equal(removalTimeIso('23:50', now), new Date(2026, 11, 23, 23, 50).toISOString()); // later than now: yesterday
+  assert.equal(removalTimeIso('25:00', now), null);
+  assert.deepEqual(removalBody({ time: '21:10', collected: '150', tow: 'yes', note: ' towed after ' }, now), {
+    removed_at: new Date(2026, 11, 24, 21, 10).toISOString(), collected_cents: 15000, tow_dispatched: true, note: 'towed after',
+  });
+});
+
+test('removal note after a tow was dispatched: was the car towed? replaces the tow question', () => {
+  const now = new Date(2026, 11, 24, 21, 30);
+  assert.deepEqual(removalMissing({ time: '21:10', collected: '0', towDispatched: true, towed: '' }), ['whether the car was towed']);
+  assert.deepEqual(removalMissing({ time: '21:10', collected: '0', towDispatched: true, towed: 'no' }), []);
+  assert.deepEqual(removalBody({ time: '21:10', collected: '250', towDispatched: true, towed: 'no', note: '' }, now), {
+    removed_at: new Date(2026, 11, 24, 21, 10).toISOString(), collected_cents: 25000, note: '', towed: false,
+  });
 });

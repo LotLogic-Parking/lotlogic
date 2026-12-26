@@ -51,12 +51,12 @@ test('an unknown property list never collapses the nav', () => {
 
 test('partner nav omits requests until Task 27 flips the constant', () => {
   const tabs = navTabsFor('partner', [{ features: { cameras: false } }], { partnerRequestsReady: false });
-  assert.deepEqual(ids(tabs), ['lots', 'lookup', 'activity', 'account']);
+  assert.deepEqual(ids(tabs), ['lots', 'boottows', 'lookup', 'activity', 'account']);
 });
 
 test('partner nav lists requests when told it is ready (and the partner has a portal property)', () => {
   const tabs = navTabsFor('partner', [{ property_type: 'apartment' }], { partnerRequestsReady: true });
-  assert.deepEqual(ids(tabs), ['lots', 'requests', 'lookup', 'activity', 'account']);
+  assert.deepEqual(ids(tabs), ['lots', 'requests', 'boottows', 'lookup', 'activity', 'account']);
   assert.equal(labelOf(tabs, 'requests'), 'Requests');
 });
 
@@ -102,7 +102,7 @@ test('a partner with only truck plazas (NMLD) keeps the pre-portal nav: no Reque
 
 test('a partner with an apartment property (N Style) gets Requests and Lookup', () => {
   const mixed = [{ id: 'p1', property_type: 'truck_plaza' }, { id: 'p2', property_type: 'apartment', features: { cameras: false } }];
-  assert.deepEqual(ids(navTabsFor('partner', mixed, { partnerRequestsReady: true })), ['lots', 'requests', 'lookup', 'activity', 'account']);
+  assert.deepEqual(ids(navTabsFor('partner', mixed, { partnerRequestsReady: true })), ['lots', 'requests', 'boottows', 'lookup', 'activity', 'account']);
 });
 
 // ── A Truck signed in (tow-company team spec §2.3, P2) ───────
@@ -146,7 +146,7 @@ test('Admin, Dispatch and a pre-team login keep the full partner nav and the tru
   const plazaOnly = [{ id: 'p1', property_type: 'truck_plaza' }];
   for (const memberRole of ['admin', 'dispatcher', null, undefined]) {
     assert.deepEqual(ids(navTabsFor('partner', TWO_APARTMENTS, { memberRole, partnerRequestsReady: true })),
-      ['lots', 'requests', 'lookup', 'activity', 'account'], String(memberRole));
+      ['lots', 'requests', 'boottows', 'lookup', 'activity', 'account'], String(memberRole));
     assert.deepEqual(ids(navTabsFor('partner', plazaOnly, { memberRole, partnerRequestsReady: true })),
       ['lots', 'activity', 'account'], String(memberRole));
   }
@@ -199,6 +199,13 @@ test('a non-admin owner with cameras keeps the four tabs; an office keeps Proper
 
 test('platformAdmin means nothing to a partner or a Truck', () => {
   const apt = [{ property_type: 'apartment' }];
-  assert.deepEqual(ids(navTabsFor('partner', apt, { partnerRequestsReady: true, platformAdmin: true })), ['lots', 'requests', 'lookup', 'activity', 'account']);
+  assert.deepEqual(ids(navTabsFor('partner', apt, { partnerRequestsReady: true, platformAdmin: true })), ['lots', 'requests', 'boottows', 'lookup', 'activity', 'account']);
   assert.deepEqual(ids(navTabsFor('partner', apt, { memberRole: 'driver', partnerRequestsReady: true, platformAdmin: true })), ['lookup', 'requests', 'account']);
+});
+
+test('a tow-only company (Advance Towing) sees Boot tows, Cameras and Account only, and lands on Boot tows', async () => {
+  const { navTabsFor: nav, homeTabFor: home, TOW_ONLY_PARTNER_IDS } = await import('../src/lib/features.js');
+  assert.deepEqual(nav('partner', [{ property_type: 'apartment' }], { partnerRequestsReady: true, towOnly: true }).map(t => t.label), ['Boot tows', 'Cameras', 'Account']);
+  assert.equal(home(null, true), 'boottows');
+  assert.ok(TOW_ONLY_PARTNER_IDS.includes('512fb7f5-7789-44ea-96c9-c37ea24e58ca'));
 });

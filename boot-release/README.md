@@ -1,7 +1,8 @@
 # boot-release: the motorist pay page
 
-`https://boot-release.vercel.app` is what the QR sticker on every keyed boot opens: the same sticker on every boot, since
-boots are not registered. The motorist types the plate of the booted car and the page finds the open placement.
+`https://boot-release.vercel.app` is the motorist's pay page. No sticker goes on boots any more (2026-12-24): the agent shows
+a pay QR that opens it at one placement (`?d=<id>`). A motorist who comes here directly types the plate and the page finds
+the open placement.
 
 - One static file, `index.html`, with no build step. Its API is the `boot-pay` edge function
   (`supabase/functions/boot-pay/index.ts`).
@@ -10,7 +11,7 @@ boots are not registered. The motorist types the plate of the booted car and the
   "The boot has been removed". The tick goes with the checkout request (`agree: true`); boot-pay records it and refuses
   checkout without it.
 - It is its own Vercel project, `boot-release` (team `gabebs1-2452s-projects`), not part of the dashboard's `lotlogic`
-  project, so the sticker URL stays short. It is **not** deployed by merging to `main`: deploy this folder to that
+  project, so the URL stays short. It is **not** deployed by merging to `main`: deploy this folder to that
   project after each change (Vercel CLI from the repo root, `vercel deploy --prod`, linked to `boot-release`: the
   project's Root Directory setting is `boot-release`).
 - `boot-pay`'s `BOOT_PAY_PAGE_URL` secret must be `https://boot-release.vercel.app`: Square sends the payer back to

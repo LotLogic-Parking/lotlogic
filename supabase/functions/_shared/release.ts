@@ -24,6 +24,24 @@ export function cashReleaseText(
     `inspected the vehicle and its wheel. ${LIABILITY} (Release ${RELEASE_VERSION})`;
 }
 
+/** Version of the release for a card charged by the agent on Square at the car; versioned apart from the cash one. */
+export const AGENT_CARD_RELEASE_VERSION = "draft-2026-12-24.1";
+
+/**
+ * A card the agent charged at the car on LotLogic's Square app (Tap to Pay): signed on the agent's phone before the
+ * charge. Mirrored in frontend/src/agent/logic.js agentCardReleaseText.
+ */
+export function agentCardReleaseText(
+  r: { name: string; amountCents: number; plate: string; bootNumber?: string | null; agent: string; at: Date },
+): string {
+  const when = r.at.toLocaleString("en-US", {
+    timeZone: TZ, year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit",
+  });
+  return `I, ${r.name}, paid ${dollars(r.amountCents)} by card to ${r.agent} of LotLogic on ${when} to have ${theBoot(r.bootNumber)} ` +
+    `removed from the vehicle with plate ${r.plate}. I confirm the boot was removed in my presence and that I have ` +
+    `inspected the vehicle and its wheel. ${LIABILITY} (Release ${AGENT_CARD_RELEASE_VERSION})`;
+}
+
 /** Version of the card Terms and Services; versioned apart from the cash release, which is unchanged. */
 export const CARD_TERMS_VERSION = "draft-2026-12-16.1";
 
