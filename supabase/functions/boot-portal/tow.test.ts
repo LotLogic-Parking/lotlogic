@@ -1,5 +1,5 @@
 import { assertEquals } from "https://deno.land/std@0.224.0/assert/mod.ts";
-import { etaMinutes, newEtaToken, towCancelText, towRef, towState, towText, validLatLon } from "./tow.ts";
+import { etaMinutes, newEtaToken, towCancelText, towRef, towState, towText, usPhone, validLatLon } from "./tow.ts";
 
 Deno.test("towText: the boot's details, one per line, skipping what is unknown", () => {
   assertEquals(towText({
@@ -23,7 +23,7 @@ Deno.test("towState: the newest tow_dispatched event, or null", () => {
   assertEquals(towState([]), null);
   assertEquals(towState(null), null);
   assertEquals(towState([{ server_ts: "2026-12-24T22:41:00Z", details: { name: "Dana Reyes", tow_company: "Advance Towing CLT" } }]),
-    { at: "2026-12-24T22:41:00Z", by: "Dana Reyes", company: "Advance Towing CLT", confirmed_at: null, eta: null });
+    { at: "2026-12-24T22:41:00Z", by: "Dana Reyes", company: "Advance Towing CLT", via: "text", confirmed_at: null, eta: null });
   assertEquals(towState([{ server_ts: "2026-12-24T22:41:00Z" }], [{ server_ts: "2026-12-24T22:45:00Z" }])?.confirmed_at, "2026-12-24T22:45:00Z");
 });
 
@@ -52,4 +52,12 @@ Deno.test("validLatLon and newEtaToken", () => {
   assertEquals(validLatLon("35", -80), false);
   assertEquals(validLatLon(95, -80), false);
   assertEquals(newEtaToken().length, 32);
+});
+
+Deno.test("towState: a called-in tow says so; usPhone formats a US number", () => {
+  const t = towState([{ server_ts: "2026-12-26T15:00:00Z", details: { name: "Jeremiah", tow_company: "Advance Towing CLT", via: "call" } }]);
+  assertEquals(t?.via, "call");
+  assertEquals(usPhone("+19805295237"), "(980) 529-5237");
+  assertEquals(usPhone("9805295237"), "(980) 529-5237");
+  assertEquals(usPhone("+44 20 7946 0000"), "+44 20 7946 0000");
 });

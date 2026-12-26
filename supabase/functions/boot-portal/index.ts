@@ -69,7 +69,7 @@ import { agentCardReleaseText, cashReleaseText } from "../_shared/release.ts";
 import { attestation, bootNumber, OPEN, openCheck, removeCheck } from "./keyed.ts";
 import { cashBody } from "./cash.ts";
 import { removalBody, removalLine } from "./removal.ts";
-import { ETA_TOKEN_TTL_MS, etaMinutes, newEtaToken, sendSms, towCancelText, towRef, towState, towText, validLatLon } from "./tow.ts";
+import { ETA_TOKEN_TTL_MS, etaMinutes, newEtaToken, sendSms, towCancelText, towRef, towState, towText, validLatLon, usPhone } from "./tow.ts";
 import { cardBody, checkCardPayment, feeAmount, paymentIdFromOrder, unclaimedCardPayments } from "./card.ts";
 import { adminEmails, adminFromAuthMe, DEFAULT_DASHBOARD_API, looksLikeJwt, memberFromAuthMe } from "./admin.ts";
 import { addAgent, isLotLogicAgent, listAgents, removeAgent, resendAgent, supabaseStore, type TeamCall } from "./agents.ts";
@@ -255,6 +255,11 @@ const canManage = (me: Me) => me.role === "admin" || me.role === "dispatcher";
 const LIST_COLS = "id, status, plate_text, plate_state, boot_number, property_id, vehicle_make, vehicle_model, vehicle_color, " +
   "applied_at, applied_by, created_at, fee_cents, paid_at, release_reason, released_at, unlocked_at, cancelled_at, partner_id";
 const vehicleOf = (d: Record<string, unknown>) => [d.vehicle_color, d.vehicle_make, d.vehicle_model].filter(Boolean).join(" ") || null;
+
+// Owner, 2026-12-26: "for now the twilio text to the tow driver isn't working so instruct him to call". Until the
+// TOW_SMS_ENABLED secret is "true", Dispatch tow shows the tow company's line, the agent calls, and taps "I called
+// them" to log it (via: "call"); taking off a boot marked for tow tells him to call to cancel. No text is attempted.
+const towTexts = () => Deno.env.get("TOW_SMS_ENABLED") === "true";
 
 // Owner, 2026-12-26: a LotLogic driver sees "only the boots he has": the placements he put on (applied_by). Dispatchers
 // and admins see every LotLogic boot.
@@ -454,7 +459,7 @@ async function placementDetail(db: SupabaseClient, me: Me, id: string | null) {
       emergency_reason_label: dep.emergency_reason ? EMERGENCY_REASONS[dep.emergency_reason] ?? dep.emergency_reason : null,
       emergency_explanation: dep.emergency_explanation,
       gps: point ? { ...point, accuracy_m: dep.lock_accuracy_m ?? null } : null,
-      geo, tow, tow_company, tow_company_phone,
+      geo, tow, tow_company, tow_company_phone, tow_by_text: towTexts(),
     },
     emergency_reasons: EMERGENCY_REASONS,
   };
@@ -940,6 +945,13 @@ async function cancelTow(db: SupabaseClient, me: Me, dep: Record<string, any>): 
   const who = co?.company_name ?? "the tow company";
   const sid = Deno.env.get("TWILIO_ACCOUNT_SID"), token = Deno.env.get("TWILIO_AUTH_TOKEN"), from = Deno.env.get("TWILIO_FROM_NUMBER");
   let messageSid: string | null = null;
+  if (!towTexts()) {
+    await db.from("boot_events").insert({
+      boot_id: dep.boot_id, deployment_id: dep.id, source: "server", transport: "web", action: "tow_cancel_failed",
+      actor_member_id: me.member_id, details: { name: me.name, ...by(me), tow_company: co?.company_name ?? null, via: "call" },
+    });
+    return `Call ${who}${co?.phone ? ` at ${usPhone(co.phone)}` : ""} now to cancel the tow.`;
+  }
   if (co?.phone && sid && token && from) {
     try {
       messageSid = await sendSms({ sid, token, from, to: co.phone, body: towCancelText({
@@ -972,6 +984,20 @@ async function dispatchTow(db: SupabaseClient, me: Me, body: Record<string, unkn
   }
   const { data: co } = await db.from("enforcement_partners").select("company_name, phone").eq("id", prop.tow_company_id).maybeSingle();
   if (!co?.phone) throw new HttpError(409, "no_tow_phone", `${co?.company_name ?? "The tow company"} has no phone number on file. Call them.`);
+  if (!towTexts()) {
+    if (body.called !== true) {
+      throw new HttpError(409, "call_instead", `Texts to the tow company aren't working. Call ${co.company_name} at ${usPhone(co.phone)}, then tap I called them.`);
+    }
+    await db.from("boot_events").insert({
+      boot_id: dep.boot_id, deployment_id: dep.id, source: "server", transport: "web", action: "tow_dispatched", actor_member_id: me.member_id,
+      lat: num(body.lat), lon: num(body.lon), gps_accuracy_m: num(body.accuracy_m),
+      details: { name: me.name, ...by(me), tow_company: co.company_name, via: "call", eta_token: newEtaToken() },
+    });
+    const at = new Date().toLocaleString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" });
+    await db.from("boot_deployments").update({ notes: [dep.notes, `Tow called in ${at} to ${co.company_name} by ${me.name}`].filter(Boolean).join("\n") })
+      .eq("id", dep.id);
+    return { ok: true, message: `Logged: you called ${co.company_name} for the tow.` };
+  }
   const sid = Deno.env.get("TWILIO_ACCOUNT_SID"), token = Deno.env.get("TWILIO_AUTH_TOKEN"), from = Deno.env.get("TWILIO_FROM_NUMBER");
   if (!sid || !token || !from) throw new HttpError(500, "sms_off", `Texting is not set up. Call ${co.company_name} at ${co.phone}.`);
   const point = placementPoint(dep);
