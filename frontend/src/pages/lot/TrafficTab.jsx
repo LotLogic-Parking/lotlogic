@@ -4,7 +4,7 @@ import { SkeletonCards } from '../../ui/Skeletons.jsx';
 import { asOfLine } from '../../lib/lotStatus.js';
 import { db } from '../../lib/db.js';
 import { PhotoFrame } from './Photo.jsx';
-import { VISITS_EMPTY, groupVisitRows, visitLine, visitMetrics, visitRows, visitsSummary } from '../../lib/visits.js';
+import { VISITS_EMPTY, VISITS_EMPTY_PLAIN, groupVisitRows, visitLine, visitMetrics, visitRows, visitsSummary } from '../../lib/visits.js';
 import {
   DAY_OPTIONS,
   DEFAULT_DAYS,
@@ -31,7 +31,7 @@ import {
 // reader ("Tue 5 PM · 14 entries"). The grid scrolls sideways inside its card
 // on a phone; the page never does.
 
-export function TrafficTab({ propertyId, propertyName = '' }) {
+export function TrafficTab({ propertyId, propertyName = '', cameraFree = false }) {
   const [days, setDays] = useState(DEFAULT_DAYS);
   const [data, setData] = useState(null);
   const [visits, setVisits] = useState([]);
@@ -91,7 +91,7 @@ export function TrafficTab({ propertyId, propertyName = '' }) {
     body = (
       <>
         <p className="ls-source" data-testid="traffic-source">
-          <span className="ls-source-main">{sourceLine(series.source)}</span>
+          <span className="ls-source-main">{sourceLine(series.source, { cameraFree })}</span>
           <span aria-hidden="true"> · </span>
           <span>{rangeLine(days)}</span>
         </p>
@@ -111,7 +111,7 @@ export function TrafficTab({ propertyId, propertyName = '' }) {
             {busiest && <span className="ls-card-note">{busiest}</span>}
           </div>
           {total === 0 ? (
-            <p className="ls-note">{emptyLine(series.source, days)}</p>
+            <p className="ls-note">{emptyLine(series.source, days, { cameraFree })}</p>
           ) : (
             <ol className="ls-bars" aria-label="Entries by hour">
               {bars.map(b => (
@@ -168,7 +168,7 @@ export function TrafficTab({ propertyId, propertyName = '' }) {
             {rows.length > 0 && <span className="ls-card-note">{visitsSummary(rows)}</span>}
           </div>
           {rows.length === 0 ? (
-            <p className="ls-note">{VISITS_EMPTY}</p>
+            <p className="ls-note">{cameraFree ? VISITS_EMPTY_PLAIN : VISITS_EMPTY}</p>
           ) : (
             <ol className="ls-visits" aria-label="Visits, newest first">
               {rows.map(r => (

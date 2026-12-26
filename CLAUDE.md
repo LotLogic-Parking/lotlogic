@@ -58,7 +58,6 @@ lotlogic/
 │       ├── tow-confirm/           # Camera-based tow-truck sighting correlator
 │       ├── tow-dispatch-email/    # Partner email w/ action buttons (SendGrid, fallback Resend)
 │       ├── tow-dispatch-sms/      # Partner SMS dispatch
-│       ├── check-violations/      # Soft-expire + batch housekeeping
 │       └── notify-expiring-plates/
 ├── puller/            # Async snapshot capture (Railway worker service)
 ├── monitoring/        # AI monitoring agents (Railway worker service)
@@ -275,7 +274,7 @@ Resolved vs earlier versions of this note:
 - All timestamps are UTC (TIMESTAMPTZ)
 - Legacy `violations` row status is only 'pending' or 'resolved' (CHECK constraint); `alpr_violations` uses a richer state machine driven by `action_taken` + `tow_confirmed_at`
 - `action_taken` values: boot, tow, dismissed, already_gone, no_action, plate_correction; on `alpr_violations` also: `tow`, `no_tow`
-- **User-facing naming rule (updated 2026-05-14)**: the only user-facing term is **parking pass**. Never write "Resident", "Visitor", "Permanent", "Temporary", "Guest", or "Driver" in any UI string, email body, SMS body, or comment. Database column names stay (`resident_plates`, `visitor_passes`, `visitor_name`, `holder_role`) — UI labels everything. Operational note: the two backing tables `visitor_passes` and `resident_plates` are being merged into a unified `parking_passes` table; old tables stay during the cutover window as a rollback safety net.
+- **User-facing naming rule (updated 2026-05-14)**: the only user-facing term is **parking pass**. Never write "Resident", "Visitor", "Permanent", "Temporary", "Guest", or "Driver" in any UI string, email body, SMS body, or comment. Database column names stay (`resident_plates`, `visitor_passes`, `visitor_name`, `holder_role`) — UI labels everything. Operational note: the two backing tables `visitor_passes` and `resident_plates` are being merged into a unified `parking_passes` table; old tables stay during the cutover window as a rollback safety net. **Office-dashboard exception (owner, 2026-12-02):** on the leasing office's Today / On Property screens (and LotLogic's copy of them: `frontend/src/pages/office/**` and their pure halves in `frontend/src/lib/`), every car is labelled **"Resident"** or **"Visitor"** (with a house / ticket / triangle glyph; "Guest" only through the owner's `visitorWord` switch), e.g. "Resident · Unit 4916", "Visitor · Parking pass from Unit 4930 · until 9:12 PM", "Visitor · No parking pass". The thing a visitor holds is still only a **parking pass** (never "visitor pass"), and "Permanent", "Temporary" and "Driver" stay banned there too. Everywhere else the rule above is unchanged. Spec: `docs/superpowers/specs/2026-12-02-office-day-timeline-design.md`.
 
 ## Truck-plaza passes (Apr 2026)
 
@@ -367,9 +366,11 @@ and open questions live in the brain (Supabase schema `brain`, the `/brain/*`
 API, the HQ tab) — not in this document and not in chat.
 <!-- END brain-include -->
 
-## Boot system rules (2026-11-16)
-- boot-portal, boot-pay and boot-report live in supabase/functions/ and deploy from CI on merge to main. Never deploy them by hand.
+## Boot system rules (2026-11-16, keyed only since 2026-12-14)
+- LotLogic fields keyed boots only: ordinary numbered boots opened with their key, no electronics. The portal records the evidence trail (a photo of the plate, which Plate Recognizer reads so the agent does not type it; one wide photo of the boot on the car with the sticker on the window; the agent's signature; the motorist's release for card and cash). Boots are not registered or assigned: the record is the placement (`boot_deployments`), with an optional typed boot number. No pay sticker goes on the boot (since 2026-12-24; the window sticker stays): at the car the agent shows a per-boot pay QR (the pay page at `?d=<id>`), charges the card on Square (Tap to Pay) or takes cash; a motorist on the pay page directly finds their car by plate. Read `docs/keyed-boots.md` before touching boot code. The motor boot and the boot_00 sensor puck are gone (boot-report deleted).
+- boot-portal deploys from CI on merge to main. boot-pay (payments) is deployed by hand on purpose, and so is the pay page `boot-release/` (its own Vercel project, boot-release.vercel.app).
 - LotLogic owns its boots through the enforcement_partners row "LotLogic". Boot agents are partner_members of that company.
-- Fees are integer cents. Never hardcode a fee; read boot_fee_cents from the boot's partner.
+- Fees are integer cents. Never hardcode a fee; read boot_fee_cents from the placement's partner.
 - The boot payments log starts 2026-11-15 (PAYMENTS_LOG_START); earlier payments were tests.
 - Tow-company and leasing-office screens never show fees or revenue.
+- The release of liability wording lives in `supabase/functions/_shared/release.ts` (a draft pending counsel). Change it only together with RELEASE_VERSION, and mirror the cash text in `frontend/src/agent/logic.js`.

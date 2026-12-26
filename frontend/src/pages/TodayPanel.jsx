@@ -1,10 +1,12 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { ago } from '../lib/enforcement.js';
-import { opsFetch, tiles, bootLine, WHERE_LABEL, LOCK_LABEL, assignable, camerasSilentFirst, mapLayout, REFRESH_MS } from '../lib/ops.js';
+import { opsFetch, tiles, placementLine, STATUS_LABEL, camerasSilentFirst, mapLayout, REFRESH_MS } from '../lib/ops.js';
 
 // ── Admin › Today: is everything working, and what needs us now ───
 // Platform admins only (AdminConsolePage is gated on isPlatformAdmin, and
 // admin-ops checks is_platform_admin again). Reloads every 60 s while visible.
+// Keyed boots are not registered (owner, 2026-12-14): Equipment lists the boots
+// on cars now (open placements), not a fleet, and nothing is assigned here.
 
 const AMBER = '#F59E0B';
 const DOT = { red: 'var(--red)', amber: AMBER, grey: 'var(--text-faint)', green: 'var(--green)' };
@@ -60,7 +62,7 @@ function Tiles({ data }) {
   );
 }
 
-function Needs({ needs, onShowBoot }) {
+function Needs({ needs, onShowPlacement }) {
   return (
     <section>
       <h2 className="today-h">Needs you{needs.length ? ` · ${needs.length}` : ''}</h2>
@@ -75,7 +77,7 @@ function Needs({ needs, onShowBoot }) {
               </div>
               <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>{n.detail}{n.at ? ` · ${ago(n.at)}` : ''}</div>
             </div>
-            {n.action?.type === 'boot' && <button className="today-btn" onClick={() => onShowBoot(n.action.id)}>Show boot</button>}
+            {n.action?.type === 'placement' && <button className="today-btn" onClick={() => onShowPlacement(n.action.id)}>Show car</button>}
             {n.action?.type === 'property' && <a className="today-btn" style={{ textDecoration: 'none' }} href={propertyHref(n.action.id)}>Open property</a>}
           </div>
         ))}
@@ -84,45 +86,28 @@ function Needs({ needs, onShowBoot }) {
   );
 }
 
-function BootDetail({ boot, officers, onAssign, busy, error }) {
-  const [to, setTo] = useState('');
-  const options = assignable(boot, officers);
-  const onCar = boot.where === 'car';
+function PlacementDetail({ p }) {
   const kv = (k, v) => v == null || v === '' ? null : (
     <div style={{ display: 'flex', gap: 10, fontSize: 13, padding: '3px 0' }}>
       <div style={{ width: 110, flex: '0 0 auto', color: 'var(--text-faint)' }}>{k}</div>
       <div style={{ color: 'var(--text-primary)', minWidth: 0, wordBreak: 'break-word' }}>{v}</div>
     </div>
   );
-  const pos = boot.position;
+  const pos = p.position;
   return (
-    <div style={{ padding: '4px 16px 16px 38px' }} data-testid="boot-detail">
-      {kv('Holder', boot.holder?.name || 'Nobody')}
-      {boot.car && kv('Car', `${boot.car.plate || '—'}${boot.car.property ? ` at ${boot.car.property}` : ''}${boot.car.since ? `, since ${ago(boot.car.since)}` : ''} · ${boot.car.paid ? 'paid' : 'not paid'}`)}
-      {kv('Lock', LOCK_LABEL[boot.state] ?? 'Unknown')}
-      {kv('Battery', boot.battery_pct != null ? `${boot.battery_pct}%` : null)}
-      {kv('Last check-in', `${ago(boot.last_report_at)}${boot.csq != null ? ` · signal ${boot.csq}` : ''}`)}
-      {pos && kv('Position', <a href={`https://maps.google.com/?q=${pos.lat},${pos.lon}`} target="_blank" rel="noreferrer" style={{ color: 'var(--accent-text)' }}>{pos.source === 'lock' ? 'Where it was locked' : 'Its last GPS fix'}{pos.at ? `, ${ago(pos.at)}` : ''}</a>)}
-      {boot.pending && kv('Waiting', `${boot.pending.cmd === 2 ? 'Lock' : boot.pending.cmd === 1 ? 'Unlock' : 'Command'} ${boot.pending.status}, ${ago(boot.pending.since)}`)}
-      {kv('Company', boot.company)}
-      {kv('QR code', boot.qr_code)}
-      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 12, alignItems: 'center' }}>
-        <label className="sr-only" htmlFor={`assign-${boot.id}`}>Assign {boot.label} to</label>
-        <select id={`assign-${boot.id}`} value={to} onChange={e => setTo(e.target.value)} disabled={onCar || busy || !options.length}
-          style={{ padding: '7px 10px', borderRadius: 8, border: '1px solid var(--border)', background: 'var(--bg-primary)', color: 'var(--text-primary)', fontSize: 13 }}>
-          <option value="">{options.length ? 'Assign to…' : 'No other agent in this company'}</option>
-          {options.map(o => <option key={o.id} value={o.id}>{o.name} ({o.role})</option>)}
-        </select>
-        <button className="today-btn" disabled={!to || onCar || busy} onClick={() => onAssign(boot.id, to).then(ok => ok && setTo(''))}>{boot.holder ? 'Move' : 'Assign'}</button>
-        {boot.holder && <button className="today-btn" disabled={onCar || busy} onClick={() => onAssign(boot.id, null)}>Take back</button>}
-      </div>
-      {onCar && <div style={{ fontSize: 12, color: 'var(--text-faint)', marginTop: 6 }}>It's on a car. It can't change hands until it's released.</div>}
-      {error && <div role="alert" style={{ fontSize: 12, color: 'var(--red)', marginTop: 6 }}>{error}</div>}
+    <div style={{ padding: '4px 16px 16px 38px' }} data-testid="placement-detail">
+      {kv('Property', p.property || '—')}
+      {kv('Boot number', p.boot_number)}
+      {kv('Placed', `${p.applied_at ? ago(p.applied_at) : '—'}${p.applied_by ? ` by ${p.applied_by}` : ''}`)}
+      {kv('Paid', p.paid_at ? ago(p.paid_at) : 'Not paid')}
+      {p.released_at && kv('Released', ago(p.released_at))}
+      {pos && kv('Position', <a href={`https://maps.google.com/?q=${pos.lat},${pos.lon}`} target="_blank" rel="noreferrer" style={{ color: 'var(--accent-text)' }}>Where it was placed</a>)}
+      {kv('Company', p.company)}
     </div>
   );
 }
 
-function Equipment({ data, openBoot, setOpenBoot, onAssign, busy, assignError }) {
+function Equipment({ data, openBoot, setOpenBoot }) {
   const [tab, setTab] = useState('boots');
   const rowRefs = useRef({});
   useEffect(() => {
@@ -131,7 +116,7 @@ function Equipment({ data, openBoot, setOpenBoot, onAssign, busy, assignError })
     const el = rowRefs.current[openBoot];
     if (el?.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
   }, [openBoot]);
-  const boots = data.boots || [];
+  const boots = data.placements || [];
   const cams = camerasSilentFirst(data.cameras);
   const tabBtn = (id, label) => (
     <button role="tab" aria-selected={tab === id} onClick={() => setTab(id)} style={{ background: tab === id ? 'var(--bg-primary)' : 'transparent', color: tab === id ? 'var(--text-primary)' : 'var(--text-faint)', border: 'none', borderBottom: `2px solid ${tab === id ? 'var(--accent)' : 'transparent'}`, padding: '10px 14px', fontSize: 13, fontWeight: 700, cursor: 'pointer' }}>{label}</button>
@@ -141,7 +126,7 @@ function Equipment({ data, openBoot, setOpenBoot, onAssign, busy, assignError })
       <h2 className="today-h">Equipment</h2>
       <div className="today-card" style={{ overflow: 'hidden' }}>
         <div role="tablist" style={{ display: 'flex', borderBottom: '1px solid var(--border)' }}>
-          {tabBtn('boots', `Boots · ${boots.length}`)}
+          {tabBtn('boots', `Boots on cars · ${boots.length}`)}
           {tabBtn('cameras', `Cameras · ${cams.length}`)}
           {tabBtn('vehicles', 'Vehicles')}
         </div>
@@ -151,14 +136,14 @@ function Equipment({ data, openBoot, setOpenBoot, onAssign, busy, assignError })
               style={{ display: 'flex', gap: 12, alignItems: 'center', width: '100%', textAlign: 'left', background: 'transparent', border: 'none', padding: '12px 16px', cursor: 'pointer', color: 'inherit' }}>
               <Dot color={DOT[b.dot]} />
               <div style={{ flex: '1 1 auto', minWidth: 0 }}>
-                <div style={{ fontWeight: 700, fontSize: 14, color: 'var(--text-primary)' }}>{b.label}</div>
-                <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{bootLine(b)}</div>
+                <div style={{ fontWeight: 700, fontSize: 14, color: 'var(--text-primary)', fontFamily: 'ui-monospace, Menlo, Consolas, monospace' }}>{b.plate_text || '—'}</div>
+                <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{placementLine(b)}</div>
               </div>
-              <Chip>{WHERE_LABEL[b.where] || b.where}</Chip>
+              <Chip>{STATUS_LABEL[b.status] || b.status}</Chip>
             </button>
-            {openBoot === b.id && <BootDetail boot={b} officers={data.officers} onAssign={onAssign} busy={busy} error={assignError} />}
+            {openBoot === b.id && <PlacementDetail p={b} />}
           </div>
-        )) : <div style={{ padding: 18, fontSize: 13, color: 'var(--text-faint)' }}>No boots in service.</div>)}
+        )) : <div style={{ padding: 18, fontSize: 13, color: 'var(--text-faint)' }}>No boots on cars.</div>)}
         {tab === 'cameras' && (cams.length ? cams.map(c => (
           <div key={c.id} className="today-row">
             <Dot color={c.silent ? 'var(--red)' : 'var(--green)'} />
@@ -177,7 +162,6 @@ function Equipment({ data, openBoot, setOpenBoot, onAssign, busy, assignError })
 function MapCard({ data, openBoot }) {
   const W = 400, H = 240;
   const { points, missing } = mapLayout(data, W, H);
-  const fill = { car: 'var(--red)', agent: 'var(--accent)', unassigned: 'var(--text-faint)', storage: 'var(--text-faint)' };
   return (
     <section>
       <h2 className="today-h">Map</h2>
@@ -190,13 +174,13 @@ function MapCard({ data, openBoot }) {
             {points.filter(p => p.kind === 'boot').map(p => (
               <g key={p.id}>
                 {openBoot === p.id && <circle cx={p.x} cy={p.y} r="11" fill="none" stroke="var(--accent)" strokeWidth="2" />}
-                <circle cx={p.x} cy={p.y} r="6" fill={fill[p.where] || 'var(--text-faint)'} /><title>{p.name}</title>
+                <circle cx={p.x} cy={p.y} r="6" fill={DOT[p.dot] || 'var(--text-faint)'} /><title>{p.name}</title>
               </g>
             ))}
           </svg>
         ) : <div style={{ fontSize: 13, color: 'var(--text-faint)', padding: 8 }}>Nothing with a position yet.</div>}
         <div style={{ fontSize: 11, color: 'var(--text-faint)', marginTop: 6 }}>
-          Squares are properties; dots are boots (red on a car, blue with an agent, grey unassigned or stored). Schematic, not to scale.
+          Squares are properties; dots are boots on cars, where they were placed (red paid and still on, amber released, grey waiting for payment). Schematic, not to scale.
           {missing > 0 ? ` ${missing} ${missing === 1 ? 'property has' : 'properties have'} no coordinates.` : ''}
         </div>
       </div>
@@ -216,7 +200,7 @@ function Agents({ officers }) {
               <div style={{ fontWeight: 700, fontSize: 14, color: 'var(--text-primary)' }}>{o.name}</div>
               <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{o.role} · {o.company || '—'} · signed in {ago(o.last_login_at)}</div>
             </div>
-            <div style={{ textAlign: 'right', fontSize: 12, color: 'var(--text-secondary)' }}>{o.boots_held} {o.boots_held === 1 ? 'boot' : 'boots'}{o.on_cars ? ` · ${o.on_cars} on cars` : ''}</div>
+            <div style={{ textAlign: 'right', fontSize: 12, color: 'var(--text-secondary)' }}>{o.on_cars ? `${o.on_cars} ${o.on_cars === 1 ? 'boot' : 'boots'} on cars` : ''}</div>
           </div>
         ))}
       </div>
@@ -267,8 +251,6 @@ export function TodayPanel() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [openBoot, setOpenBoot] = useState(null);
-  const [busy, setBusy] = useState(false);
-  const [assignError, setAssignError] = useState('');
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -285,17 +267,7 @@ export function TodayPanel() {
     return () => { clearInterval(id); document.removeEventListener('visibilitychange', onVis); };
   }, [load]);
 
-  const onAssign = useCallback(async (bootId, officerId) => {
-    setBusy(true); setAssignError('');
-    try {
-      await opsFetch(`/boots/${bootId}/${officerId ? 'assign' : 'unassign'}`, { method: 'POST', body: officerId ? { officer_id: officerId } : {} });
-      await load();
-      return true;
-    } catch (e) { setAssignError(e.message); return false; }
-    finally { setBusy(false); }
-  }, [load]);
-
-  const showBoot = id => { setAssignError(''); setOpenBoot(id); };
+  const showBoot = id => setOpenBoot(id);
 
   return (
     <div className="today">
@@ -311,9 +283,9 @@ export function TodayPanel() {
       {!data && !error && <div style={{ padding: 40, textAlign: 'center', color: 'var(--text-faint)', fontSize: 13 }}>Loading…</div>}
       {data && <>
         <Tiles data={data} />
-        <Needs needs={data.needs || []} onShowBoot={showBoot} />
+        <Needs needs={data.needs || []} onShowPlacement={showBoot} />
         <div className="today-two">
-          <Equipment data={data} openBoot={openBoot} setOpenBoot={showBoot} onAssign={onAssign} busy={busy} assignError={assignError} />
+          <Equipment data={data} openBoot={openBoot} setOpenBoot={showBoot} />
           <div style={{ display: 'grid', gap: 18 }}>
             <MapCard data={data} openBoot={openBoot} />
             <Agents officers={data.officers || []} />

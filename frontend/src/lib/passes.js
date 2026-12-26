@@ -20,12 +20,16 @@ import { personName } from './presence.js';
 export const REGISTER_WINDOW_MINUTES = 15;
 
 export const PASSES_COPY = Object.freeze({
-  residents: 'Residents on the property',
-  visitors: 'Visitors here',
-  no_residents: 'No residents on the property right now.',
-  no_visitors: 'No visitors right now. The next car the camera sees appears here within a minute, with its photo.',
+  // Copy rule (CLAUDE.md): "parking pass" only, never resident or visitor.
+  residents: 'Long-term parking passes here',
+  visitors: 'Other cars here',
+  no_residents: 'No cars with a long-term parking pass here right now.',
+  no_visitors: 'No other cars right now. The next car to drive in appears here within a minute, with its photo.',
   // The office cannot register cameras (Victor, 2026-11-12): LotLogic installs them.
+  // The office's Vehicles screen keeps this line (docs/office-screen.md).
   no_camera: 'Once LotLogic installs a camera here, everyone who drives in appears on this screen within a minute.',
+  // The same moment on the simplified property page, which never says camera (decision 2026-11-30).
+  not_set_up: 'Cars on the property show here once LotLogic finishes setup.',
 });
 
 const isLongTerm = (row) => row?.pass?.kind === 'long_term' && row?.pass?.status !== 'pending';
@@ -77,10 +81,10 @@ export function visitorStatus(row) {
   return { tone: left < 60 ? 'red' : 'green', text: `${phrase} left`, flag: false };
 }
 
-/** The resident row's tag: here, plain. */
+/** The left column's tag (an approved long-term pass): here, plain. */
 export function residentStatus(row) {
   if (isDispatched(row)) return { tone: 'red', text: 'Dispatched', flag: true };
-  return { tone: 'info', text: 'Resident', flag: false };
+  return { tone: 'info', text: 'Long-term parking pass', flag: false };
 }
 
 /** Counts for the head of the screen. */

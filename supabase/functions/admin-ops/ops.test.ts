@@ -1,83 +1,81 @@
 import { assertEquals } from "jsr:@std/assert@1";
-import { bootDot, bootSilent, bootWhere, buildOps, propertyStatus, type BootRow, type OpsInput } from "./ops.ts";
+import { buildOps, placementDot, propertyStatus, type DeploymentRow, type OpsInput } from "./ops.ts";
 
 const NOW = Date.parse("2026-11-16T18:00:00Z");
 const ago = (min: number) => new Date(NOW - min * 60_000).toISOString();
 
-const boot = (o: Partial<BootRow> = {}): BootRow => ({
-  id: "b1", label: "Boot 01", qr_code: "AAAA1111", partner_id: "ll", state: 1, flags: 0, battery_pct: 90, csq: 20,
-  lat: 35.3, lon: -80.8, fix_at: ago(30), last_report_at: ago(30), deployment_id: null, deployment_status: null, plate_text: null,
-  fault: false, tamper: false, report_overdue: false, release_stuck: false, assigned_member_id: null,
-  pending_cmd: null, pending_status: null, pending_since: null, stored_at: null, ...o,
-});
 const input = (o: Partial<OpsInput> = {}): OpsInput => ({
-  now: NOW, boots: [], deployments: [], members: [], partners: { ll: "LotLogic" }, cameras: [], properties: [],
+  now: NOW, deployments: [], members: [], partners: { ll: "LotLogic" }, cameras: [], properties: [],
   onSite: {}, passes: {}, bootTexts: [], registrations: [], requests: [], emergencies: [], ...o,
 });
 const keys = (o: OpsInput) => buildOps(o).needs.map((n) => n.key);
 
-Deno.test("where a boot is: car beats storage beats holder", () => {
-  assertEquals(bootWhere(boot({ deployment_id: "d", deployment_status: "active", stored_at: ago(5), assigned_member_id: "m" })), "car");
-  assertEquals(bootWhere(boot({ stored_at: ago(5), assigned_member_id: "m" })), "storage");
-  assertEquals(bootWhere(boot({ assigned_member_id: "m" })), "agent");
-  assertEquals(bootWhere(boot()), "unassigned");
+// Keyed boots are not registered: a placement (boot_deployments row) is the whole record.
+const dep = (o: Partial<DeploymentRow> = {}): DeploymentRow => ({
+  id: "d1", partner_id: "ll", boot_number: null, property_id: "p", status: "active", plate_text: "ABC", applied_at: ago(120),
+  lock_confirmed_at: null, paid_at: null, released_at: null, applied_by: null, lock_lat: 35.2, lock_lon: -80.9, ...o,
+});
+const MAYFIELD = [{ id: "p", name: "Mayfield", property_type: "apartment", lat: null, lng: null }];
+
+Deno.test("dot colours: red when paid and not removed, amber when released, grey on a car", () => {
+  assertEquals(placementDot(dep({ status: "release_authorized", paid_at: ago(15) }), NOW), "red");
+  assertEquals(placementDot(dep({ status: "release_authorized", paid_at: ago(5) }), NOW), "amber");
+  assertEquals(placementDot(dep({ status: "release_authorized" }), NOW), "amber");      // waived or emergency
+  assertEquals(placementDot(dep(), NOW), "grey");
 });
 
-Deno.test("silence on a car or in storage is normal (firmware 0x96); a free boot past its overdue mark is silent", () => {
-  assertEquals(bootSilent(boot({ report_overdue: true, deployment_id: "d", deployment_status: "active" })), false);
-  assertEquals(bootSilent(boot({ report_overdue: true, stored_at: ago(60) })), false);
-  assertEquals(bootSilent(boot({ report_overdue: true })), true);
-  assertEquals(bootSilent(boot()), false);
-});
-
-Deno.test("dot colours", () => {
-  assertEquals(bootDot(boot({ fault: true })), "red");
-  assertEquals(bootDot(boot({ report_overdue: true })), "red");
-  assertEquals(bootDot(boot({ tamper: true })), "amber");
-  assertEquals(bootDot(boot({ battery_pct: 17 })), "amber");
-  assertEquals(bootDot(boot({ stored_at: ago(9) })), "grey");
-  assertEquals(bootDot(boot({ deployment_id: "d", deployment_status: "locking" })), "grey");
-  assertEquals(bootDot(boot()), "green");
-});
-
-Deno.test("today's two boots: Boot 01 in fault, Boot 02 stored at 17% raises nothing", () => {
+Deno.test("placements: the open ones only, with plate, boot number, property, who placed it and where", () => {
   const o = input({
-    boots: [
-      boot({ id: "b1", label: "Boot 01 bench", state: 3, fault: true, last_report_at: ago(9 * 1440), report_overdue: true }),
-      boot({ id: "b2", label: "Boot 02", battery_pct: 17, stored_at: ago(5 * 1440), last_report_at: ago(40 * 60), report_overdue: true }),
-    ],
-  });
-  assertEquals(keys(o), ["fault:b1", "silent:b1"]);
-  assertEquals(buildOps(o).needs[1].title, "Boot 01 bench hasn't checked in for 9 days");
-});
-
-Deno.test("boot rules: paid still locked, unpaid over a day, slow pickup, battery, tamper", () => {
-  const o = input({
-    boots: [
-      boot({ id: "paid", label: "P", deployment_id: "d1", deployment_status: "active", state: 0 }),
-      boot({ id: "old", label: "O", deployment_id: "d2", deployment_status: "active", state: 0 }),
-      boot({ id: "cmd", label: "C", pending_cmd: 2, pending_status: "queued", pending_since: ago(6) }),
-      boot({ id: "cmdnew", label: "N", pending_cmd: 1, pending_status: "queued", pending_since: ago(2) }),
-      boot({ id: "low", label: "L", battery_pct: 17 }),
-      boot({ id: "lowstale", label: "S", battery_pct: 10, last_report_at: ago(30 * 60), report_overdue: false }),
-      boot({ id: "tamp", label: "T", tamper: true }),
-    ],
+    properties: MAYFIELD,
+    members: [{ id: "m1", partner_id: "ll", name: "Sam", email: "s@x.com", role: "driver", last_login_at: null }],
     deployments: [
-      { id: "d1", boot_id: "paid", property_id: null, status: "active", plate_text: "ABC", applied_at: ago(120), lock_confirmed_at: ago(118), paid_at: ago(15), lock_lat: 1, lock_lon: 2 },
-      { id: "d2", boot_id: "old", property_id: null, status: "active", plate_text: "XYZ", applied_at: ago(25 * 60), lock_confirmed_at: ago(25 * 60), paid_at: null, lock_lat: null, lock_lon: null },
+      dep({ boot_number: "7", applied_by: "m1", lock_confirmed_at: ago(118) }),
+      dep({ id: "d2", status: "unlocked", plate_text: "OFF" }),
+      dep({ id: "d3", status: "cancelled", plate_text: "GONE" }),
     ],
   });
   const out = buildOps(o);
-  assertEquals(out.needs.map((n) => n.key).sort(), ["battery:low", "cmd:cmd", "paid:paid", "tamper:tamp", "unpaid:old"]);
-  assertEquals(out.needs.find((n) => n.key === "battery:low")?.detail, "Too low to lock. Charge it.");
-  assertEquals(out.needs[0].severity, "red");
-  const paid = out.boots.find((b) => b.id === "paid")!;
-  assertEquals([paid.where, paid.car?.paid, paid.position?.source], ["car", true, "lock"]);
+  assertEquals(out.needs, []);
+  assertEquals(out.placements.map((p) => p.id), ["d1"]);
+  const p = out.placements[0];
+  assertEquals([p.plate_text, p.boot_number, p.property, p.status, p.applied_at, p.applied_by, p.company, p.dot],
+    ["ABC", "7", "Mayfield", "active", ago(118), "Sam", "LotLogic", "grey"]);
+  assertEquals(p.position, { lat: 35.2, lon: -80.9 });
+  assertEquals(buildOps(input({ deployments: [dep({ lock_lat: null, lock_lon: null })] })).placements[0].position, null);
+  assertEquals("boots" in out, false);
+  for (const k of ["label", "qr_code", "holder", "where", "battery_pct", "last_report_at"]) assertEquals(k in p, false);
+});
+
+Deno.test("paid, not removed: fires after 10 min", () => {
+  const o = input({ properties: MAYFIELD, deployments: [dep({ status: "release_authorized", paid_at: ago(12) })] });
+  const out = buildOps(o);
+  assertEquals(out.needs.map((n) => [n.key, n.severity, n.title, n.detail, n.action]), [
+    ["paid:d1", "red", "ABC paid, boot still on the car", "At Mayfield, paid 12 min ago; an agent has to take it off.", { type: "placement", id: "d1" }],
+  ]);
+  assertEquals(out.placements[0].dot, "red");
+});
+
+Deno.test("paid, not removed: not before 10 min, not unpaid, not once the boot is off the car", () => {
+  assertEquals(keys(input({ deployments: [dep({ status: "release_authorized", paid_at: ago(8) })] })), []);
+  assertEquals(keys(input({ deployments: [dep({ paid_at: null })] })), []);
+  assertEquals(keys(input({ deployments: [dep({ status: "unlocked", paid_at: ago(60) })] })), []);
+});
+
+Deno.test("on a car over a day without payment", () => {
+  const o = input({
+    deployments: [
+      dep({ id: "old", plate_text: "XYZ", applied_at: ago(25 * 60) }),
+      dep({ id: "new", plate_text: "QRS", applied_at: ago(23 * 60) }),
+      dep({ id: "waived", plate_text: "WVD", status: "release_authorized", applied_at: ago(26 * 60) }),
+    ],
+  });
+  const out = buildOps(o);
+  assertEquals(out.needs.map((n) => [n.key, n.title]), [["unpaid:old", "XYZ booted for over a day"]]);
 });
 
 Deno.test("boot texts unanswered between 10 min and 6 h", () => {
   const o = input({
-    properties: [{ id: "p", name: "Mayfield", property_type: "apartment", lat: null, lng: null }],
+    properties: MAYFIELD,
     bootTexts: [
       { id: "new", property_id: "p", plate_text: "A", dispatched_at: ago(5) },
       { id: "due", property_id: "p", plate_text: "B", dispatched_at: ago(15) },
@@ -119,16 +117,24 @@ Deno.test("registrations over 4 h, one line per property; requests over 1 h with
   assertEquals([out.properties[0].to_review, out.properties[0].requests], [3, 2]);
 });
 
-Deno.test("emergency unlocks in the last day; agents count the boots they hold", () => {
+Deno.test("emergency releases in the last day, by placement and plate; agents count the boots they put on cars", () => {
   const o = input({
-    boots: [
-      boot({ id: "b1", assigned_member_id: "m1" }),
-      boot({ id: "b2", assigned_member_id: "m1", deployment_id: "d", deployment_status: "active" }),
+    deployments: [
+      dep({ id: "d1", plate_text: "KMD4821", applied_by: "m1", status: "release_authorized" }),
+      dep({ id: "d2", plate_text: "RHT3307", applied_by: "m1" }),
     ],
     members: [{ id: "m1", partner_id: "ll", name: "Sam", email: "s@x.com", role: "driver", last_login_at: null }],
-    emergencies: [{ boot_id: "b1", server_ts: ago(60), reason: "medical" }, { boot_id: "b1", server_ts: ago(30 * 60), reason: "old" }],
+    emergencies: [
+      { deployment_id: "d1", plate_text: null, server_ts: ago(60), reason: "medical" },
+      { deployment_id: "d9", plate_text: "OFF123", server_ts: ago(90), reason: null },          // boot already off the car
+      { deployment_id: "d1", plate_text: null, server_ts: ago(30 * 60), reason: "old" },
+    ],
   });
   const out = buildOps(o);
-  assertEquals(out.needs.map((n) => n.title), ["Emergency unlock on Boot 01"]);
-  assertEquals([out.officers[0].boots_held, out.officers[0].on_cars, out.officers[0].company], [2, 1, "LotLogic"]);
+  assertEquals(out.needs.map((n) => [n.key, n.title, n.detail, n.action]), [
+    [`emergency:d1:${ago(60)}`, "Emergency release on KMD4821", "Reason: medical. Review it.", { type: "placement", id: "d1" }],
+    [`emergency:d9:${ago(90)}`, "Emergency release on OFF123", "Review it.", { type: "placement", id: "d9" }],
+  ]);
+  assertEquals([out.officers[0].on_cars, out.officers[0].company], [2, "LotLogic"]);
+  assertEquals("boots_held" in out.officers[0], false);
 });

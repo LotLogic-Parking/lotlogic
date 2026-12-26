@@ -137,3 +137,22 @@ test('invalid_field on each parking rule is a readable sentence', () => {
     assert.notEqual(text, 'One of those values is not valid.', field);
   }
 });
+
+
+// --- Proof of insurance (properties.require_insurance, 2026-11-30) ----------
+
+test('require_insurance is an editable boolean rule, sent as a real boolean', () => {
+  assert.ok(EDITABLE_PROPERTY_KEYS.includes('require_insurance'));
+  const base = { ...rulesBaseline, require_insurance: false };
+  const out = changedSettings(base, { ...base, require_insurance: 'true' });
+  assert.deepEqual(out, { require_insurance: true });
+  assert.equal(typeof out.require_insurance, 'boolean');
+  assert.deepEqual(changedSettings(base, { ...base }), {});
+  assert.deepEqual(changedSettings({}, { require_insurance: false }), {}, 'missing from an older property row and off: no change');
+  assert.deepEqual(changedSettings({ ...base, require_insurance: true }, { ...base, require_insurance: false }), { require_insurance: false });
+});
+
+test('invalid_field on require_insurance is a readable sentence', () => {
+  const e = Object.assign(new Error('invalid_field'), { code: 'invalid_field', body: { field: 'require_insurance' } });
+  assert.equal(settingsSaveErrorMessage(e), 'Choose whether proof of insurance is required with long-term requests.');
+});

@@ -1,4 +1,4 @@
-// ── Enforcement: the Smart Boot fleet on the main dashboard ───────
+// ── Enforcement: LotLogic's boot placements on the main dashboard ─────
 //
 // Gabe, 2026-11-15: "move the enforcement dashboard and scope it for only
 // victor and i at the emails of victor@lotlogicparking.com and
@@ -7,12 +7,17 @@
 // Gabe, 2026-11-16: "merge the lotlogic agent into the enforcement tab" and
 // "we want them to be able to view the properties that they are scoped into".
 // LotLogic's boot agents (partner_members of the "LotLogic" company) sign in
-// to the same dashboard and get the tab too, with their own boots and
-// properties; /agent now redirects here.
+// to the same dashboard and get the tab too, with their company's placements and
+// their properties; /agent now redirects here.
+//
+// Owner, 2026-12-14: "we shouldn't need to activate a keyed boot, we should just
+// be able to boot. They are not an assignable item; the enforcement officer just
+// needs an evidence trail." There is no boot registry: the record is the
+// placement (a boot_deployments row), and every boot carries the same pay QR.
 //
 // The page talks to the boot-portal edge function with the dashboard session
 // token. The function asks the backend who that token is: an admin on its own
-// BOOT_ADMIN_EMAILS list sees every boot, a team member sees what the portal's
+// BOOT_ADMIN_EMAILS list sees every placement, a team member sees what the portal's
 // own sign-in gives them. The checks below only decide whether the tab shows;
 // they are not the security boundary.
 // `scripts/enforcement.test.mjs` covers the pure half.
@@ -24,7 +29,7 @@ export const ENFORCEMENT_EMAILS = ['gabriel@lotlogicparking.com', 'victor@lotlog
 export const LOTLOGIC_COMPANY = 'LotLogic';
 export const BOOT_PORTAL_URL = `${SUPABASE_URL}/functions/v1/boot-portal`;
 
-/** One of the two LotLogic admins: every boot, the agents and the payments. */
+/** One of the two LotLogic admins: every placement, the agents and the payments. */
 export function isEnforcementAdmin(owner) {
   const email = typeof owner?.email === 'string' ? owner.email.trim().toLowerCase() : '';
   return owner?._role !== 'partner' && ENFORCEMENT_EMAILS.includes(email);
@@ -42,19 +47,6 @@ export function canSeeEnforcement(owner, viewAs = null) {
   return isEnforcementAdmin(owner) || isLotLogicAgent(owner);
 }
 
-// What the boot reports (boot-report: 0 locked, 1 and 2 open, 3 stuck).
-export function stateLabel(state) {
-  if (state === 0) return 'Locked';
-  if (state === 1 || state === 2) return 'Open';
-  if (state === 3) return 'Stuck';
-  return 'Unknown';
-}
-
-const CMD_LABEL = { 1: 'Unlock', 2: 'Lock', 3: 'Pulse test', 16: 'Clear tamper', 32: 'Test mode', 80: 'Setup Wi-Fi' };
-export function commandLabel(cmd) {
-  return CMD_LABEL[cmd] || (cmd == null ? '' : `Command ${cmd}`);
-}
-
 /** "just now", "4 m ago", "3 h ago", "2 d ago"; "never" without a time. */
 export function ago(iso, now = Date.now()) {
   const t = iso ? new Date(iso).getTime() : NaN;
@@ -68,24 +60,6 @@ export function ago(iso, now = Date.now()) {
   return `${Math.round(h / 24)} d ago`;
 }
 
-/** Chips for what needs a person, worst first. */
-export function bootFlags(b) {
-  const out = [];
-  if (b?.fault) out.push({ key: 'fault', label: 'Fault', tone: 'bad' });
-  if (b?.tamper) out.push({ key: 'tamper', label: 'Tamper', tone: 'bad' });
-  if (b?.lock_refused_battery) out.push({ key: 'refused', label: 'Lock refused: battery', tone: 'bad' });
-  if (b?.low_battery) out.push({ key: 'battery', label: 'Low battery', tone: 'warn' });
-  if (b && b.online === false) out.push({ key: 'offline', label: 'Offline', tone: 'warn' });
-  return out;
-}
-
-export function batteryTone(pct) {
-  if (typeof pct !== 'number') return 'muted';
-  if (pct < 25) return 'bad';
-  if (pct < 50) return 'warn';
-  return 'ok';
-}
-
 export function money(cents) {
   return typeof cents === 'number' && Number.isFinite(cents) ? `$${(cents / 100).toFixed(cents % 100 ? 2 : 0)}` : '—';
 }
@@ -96,25 +70,14 @@ export function mapUrl(lat, lon) {
 
 const OPEN_DEPLOYMENT = ['locking', 'active', 'release_authorized'];
 const DEP_LABEL = {
-  locking: 'Locking', active: 'On a car', release_authorized: 'Paid, releasing',
-  unlocked: 'Released', cancelled: 'Cancelled',
+  locking: 'On the car', active: 'On the car', release_authorized: 'Released, take it off',
+  unlocked: 'Removed', cancelled: 'Cancelled',
 };
 export function deploymentLabel(status) {
   return DEP_LABEL[status] || status || '';
 }
 export function isOnCar(dep) {
   return !!dep && OPEN_DEPLOYMENT.includes(dep.status);
-}
-
-/** Summary tiles over the fleet list. */
-export function fleetSummary(boots) {
-  const list = Array.isArray(boots) ? boots : [];
-  return {
-    total: list.length,
-    onCar: list.filter(b => OPEN_DEPLOYMENT.includes(b.deployment_status)).length,
-    attention: list.filter(b => bootFlags(b).some(f => f.tone === 'bad' || f.key === 'battery')).length,
-    online: list.filter(b => b.online).length,
-  };
 }
 
 /** A property's address on Google Maps, or null without one. */
@@ -142,13 +105,36 @@ export async function portal(route, { method = 'GET', body, query } = {}) {
   return data;
 }
 
-/** Upload a photo or signature for a boot; returns the stored path the lock/emergency call wants. */
-export async function uploadBootFile(bootId, blob, kind) {
-  const contentType = blob.type || (kind === 'signature' ? 'image/png' : 'image/jpeg');
-  const { upload_url, photo_path } = await portal('photo-url', { method: 'POST', body: { boot_id: bootId, content_type: contentType, kind } });
+/**
+ * Upload a photo or signature; returns the stored path the lock/cash/emergency call wants. "lock" (the wide photo)
+ * and "signature" (the agent's) are for a new placement, so no deployment id; "motorist" and "emergency" belong to one.
+ */
+export async function uploadPlacementFile(blob, kind, deploymentId = null) {
+  const contentType = blob.type || (kind === 'signature' || kind === 'motorist' ? 'image/png' : 'image/jpeg');
+  const body = { content_type: contentType, kind, ...(deploymentId ? { deployment_id: deploymentId } : {}) };
+  const { upload_url, photo_path } = await portal('photo-url', { method: 'POST', body });
   const res = await fetch(upload_url, { method: 'PUT', headers: { 'Content-Type': contentType, 'x-upsert': 'false' }, body: blob });
   if (!res.ok) throw new PortalError(res.status, 'upload_failed', 'The photo did not upload. Try again.');
   return photo_path;
+}
+
+/**
+ * A phone photo made small enough to send to the plate reader quickly over 4G: the long side at most `max` px, as a
+ * JPEG. The file itself when it is small already or the browser cannot draw it.
+ */
+export async function shrinkPhoto(file, max = 1600) {
+  try {
+    const bmp = await createImageBitmap(file);
+    const k = Math.min(1, max / Math.max(bmp.width, bmp.height));
+    if (k === 1 && file.size < 1.5e6) return file;
+    const c = document.createElement('canvas');
+    c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.88));
+    return blob || file;
+  } catch {
+    return file;
+  }
 }
 
 /** A data: URL (the signature pad) as a Blob. */
@@ -170,7 +156,7 @@ export function meters(m) {
   return m < 10000 ? `${(m / 1000).toFixed(1)} km` : `${Math.round(m / 1000)} km`;
 }
 
-/** Where a boot was, in words: the property it was at, or how far from the nearest one. */
+/** Where a boot was placed, in words: the property it was at, or how far from the nearest one. */
 export function placeLine(p) {
   if (!p?.gps) return 'No GPS recorded';
   const g = p.geo;
@@ -184,10 +170,15 @@ export function paymentFlags(row) {
   const f = [];
   const p = row?.placement;
   if (row?.not_in_square) f.push({ key: 'nosquare', label: 'Marked paid, not found in Square', tone: 'bad' });
+  if (row?.cash) f.push({ key: 'cash', label: `Cash${p?.cash_received_by ? ` to ${p.cash_received_by}` : ''}`, tone: 'muted' });
+  // Paid the agent in cash, and a card checkout started earlier went through too: refund one.
+  if (row?.square && p?.release_reason === 'cash' && row.square.status === 'COMPLETED') {
+    f.push({ key: 'twice', label: 'Paid in cash and by card: refund one', tone: 'bad' });
+  }
   if (row?.kind === 'other') f.push({ key: 'other', label: 'Not a boot payment', tone: 'muted' });
   if (p && !p.gps) f.push({ key: 'nogps', label: 'No GPS', tone: 'warn' });
   if (p?.gps && p.geo && !p.geo.at_property) f.push({ key: 'off', label: 'Off property', tone: 'warn' });
-  if (p?.property_mismatch) f.push({ key: 'mismatch', label: "GPS differs from the driver's property", tone: 'warn' });
+  if (p?.property_mismatch) f.push({ key: 'mismatch', label: "GPS differs from the agent's property", tone: 'warn' });
   if (row?.square && row.square.fee_cents == null) f.push({ key: 'nofee', label: 'Square fee not reported yet', tone: 'muted' });
   if (row?.square?.refunded_cents > 0) f.push({ key: 'refund', label: 'Refunded', tone: 'warn' });
   return f;
@@ -195,6 +186,29 @@ export function paymentFlags(row) {
 
 /** Square statuses that are money that never arrived; they are listed but never counted. */
 export const UNCOLLECTED = new Set(['FAILED', 'CANCELED']);
+
+/** A row that never brought money in: a declined or canceled card, or a $0 Square entry. Hidden unless asked for. */
+export function isNoMoney(row) {
+  if (row?.cash) return false;
+  if (row?.square) return UNCOLLECTED.has(row.square.status) || !(Number(row.square.amount_cents) > 0);
+  return !(Number(row?.placement?.paid_amount_cents) > 0);
+}
+
+/**
+ * The three numbers the Payments tab leads with: every completed card payment in Square (tied to a boot or not, less
+ * refunds), the cash agents took, and the two together. `card` and `cash` count rows; `hidden` the no-money rows.
+ */
+export function moneySplit(rows) {
+  const list = Array.isArray(rows) ? rows : [];
+  const card = list.filter(r => r.square && !isNoMoney(r));
+  const cash = list.filter(r => r.cash && !isNoMoney(r));
+  const cardCents = card.reduce((a, r) => a + (Number(r.square.amount_cents) || 0) - (Number(r.square.refunded_cents) || 0), 0);
+  const cashCents = cash.reduce((a, r) => a + (Number(r.placement?.paid_amount_cents) || 0), 0);
+  return {
+    cardCents, cashCents, totalCents: cardCents + cashCents,
+    card: card.length, cash: cash.length, hidden: list.filter(isNoMoney).length,
+  };
+}
 
 /** Totals over the payment rows: collected boot payments only, Square's numbers where Square has them. */
 export function paymentsSummary(rows) {
@@ -236,7 +250,7 @@ export function agentBody(form) {
   if (name.length < 2) return { error: "Enter the agent's name." };
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return { error: 'Enter a valid email address.' };
   if (!AGENT_ROLES.includes(role)) return { error: 'Pick driver or dispatcher.' };
-  if (role === 'driver' && property_ids.length === 0) return { error: 'Pick at least one property this driver covers.' };
+  // No property is required: every agent boots at any property that isn't paused (owner, 2026-12-15).
   return { body: { name, email, phone: phone || undefined, role, property_ids } };
 }
 
@@ -248,8 +262,7 @@ export function agentStatus(a, now = Date.now()) {
 }
 
 /** "Every property" for a dispatcher, the names for a driver. */
-export function agentCoverage(a) {
-  if (a?.role === 'dispatcher' || a?.role === 'admin') return 'Every property';
-  const names = (a?.properties || []).map(p => p.name);
-  return names.length ? names.join(', ') : 'No properties: cannot boot anywhere';
+export function agentCoverage() {
+  // Every agent boots at any property that isn't paused (owner, 2026-12-15); assignments no longer limit it.
+  return 'Every property not paused';
 }

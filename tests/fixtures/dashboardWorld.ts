@@ -25,6 +25,7 @@ import fs from 'node:fs';
 import zlib from 'node:zlib';
 import type { Page, Route, Request as PwRequest, WebSocketRoute } from '@playwright/test';
 import { buildOps, type OpsInput } from '../../supabase/functions/admin-ops/ops';
+import { redact } from './passesWorld';
 
 // ── Hosts the bundle calls ───────────────────────────────────
 export const API_ORIGIN = 'https://lotlogic-backend-production.up.railway.app';   // frontend/src/lib/api.js PRODUCTION_API
@@ -95,6 +96,8 @@ export interface PropertySeed {
   qr_code_id: string | null;
   go_live_date: string | null;
   units: number | null;
+  /** properties.is_strip_mall: LotLogic's live cameras show here (default false). */
+  is_strip_mall?: boolean;
   lat: number; lng: number;
   /** Tows and boots since Monday 00:00 Eastern (services/property_week.py). */
   week: { tows: number; boots: number };
@@ -151,6 +154,8 @@ export const OPEN_REQUESTS = {
 } as const;
 
 export const AGENT = { member_id: uid(6, 1), name: 'Dana Reyes', email: 'dana@lotlogic.example' } as const;
+/** The tow company's login: N Style Towing's admin (the tow company of Mayfield, cameras, and Fort Mill, none). */
+export const TOW_ADMIN = { member_id: uid(6, 9), name: PARTNERS.nstyle.contact_name, email: PARTNERS.nstyle.email } as const;
 
 // ── Row shapes ───────────────────────────────────────────────
 type Row = Record<string, any>;
@@ -160,7 +165,7 @@ export interface ResidentRow extends Row {
   id: string; property_id: string; plate_text: string; back_plate: string | null; unit_number: string; holder_name: string;
   status: 'pending' | 'approved' | 'rejected'; phone: string | null; email: string | null;
   vehicle_make: string | null; vehicle_model: string | null; vehicle_color: string | null; vehicle_description: string | null; vehicle: string;
-  has_id: boolean; has_lease: boolean; has_plate: boolean; has_registration: boolean; has_vehicle_photo: boolean;
+  has_id: boolean; has_lease: boolean; has_plate: boolean; has_registration: boolean; has_vehicle_photo: boolean; has_insurance: boolean;
   valid_from: null; created_at: string; reviewed_at: string | null; reviewed_by: string | null;
 }
 
@@ -187,7 +192,7 @@ export interface Override {
   respond: (call: { method: string; url: URL; body: any }) => { status?: number; json?: unknown; body?: string; contentType?: string } | unknown;
 }
 
-export type Who = 'office' | 'officeCameras' | 'officeTwo' | 'classic' | 'admin' | 'agent';
+export type Who = 'office' | 'officeCameras' | 'officeTwo' | 'classic' | 'admin' | 'agent' | 'partner';
 
 export interface World {
   who: Who;
@@ -218,18 +223,28 @@ export interface World {
   /** The rows the admin-ops function loads; its answer is `buildOps(world.ops)`. */
   ops: Omit<OpsInput, 'now'>;
   /**
-   * The boot-portal fake's boots, agents and properties (reads only). GET /properties gives each
+   * The boot-portal fake's placements (boots on cars; keyed boots are not registered), agents and
+   * properties (reads only). GET /properties gives each
    * property `paused_until` from `world.pauses` (pause_gate.ts annotatePauses); `pausesUnknown`
    * answers as the function does when it could not read the pauses: no `paused_until`, and
    * `pauses_unknown: true`.
    */
-  boots: { me: Row; boots: Row[]; properties: Row[]; agents: Row[]; admin: boolean; pausesUnknown?: boolean };
+  boots: { me: Row; placements: Row[]; properties: Row[]; agents: Row[]; admin: boolean; pausesUnknown?: boolean; cameraRunner?: string; doNotTow?: Row[];
+    /** A tow company's boot tow requests (boot-portal towRequests), for its Boot tows tab. */
+    towRequests?: Row[] };
   /**
    * `enforcement_pauses` rows (backend contract C): `{id, property_id, starts_at, ends_at (planned), reason,
    * created_at, created_by_name, ended_early_at, ended_by_name, cancelled_at, cancelled_by_name}`. Status is
    * worked out at `now`, as the server does. Empty unless a spec adds one (`pauseRow`) or the page sets one.
    */
   pauses: Row[];
+  /**
+   * Boot requests (lotlogic-backend routers/boot_approvals.py, spec 2026-11-30): rows as `GET
+   * /boot-approvals` answers them, plus `property_id`. `bootRoute` 'missing' answers every boot
+   * route 404 (the backend before it ships), 'error' 500.
+   */
+  bootRequests: Row[];
+  bootRoute: 'live' | 'missing' | 'error';
   /** Camera flags whose tow notice or boot text already went out and are still open, by property id (`open_before_pause_count`). */
   flagsSent: Record<string, number>;
   /** Answer something differently in one spec: checked before the built-in routes, first match wins. */
@@ -255,7 +270,7 @@ function resident(p: PropertySeed, n: number, o: Partial<ResidentRow> & Pick<Res
     id: uid(40 + Object.keys(PROPERTIES).indexOf(p.key), n), property_id: p.id, back_plate: null, status,
     phone: `(704) 555-01${String(10 + n).padStart(2, '0')}`, email: `${o.holder_name.toLowerCase().replace(/[^a-z]+/g, '.')}@example.com`,
     vehicle_make: null, vehicle_model: null, vehicle_color: null, vehicle_description: null,
-    has_id: true, has_lease: true, has_plate: true, has_registration: true, has_vehicle_photo: false,
+    has_id: true, has_lease: true, has_plate: true, has_registration: true, has_vehicle_photo: false, has_insurance: false,
     valid_from: null, reviewed_at: status === 'pending' ? null : o.created_at, reviewed_by: status === 'pending' ? null : OWNERS[p.owner].email,
     ...o,
     vehicle: vehicleText(o.vehicle_color, o.vehicle_make, o.vehicle_model),
@@ -338,6 +353,7 @@ function passCover(row: ResidentRow | GuestRow, now: Date): Row {
     valid_from: row.valid_from, created_at: row.created_at, decided_at: row.reviewed_at,
     approved_at: pending ? null : row.reviewed_at, approved_by: pending ? null : row.reviewed_by,
     has_id: !!row.has_id, has_lease: !!row.has_lease, has_plate_photo: !!row.has_plate, has_vehicle_photo: !!row.has_vehicle_photo, has_registration: !!row.has_registration,
+    has_insurance: !!(row as Row).has_insurance,
   };
 }
 
@@ -446,25 +462,15 @@ function buildOpsInput(now: Date, residents: ResidentRow[], guests: GuestRow[], 
   const c = clock(now);
   const LL = PARTNERS.lotlogic.id;
   const M = PROPERTIES.mayfield, P = PROPERTIES.plaza, S = PROPERTIES.stevensons;
-  const boot = (n: number, label: string, o: Row = {}): any => ({
-    id: uid(7, n), label, qr_code: ['K7M2Q9XA', 'P4H8T2NW', 'W8N5B3YT', 'H6Q2M9RC', 'D2F7J4QK'][n - 1] ?? null, partner_id: LL,
-    state: 0, flags: 0, battery_pct: 80, csq: 21, lat: null, lon: null, fix_at: null, last_report_at: c.ago(4 * MIN),
-    deployment_id: null, deployment_status: null, plate_text: null, fault: false, tamper: false, report_overdue: false, release_stuck: false,
-    assigned_member_id: null, pending_cmd: null, pending_status: null, pending_since: null, stored_at: null, ...o,
-  });
   const passes: Record<string, number> = {};
   for (const r of residents) if (r.status === 'approved') passes[r.property_id] = (passes[r.property_id] ?? 0) + 1;
   for (const g of guests) if (g.status === 'active') passes[g.property_id] = (passes[g.property_id] ?? 0) + 1;
   return {
-    boots: [
-      boot(1, 'Boot 01', { battery_pct: 86, assigned_member_id: AGENT.member_id, lat: 35.2271, lon: -80.8431, fix_at: c.ago(4 * MIN) }),
-      boot(2, 'Boot 02', { battery_pct: 71, assigned_member_id: AGENT.member_id, deployment_id: uid(8, 2), deployment_status: 'active', plate_text: 'KMD4821', last_report_at: c.ago(150 * MIN) }),
-      boot(3, 'Boot 03', { battery_pct: 64, stored_at: c.ago(26 * HOUR), last_report_at: c.ago(26 * HOUR) }),
-      boot(4, 'Boot 04', { battery_pct: 70, state: 3, fault: true, last_report_at: c.ago(12 * MIN) }),
-      boot(5, 'Boot 05', { battery_pct: 17, assigned_member_id: uid(6, 2), last_report_at: c.ago(9 * MIN) }),
-    ],
+    // Keyed boots are not registered (admin-ops ops.ts DeploymentRow): the open placements are the boots on cars.
     deployments: [
-      { id: uid(8, 2), boot_id: uid(7, 2), property_id: M.id, status: 'active', plate_text: 'KMD4821', applied_at: c.ago(150 * MIN), lock_confirmed_at: c.ago(148 * MIN), paid_at: null, lock_lat: M.lat, lock_lon: M.lng },
+      { id: uid(8, 2), partner_id: LL, boot_number: '2', property_id: M.id, status: 'active', plate_text: 'KMD4821', applied_at: c.ago(150 * MIN), lock_confirmed_at: c.ago(148 * MIN), paid_at: null, released_at: null, applied_by: AGENT.member_id, lock_lat: M.lat, lock_lon: M.lng },
+      // Paid 40 minutes ago and still on the car: an agent has to take it off (a "Needs you"). No property, so no property's counts change.
+      { id: uid(8, 4), partner_id: LL, boot_number: null, property_id: null, status: 'release_authorized', plate_text: 'RHT3307', applied_at: c.ago(5 * HOUR), lock_confirmed_at: c.ago(5 * HOUR), paid_at: c.ago(40 * MIN), released_at: c.ago(40 * MIN), applied_by: uid(6, 2), lock_lat: null, lock_lon: null },
     ],
     members: [
       { id: AGENT.member_id, partner_id: LL, name: AGENT.name, email: AGENT.email, role: 'driver', last_login_at: c.ago(3 * HOUR) },
@@ -507,11 +513,12 @@ function propertyRow(p: PropertySeed, now: Date): Row {
   return {
     id: p.id, name: p.name, address: p.address, address_line1: p.address_line1, city: p.city, state: p.state, postal_code: p.postal_code,
     property_type: p.property_type, owner_id: OWNERS[p.owner].id, partner_id: partner.id, tow_company_id: partner.id,
+    is_strip_mall: !!p.is_strip_mall,
     qr_code_id: p.qr_code_id, app_enabled: true, verification_status: 'verified', verification_note: null, archived_at: null, active: true,
     go_live_date: p.go_live_date, units: p.units, lat: p.lat, lng: p.lng,
     policy_text: p.property_type === 'truck_plaza' ? 'Paid parking only. 24 or 48 hour stays.' : null,
     policy_phone: p.property_type === 'truck_plaza' ? '(704) 555-0190' : null,
-    require_lease: true, require_vehicle_registration: true, guest_auto_approve: false, max_vehicles_per_unit: 2,
+    require_lease: true, require_vehicle_registration: true, require_insurance: false, guest_auto_approve: false, max_vehicles_per_unit: 2,
     pay_to_park_enabled: false, reject_tow_disclaimer: null, notes: null,
     created_at: clock(now).ago((30 + Object.keys(PROPERTIES).indexOf(p.key)) * DAY),
   };
@@ -555,10 +562,10 @@ export function createWorld(who: Who, opts: { now?: Date } = {}): World {
 
   const visibleKeys: Record<Who, PropertyKey[]> = {
     office: ['volaire'], officeCameras: ['mayfield'], officeTwo: ['fortMill', 'volaire'], classic: ['stevensons'],
-    admin: ['plaza', 'fortMill', 'mayfield', 'stevensons', 'volaire'], agent: [],
+    admin: ['plaza', 'fortMill', 'mayfield', 'stevensons', 'volaire'], agent: [], partner: ['mayfield', 'fortMill'],
   };
   const properties = visibleKeys[who].map((k) => P[k]);
-  const ownerOf: Record<Who, keyof typeof OWNERS> = { office: 'volaire', officeCameras: 'mayfield', officeTwo: 'volaire', classic: 'stevensons', admin: 'admin', agent: 'admin' };
+  const ownerOf: Record<Who, keyof typeof OWNERS> = { office: 'volaire', officeCameras: 'mayfield', officeTwo: 'volaire', classic: 'stevensons', admin: 'admin', agent: 'admin', partner: 'admin' };
 
   let session: Row; let authMe: Row; let startTab = 'lots';
   if (who === 'agent') {
@@ -573,6 +580,22 @@ export function createWorld(who: Who, opts: { now?: Date } = {}): World {
       type: 'partner', id: PARTNERS.lotlogic.id, email: AGENT.email, display_name: 'LotLogic', company_name: 'LotLogic', phone: PARTNERS.lotlogic.phone,
       signup_slug: null, is_admin: false, is_platform_admin: false, pending_joins: 0, pending_properties: 0, lots: [], properties: [],
       member: { id: AGENT.member_id, name: AGENT.name, role: 'driver', properties: [{ id: P.mayfield.id, name: P.mayfield.name }], admin_names: ['Gabe'] },
+    };
+  } else if (who === 'partner') {
+    // The tow company (N Style Towing LLC), signed in as its admin, as LoginPage stores a partner
+    // member (passesWorld.ts 'partner'). `/auth/me` lists its properties with role 'partner'.
+    const n = PARTNERS.nstyle;
+    session = {
+      id: n.id, email: TOW_ADMIN.email, member_id: TOW_ADMIN.member_id, member_role: 'admin', member_name: TOW_ADMIN.name,
+      company_name: n.company_name, business_name: n.company_name, is_admin: false, is_platform_admin: false, _role: 'partner',
+      _token: jwt({ sub: TOW_ADMIN.member_id, account_type: 'partner', partner_id: n.id, partner_member_id: TOW_ADMIN.member_id, partner_role: 'admin' }),
+      _expires_in: 604800, email_verified: true, signup_source: undefined, created_at: undefined, email_verify_sent_at: null,
+    };
+    authMe = {
+      type: 'partner', id: n.id, email: TOW_ADMIN.email, display_name: n.company_name, company_name: n.company_name, phone: n.phone,
+      signup_slug: 'n-style', is_admin: false, is_platform_admin: false, pending_joins: 0, pending_properties: 0, lots: [],
+      properties: properties.map((p) => ({ ...authMeProperty(p, 'admin'), role: 'partner' })),
+      member: { id: TOW_ADMIN.member_id, name: TOW_ADMIN.name, role: 'admin', properties: [], admin_names: [TOW_ADMIN.name] },
     };
   } else {
     const owner = OWNERS[ownerOf[who]];
@@ -680,7 +703,23 @@ export function createWorld(who: Who, opts: { now?: Date } = {}): World {
     rpc: { count_on_cooldown: () => 2, latest_vehicle_frame: () => null },
     ops: buildOpsInput(now, residents, guests, requests, presence), boots,
     pauses: [], flagsSent: {}, overrides: [], calls: [], unhandled: [], consoleErrors: [], inflight: 0, lastRequestAt: 0,
+    bootRequests: buildBootRequests(now), bootRoute: 'live',
   };
+}
+
+/**
+ * One pending boot request at Mayfield Memorial: our boot team asks about KMD4821 (on the property,
+ * no parking pass), two photos of ours and the camera's. Its deadline is two hours out.
+ */
+function buildBootRequests(now: Date): Row[] {
+  const c = clock(now);
+  const M = PROPERTIES.mayfield;
+  return [{
+    id: uid(70, 1), property_id: M.id, property_name: M.name, plate: 'KMD4821', reason: 'no_pass', reason_label: 'No parking pass',
+    notes: 'Black Altima across two spaces by building C.', status: 'pending', requested_at: c.ago(25 * MIN),
+    expires_at: new Date(now.getTime() + 2 * HOUR).toISOString(), decided_at: null, decided_via: null, decided_by: null,
+    decision_note: null, requested_by_name: 'Victor', photo_count: 2, has_camera_photo: true, last_seen_at: c.ago(4 * MIN),
+  }];
 }
 
 // ── Enforcement pauses (lotlogic-backend services/enforcement_pause.py, contract C) ──
@@ -739,7 +778,7 @@ function pauseAdminScope(world: World, id: string): PropertySeed | undefined {
   return mine && role === 'admin' ? mine : undefined;
 }
 
-/** The boot-portal fake's rows: the same five boots admin-ops reports on (supabase/functions/boot-portal). */
+/** The boot-portal fake's rows: the same two boots on cars admin-ops reports on, plus one taken off this morning (supabase/functions/boot-portal). */
 function buildBootPortal(now: Date, who: Who): World['boots'] {
   const c = clock(now);
   const admin = who === 'admin';
@@ -747,22 +786,23 @@ function buildBootPortal(now: Date, who: Who): World['boots'] {
   const me = admin
     ? { member_id: null, partner_id: null, role: 'admin', name: 'Gabe', email: OWNERS.admin.email, company: 'LotLogic', lotlogic: true }
     : { member_id: AGENT.member_id, partner_id: PARTNERS.lotlogic.id, role: 'driver', name: AGENT.name, email: AGENT.email, company: 'LotLogic' };
-  const row = (n: number, label: string, o: Row = {}) => ({
-    id: uid(7, n), label, qr_code: ['K7M2Q9XA', 'P4H8T2NW', 'W8N5B3YT', 'H6Q2M9RC', 'D2F7J4QK'][n - 1], state: 0, battery_pct: 80, low_battery: false, online: true,
-    last_report_at: c.ago(4 * MIN), fault: false, tamper: false, stored_at: null, deployment_id: null, deployment_status: null, plate_text: null,
-    pending_cmd: null, pending_status: null, pending_purpose: null, ...o,
+  // GET /placements: open placements and those closed in the last 24 h, newest first (boot-portal listPlacements).
+  const row = (n: number, o: Row) => ({
+    id: uid(8, n), status: 'active', plate_text: null, plate_state: 'NC', boot_number: null, property_id: M.id, property: M.name,
+    vehicle: 'Black Nissan Altima', applied_at: null, applied_by_name: AGENT.name, fee_cents: 25000, paid_at: null, release_reason: null,
+    released_at: null, unlocked_at: null, ...o,
   });
-  const all = [
-    row(1, 'Boot 01', { battery_pct: 86 }),
-    row(2, 'Boot 02', { battery_pct: 71, deployment_id: uid(8, 2), deployment_status: 'active', plate_text: 'KMD4821', last_report_at: c.ago(150 * MIN) }),
-    row(3, 'Boot 03', { battery_pct: 64, stored_at: c.ago(26 * HOUR), last_report_at: c.ago(26 * HOUR) }),
-    row(4, 'Boot 04', { battery_pct: 70, state: 3, fault: true, last_report_at: c.ago(12 * MIN) }),
-    row(5, 'Boot 05', { battery_pct: 17, low_battery: true, last_report_at: c.ago(9 * MIN) }),
+  const placements = [
+    row(2, { plate_text: 'KMD4821', boot_number: '2', applied_at: c.ago(150 * MIN) }),
+    row(4, { plate_text: 'RHT3307', status: 'release_authorized', property_id: null, property: null, applied_at: c.ago(5 * HOUR), applied_by_name: 'Eli Turner',
+      paid_at: c.ago(40 * MIN), release_reason: 'paid', released_at: c.ago(40 * MIN) }),
+    row(5, { plate_text: 'ZRT5512', status: 'unlocked', applied_at: c.ago(20 * HOUR), paid_at: c.ago(19 * HOUR), release_reason: 'cash',
+      released_at: c.ago(19 * HOUR), unlocked_at: c.ago(19 * HOUR) }),
   ];
   return {
     me, admin,
-    boots: admin ? all : all.slice(0, 2),   // Dana holds Boot 01 and Boot 02
-    properties: [{ id: M.id, name: M.name, address: M.address }],
+    placements,   // an agent sees every placement of their company, as an admin does
+    properties: [{ id: M.id, name: M.name, address: M.address, is_strip_mall: false }],
     agents: [
       { id: AGENT.member_id, name: AGENT.name, email: AGENT.email, phone: '(704) 555-0121', role: 'driver', has_password: true, last_login_at: c.ago(3 * HOUR), properties: [{ id: M.id, name: M.name }] },
       { id: uid(6, 2), name: 'Eli Turner', email: 'eli@lotlogic.example', phone: null, role: 'driver', has_password: false, last_login_at: null, properties: [{ id: M.id, name: M.name }] },
@@ -780,8 +820,20 @@ function propertyById(world: World, id: string | null): PropertySeed | undefined
   return world.allProperties.find((p) => p.id === id);
 }
 /** 404 exactly as the backend scopes it: unknown, or not one of this account's properties. */
+/** This account's role at a property (`/auth/me` properties[].role). */
+function officeRole(world: World, id: string): string {
+  return (world.authMe?.properties ?? []).find((x: Row) => x.id === id)?.role ?? 'admin';
+}
+
 function inScope(world: World, id: string | null): PropertySeed | undefined {
   return world.properties.find((p) => p.id === id);
+}
+
+/** A boot-request sender's scope: a platform admin sees every property, a LotLogic boot agent the boot-portal's properties. */
+function bootSenderScope(world: World, id: string | null): { id: string } | undefined {
+  if (!id) return undefined;
+  if (world.authMe?.is_platform_admin) return propertyById(world, id);
+  return (world.boots?.properties ?? []).find((p: Row) => p.id === id) as { id: string } | undefined;
 }
 
 /** `/admin/clients` (routers/admin.py `build_admin_clients_sql` + `boots_this_week`), newest property first. */
@@ -797,7 +849,7 @@ export function clientRows(world: World): Row[] {
       tow_company_id: p.property_type === 'truck_plaza' ? null : partner.id,
       tow_company_name: p.property_type === 'truck_plaza' ? null : partner.company_name,
       active_pass_count: world.guests.filter((g) => g.property_id === p.id && g.status === 'active').length + (p.key === 'plaza' ? 4 : 0),
-      open_violation_count: 0, qr_code_id: p.qr_code_id, go_live_date: p.go_live_date, units: p.units,
+      open_violation_count: 0, qr_code_id: p.qr_code_id, go_live_date: p.go_live_date, units: p.units, is_strip_mall: !!p.is_strip_mall,
       archived_at: null, verification_status: 'verified',
       owner_name: owner.business_name || owner.contact_name,
       pending_registration_count: pending.length, oldest_pending_registration_at: oldest,
@@ -837,13 +889,16 @@ const API_ROUTES: ApiRoute[] = [
     const pick = <T extends Row>(rows: T[]) => rows.filter((r) => r.property_id === p.id && (!status || r.status === status)).map(({ property_id, ...r }) => r);
     const residents = pick(world.residents).sort((a, b) => b.created_at.localeCompare(a.created_at));
     const guests = pick(world.guests).sort((a, b) => String(a.valid_until ?? '9').localeCompare(String(b.valid_until ?? '9')));
+    // `_with_vehicle(office=False)`: the tow company's rows drop `reviewed_by` (passesWorld.ts).
+    if (world.who === 'partner') return ok({ residents: residents.map(({ reviewed_by: _r, ...r }) => r), guests: guests.map(({ reviewed_by: _r, ...r }) => r) });
     return ok({ residents, guests });
   }],
   ['GET', /^\/apartment\/passes\/presence$/, 'passes.presence', ({ world, q }) => {
     const p = inScope(world, q.get('property_id'));
     if (!p) return detail(404, 'Property not found');
     const { property_id, has_cameras, counts, on_property, recent_exits } = world.presence[p.id];
-    return ok({ property_id, as_of: world.now.toISOString(), has_cameras, counts, on_property, recent_exits });
+    const out = { property_id, as_of: world.now.toISOString(), has_cameras, counts, on_property, recent_exits };
+    return ok(world.who === 'partner' ? redact(out) : out);     // the tow company: no names, units, phones or documents
   }],
   ['GET', /^\/apartment\/passes\/timeline$/, 'passes.timeline', ({ world, q }) => {
     const p = inScope(world, q.get('property_id'));
@@ -859,7 +914,8 @@ const API_ROUTES: ApiRoute[] = [
       ...world.guests.filter((g) => g.property_id === p.id).map((g) => ({ kind: 'short_term', id: g.id, status: g.status, plate: g.plate_text, name: g.visitor_name, unit: g.host_unit, created_at: g.created_at, valid_from: g.valid_from, valid_until: g.valid_until, vehicle: g.vehicle })),
     ].filter((e) => (plate && e.plate === plate) || (unit && String(e.unit).toLowerCase() === unit) || (name && e.name.toLowerCase().includes(name)))
       .sort((a, b) => b.created_at.localeCompare(a.created_at));
-    return ok({ entries });
+    // `manager_activity.for_subject`: the tow company gets no names or units.
+    return ok(world.who === 'partner' ? redact({ entries }) : { entries });
   }],
   ['GET', /^\/apartment\/passes\/metrics$/, 'passes.metrics', ({ world, q }) => {
     const p = inScope(world, q.get('property_id'));
@@ -900,6 +956,145 @@ const API_ROUTES: ApiRoute[] = [
       open_requests: world.requests.filter((r) => r.property_id === p.id && r.status === 'active').map((r) => ({ id: r.id, ref: r.ref, kind: r.kind, plate: r.plate, created_at: r.created_at, expires_at: r.expires_at })),
     });
   }],
+  // ── the office's full control over a pass (lotlogic-backend routers/office_passes.py, feat/office-pass-control) ──
+  ['GET', /^\/apartment\/passes\/unit-vehicles$/, 'passes.unit-vehicles', ({ world, q }) => {
+    const p = inScope(world, q.get('property_id'));
+    if (!p) return detail(404, 'Property not found');
+    const unit = (q.get('unit') ?? '').trim();
+    const live = unitResidents(world, p.id, unit);
+    const limit = unitCap(world, p.id);
+    return ok({ unit, registered: live.length, limit, at_limit: limit != null && live.length >= limit, vehicles: live.map((r) => ({ id: r.id, plate_text: r.plate_text, status: r.status, vehicle: r.vehicle })) });
+  }],
+  ['POST', /^\/apartment\/passes\/resident$/, 'passes.give-resident', ({ world, body }) => {
+    const p = inScope(world, body?.property_id);
+    if (!p || !officeWriter(world, p.id)) return detail(404, 'Property not found');
+    const bad = passFieldsRefusal(body);
+    if (bad) return bad;
+    if (!String(body.holder_name ?? '').trim()) return detail(400, 'holder_name_required');
+    const unit = String(body.unit_number ?? '').trim();
+    if (!unit) return detail(400, 'unit_required');
+    const plate = normPlate(body.plate_text);
+    const taken = liveResidentWithPlate(world, p.id, plate);
+    if (taken) return detail(409, 'plate_already_active', { pass_id: taken.id, status: taken.status, unit_number: taken.unit_number, holder_name: taken.holder_name });
+    const over = limitRefusal(world, p.id, unit, body);
+    if (over) return over;
+    const row = addResident(world, p, { plate_text: plate, back_plate: body.back_plate ? normPlate(body.back_plate) : null, holder_name: String(body.holder_name).trim(), unit_number: unit,
+      phone: body.phone ?? null, email: body.email ?? null, vehicle_make: body.vehicle_make, vehicle_model: body.vehicle_model, vehicle_color: String(body.vehicle_color).toLowerCase() });
+    return ok({ kind: 'resident', pass: passOut(world, 'resident', row), unit_vehicles: unitVehicles(world, p.id, unit) });
+  }],
+  ['POST', /^\/apartment\/passes\/resident\/([^/]+)\/vehicles$/, 'passes.add-vehicle', ({ world, body, m }) => {
+    const src = world.residents.find((r) => r.id === m[1]);
+    if (!src || !inScope(world, src.property_id) || !officeWriter(world, src.property_id)) return detail(404, 'Pass not found');
+    const bad = passFieldsRefusal(body);
+    if (bad) return bad;
+    const plate = normPlate(body.plate_text);
+    const taken = liveResidentWithPlate(world, src.property_id, plate);
+    if (taken) return detail(409, 'plate_already_active', { pass_id: taken.id, status: taken.status, unit_number: taken.unit_number, holder_name: taken.holder_name });
+    const over = limitRefusal(world, src.property_id, src.unit_number, body);
+    if (over) return over;
+    const p = inScope(world, src.property_id)!;
+    const row = addResident(world, p, { plate_text: plate, back_plate: body.back_plate ? normPlate(body.back_plate) : null, holder_name: src.holder_name, unit_number: src.unit_number,
+      phone: src.phone, email: src.email, vehicle_make: body.vehicle_make, vehicle_model: body.vehicle_model, vehicle_color: String(body.vehicle_color).toLowerCase() });
+    return ok({ kind: 'resident', pass: passOut(world, 'resident', row), unit_vehicles: unitVehicles(world, p.id, src.unit_number), source_pass_id: src.id });
+  }],
+  ['POST', /^\/apartment\/passes\/guest$/, 'passes.give-guest', ({ world, body }) => {
+    const p = inScope(world, body?.property_id);
+    if (!p || !officeWriter(world, p.id)) return detail(404, 'Property not found');
+    const bad = passFieldsRefusal(body);
+    if (bad) return bad;
+    if (!String(body.visitor_name ?? '').trim()) return detail(400, 'visitor_name_required');
+    if (!String(body.host_unit ?? '').trim()) return detail(400, 'unit_required');
+    const until = endFrom(world, body);
+    if ('detail' in (until as Row)) return { status: 400, json: until };
+    const plate = normPlate(body.plate_text);
+    const live = world.guests.find((g) => g.property_id === p.id && g.plate_text === plate && g.status === 'active' && String(g.valid_until) > world.now.toISOString());
+    if (live) return detail(409, 'visitor_pass_active', { pass_id: live.id, valid_until: live.valid_until });
+    const at = world.now.toISOString();
+    const row = guest(p, 100 + world.guests.length, {
+      plate_text: plate, back_plate: body.back_plate ? normPlate(body.back_plate) : null, host_unit: String(body.host_unit).trim(), visitor_name: String(body.visitor_name).trim(),
+      created_at: at, valid_from: at, valid_until: (until as { iso: string }).iso, phone: body.phone ?? null, email: body.email ?? null,
+      vehicle_make: body.vehicle_make, vehicle_model: body.vehicle_model, vehicle_color: String(body.vehicle_color).toLowerCase(), reviewed_at: at, reviewed_by: world.authMe.email,
+    });
+    row.id = uid(71, world.guests.length + 1);
+    world.guests.push(row);
+    coverPresence(world, row);
+    return ok({ kind: 'guest', pass: passOut(world, 'guest', row) });
+  }],
+  ['PATCH', /^\/apartment\/passes\/(resident|guest)\/([^/]+)$/, 'passes.edit', ({ world, body, m }) => {
+    const [, kind, id] = m;
+    const row: Row | undefined = (kind === 'resident' ? world.residents : world.guests).find((r) => r.id === id);
+    if (!row || !inScope(world, row.property_id) || !officeWriter(world, row.property_id)) return detail(404, 'Pass not found');
+    if (row.status === 'void') return detail(409, 'pass_is_void');
+    const fields = Object.keys(body ?? {}).filter((k) => k !== 'override_unit_limit');
+    if (!fields.length) return detail(422, 'no_changes');
+    const other = kind === 'resident' ? ['host_unit', 'visitor_name', 'valid_until'] : ['unit_number', 'holder_name'];
+    const wrong = fields.filter((f) => other.includes(f));
+    if (wrong.length) return detail(400, 'field_not_editable', { fields: wrong });
+    if ('plate_text' in body) {
+      const plate = normPlate(body.plate_text);
+      if (plate.length < 2) return detail(400, 'plate_invalid');
+      const taken = kind === 'resident' ? liveResidentWithPlate(world, row.property_id, plate, row.id) : undefined;
+      if (taken) return detail(409, 'plate_already_active', { pass_id: taken.id, status: taken.status, unit_number: taken.unit_number, holder_name: taken.holder_name });
+      row.plate_text = plate;
+    }
+    let unitChanged = false;
+    if (kind === 'resident' && 'unit_number' in body && String(body.unit_number).trim() !== row.unit_number) {
+      const unit = String(body.unit_number ?? '').trim();
+      if (!unit) return detail(400, 'unit_required');
+      const over = limitRefusal(world, row.property_id, unit, body);
+      if (over) return over;
+      row.unit_number = unit; unitChanged = true;
+    }
+    if ('valid_until' in body) {
+      const until = endFrom(world, { valid_until: body.valid_until });
+      if ('detail' in (until as Row)) return { status: 400, json: until };
+      row.valid_until = (until as { iso: string }).iso;
+      if (row.status === 'expired') row.status = 'active';
+    }
+    for (const f of ['holder_name', 'visitor_name', 'host_unit', 'vehicle_make', 'vehicle_model', 'phone', 'email']) if (f in body) row[f] = body[f] === '' ? null : body[f];
+    if ('vehicle_color' in body) row.vehicle_color = String(body.vehicle_color).toLowerCase();
+    if ('back_plate' in body) row.back_plate = body.back_plate ? normPlate(body.back_plate) : null;
+    row.vehicle = vehicleText(row.vehicle_color, row.vehicle_make, row.vehicle_model);
+    row.reviewed_by = world.authMe.email; row.reviewed_at = world.now.toISOString();
+    syncTables(world, kind, row);
+    return ok({ kind, pass: passOut(world, kind, row), unit_vehicles: unitChanged ? unitVehicles(world, row.property_id, row.unit_number) : null });
+  }],
+  ['POST', /^\/apartment\/passes\/(resident|guest)\/([^/]+)\/void$/, 'passes.void', ({ world, m }) => {
+    const [, kind, id] = m;
+    const row: Row | undefined = (kind === 'resident' ? world.residents : world.guests).find((r) => r.id === id);
+    if (!row || !inScope(world, row.property_id) || !officeWriter(world, row.property_id)) return detail(404, 'Pass not found');
+    row.status = 'void'; if (kind === 'resident') row.active = false;
+    row.reviewed_by = world.authMe.email; row.reviewed_at = world.now.toISOString();
+    syncTables(world, kind, row);
+    return ok({ id: row.id, status: row.status, reviewed_by: row.reviewed_by, reviewed_at: row.reviewed_at });
+  }],
+  ['POST', /^\/apartment\/passes\/(resident|guest)\/([^/]+)\/restore$/, 'passes.restore', ({ world, body, m }) => {
+    const [, kind, id] = m;
+    const row: Row | undefined = (kind === 'resident' ? world.residents : world.guests).find((r) => r.id === id);
+    if (!row || !inScope(world, row.property_id) || !officeWriter(world, row.property_id)) return detail(404, 'Pass not found');
+    if (kind === 'resident') {
+      if (!['void', 'rejected'].includes(row.status) && row.active !== false) return detail(409, 'pass_not_removed', { status: row.status });
+      const taken = liveResidentWithPlate(world, row.property_id, row.plate_text, row.id);
+      if (taken) return detail(409, 'plate_already_active', { pass_id: taken.id, status: taken.status, unit_number: taken.unit_number, holder_name: taken.holder_name });
+      const over = limitRefusal(world, row.property_id, row.unit_number, body ?? {});
+      if (over) return over;
+      row.status = 'approved'; row.active = true; row.reject_reason = null;
+    } else {
+      if (['towed', 'revoked'].includes(row.status)) return detail(409, 'pass_not_restorable', { status: row.status });
+      if (['active', 'pending'].includes(row.status) && String(row.valid_until) > world.now.toISOString()) return detail(409, 'pass_not_removed', { status: row.status });
+      if (!(String(row.valid_until) > world.now.toISOString())) {
+        const until = endFrom(world, body ?? {});
+        if ('detail' in (until as Row)) return { status: 400, json: until };
+        row.valid_until = (until as { iso: string }).iso;
+      }
+      row.status = 'active'; row.reject_reason = null;
+    }
+    row.reviewed_by = world.authMe.email; row.reviewed_at = world.now.toISOString();
+    syncTables(world, kind, row);
+    coverPresence(world, row);
+    return ok({ kind, pass: passOut(world, kind, row), unit_vehicles: kind === 'resident' ? unitVehicles(world, row.property_id, row.unit_number) : null });
+  }],
+
   ['POST', /^\/apartment\/passes\/(resident|guest)\/([^/]+)\/(approve|reject)$/, 'passes.review', ({ world, body, m }) => {
     const [, kind, id, action] = m;
     const row = (kind === 'resident' ? world.residents : world.guests).find((r) => r.id === id);
@@ -923,10 +1118,10 @@ const API_ROUTES: ApiRoute[] = [
   }],
 
   // ── documents (routers/apartment_docs.py): the bytes of one uploaded document, or 404 when the pass has none ──
-  ['GET', /^\/apartment\/docs\/(resident|guest)\/([^/]+)\/(id|lease|plate|registration|vehicle)$/, 'passes.doc', ({ world, m }) => {
+  ['GET', /^\/apartment\/docs\/(resident|guest)\/([^/]+)\/(id|lease|plate|registration|vehicle|insurance)$/, 'passes.doc', ({ world, m }) => {
     const [, kind, id, which] = m;
     const row = (kind === 'resident' ? world.residents : world.guests).find((r) => r.id === id);
-    const flag = ({ id: 'has_id', lease: 'has_lease', plate: 'has_plate', registration: 'has_registration', vehicle: 'has_vehicle_photo' } as const)[which as 'id'];
+    const flag = ({ id: 'has_id', lease: 'has_lease', plate: 'has_plate', registration: 'has_registration', vehicle: 'has_vehicle_photo', insurance: 'has_insurance' } as const)[which as 'id'];
     if (!row || !inScope(world, row.property_id) || !row[flag]) return detail(404, 'Not found');
     return { status: 200, contentType: 'image/png', body: docPng(which, row.plate_text) };
   }],
@@ -969,12 +1164,62 @@ const API_ROUTES: ApiRoute[] = [
     if (kind !== 'hold') world.ops.requests.push({ id: request.id, property_id: p.id, kind, plate_text: plate, created_at: at, partner_ack_at: null });
     return ok({ request }, 201);
   }],
+  // Remove a hold (routers/apartment_requests.py): the office's Remove, and Make it a parking pass once the pass is given.
+  ['POST', /^\/apartment\/requests\/([^/]+)\/remove$/, 'requests.remove', ({ world, m }) => {
+    const r = world.requests.find((x) => x.id === m[1]);
+    if (!r || !inScope(world, r.property_id)) return detail(404, 'not_found');
+    if (r.status !== 'active') return detail(409, 'not_active');
+    r.status = 'removed';
+    return ok({ request: r });
+  }],
   ['GET', /^\/apartment\/requests\/([^/]+)$/, 'requests.get', ({ world, m }) => {
     const r = world.requests.find((x) => x.id === m[1]);
     if (!r || !inScope(world, r.property_id)) return detail(404, 'not_found');
     const actor = { type: r.created_by.type, display: r.created_by.name };
     return ok({ request: r, events: [{ event: 'created', at: r.created_at, actor }], deliveries: r.sent_at ? [{ channel: 'email', status: 'sent', sent_at: r.sent_at }] : [] });
   }],
+
+  // ── boot requests (routers/boot_approvals.py, spec 2026-11-30) ──
+  ['GET', /^\/boot-approvals\/candidates$/, 'boots.candidates', ({ world, q }) => {
+    if (world.bootRoute !== 'live') return detail(world.bootRoute === 'missing' ? 404 : 500, world.bootRoute === 'missing' ? 'Not Found' : 'server_error');
+    // The sender's list: a platform admin, or a LotLogic boot agent whose scope covers the property.
+    // The office never calls it. No cars seen without a parking pass in the mock world.
+    return bootSenderScope(world, q.get('property_id')) ? ok({ candidates: [] }) : detail(404, 'not_found');
+  }],
+  ['GET', /^\/boot-approvals$/, 'boots.list', ({ world, q }) => {
+    if (world.bootRoute !== 'live') return detail(world.bootRoute === 'missing' ? 404 : 500, world.bootRoute === 'missing' ? 'Not Found' : 'server_error');
+    const id = q.get('property_id');
+    const office = inScope(world, id);
+    const p = office ?? bootSenderScope(world, id);
+    if (!p) return detail(404, 'not_found');
+    const status = q.get('status');
+    // Only the property office (admin or manager) decides; the boot team only reads.
+    const decider = !!office && ['admin', 'manager'].includes(officeRole(world, p.id));
+    const shown = world.bootRequests.filter((r) => r.property_id === p.id)
+      .map((r) => ({ ...r, status: r.status === 'pending' && new Date(r.expires_at) <= world.now ? 'expired' : r.status }))
+      .filter((r) => !status || r.status === status)
+      .map((r) => ({ ...r, can_decide: r.status === 'pending' && decider }));
+    return ok({ requests: shown });
+  }],
+  ['POST', /^\/boot-approvals\/([^/]+)\/decide$/, 'boots.decide', ({ world, m, body }) => {
+    if (world.bootRoute !== 'live') return detail(world.bootRoute === 'missing' ? 404 : 500, 'not_found');
+    const r = world.bootRequests.find((x) => x.id === m[1]);
+    const p = r && inScope(world, r.property_id);
+    if (!r || !p || !['admin', 'manager'].includes(officeRole(world, p.id))) return detail(404, 'not_found');
+    if (!['approve', 'deny'].includes(body?.decision)) return detail(422, 'invalid_decision');
+    if (r.status === 'pending') {
+      Object.assign(r, { status: body.decision === 'approve' ? 'approved' : 'denied', decided_at: world.now.toISOString(), decided_via: 'dashboard', decided_by: 'Property office', decision_note: body.note ?? null });
+    }
+    return ok({ request: { ...r, can_decide: false } });
+  }],
+  ['GET', /^\/boot-approvals\/([^/]+)\/photos\/([^/]+)$/, 'boots.photo', ({ world, m }) => {
+    const r = world.bootRequests.find((x) => x.id === m[1]);
+    if (!r || world.bootRoute !== 'live') return detail(404, 'not_found');
+    return { status: 200, contentType: 'image/svg+xml', body: photoSvg(m[2] === 'camera' ? 'entry' : 'vehicle', `${r.plate}${m[2]}`) };
+  }],
+
+  // ── parking problems (GET /service-requests): the inbox every login reads; none in the mock world ──
+  ['GET', /^\/service-requests$/, 'serviceRequests.list', () => ok({ requests: [], open_count: 0 })],
 
   // ── enforcement pauses (routers/enforcement_pauses.py, contract C) ──
   ['GET', /^\/apartment\/pauses$/, 'pauses.all', ({ world }) => {
@@ -1080,7 +1325,9 @@ const API_ROUTES: ApiRoute[] = [
   ['GET', /^\/quickbooks\/status$/, 'quickbooks.status', () => ok({ connected: false })],
 
   // ── the tow-company side of an agent's account (routers/partner_properties.py, partner_team.py, partner_slack.py) ──
-  ['GET', /^\/partner\/properties$/, 'partner.properties', ({ world }) => (world.who === 'agent' ? ok({ properties: [] }) : detail(403, 'partner_only'))],
+  ['GET', /^\/partner\/properties$/, 'partner.properties', ({ world }) => (world.who === 'agent' ? ok({ properties: [] })
+    : world.who === 'partner' ? ok({ properties: [] })               // nothing waiting for the tow company to confirm
+      : detail(403, 'partner_only'))],
   ['GET', /^\/partner\/team$/, 'partner.team', ({ world }) => (world.who === 'agent'
     ? ok({ members: world.boots.agents.map((a) => ({ id: a.id, name: a.name, email: a.email, phone: a.phone, role: a.role, last_login_at: a.last_login_at, has_password: a.has_password, slack_linked: false, properties: a.properties })) })
     : detail(403, 'partner_only'))],
@@ -1092,7 +1339,7 @@ const API_ROUTES: ApiRoute[] = [
     if (!world.authMe.is_platform_admin) return detail(403, 'Platform admin required');
     const p = propertyById(world, m[1]);
     if (!p) return detail(404, 'property_not_found');
-    const allowed = ['go_live_date', 'units'];
+    const allowed = ['go_live_date', 'units', 'is_strip_mall'];
     const extra = Object.keys(body ?? {}).filter((k) => !allowed.includes(k));
     if (extra.length) return { status: 422, json: { detail: extra.map((k) => ({ type: 'extra_forbidden', loc: ['body', k], msg: 'Extra inputs are not permitted' })) } };
     if ('units' in (body ?? {}) && body.units !== null && !(Number.isInteger(body.units) && body.units >= 1 && body.units <= 5000)) {
@@ -1101,11 +1348,15 @@ const API_ROUTES: ApiRoute[] = [
     if ('go_live_date' in (body ?? {}) && body.go_live_date !== null && !(typeof body.go_live_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.go_live_date) && !Number.isNaN(Date.parse(body.go_live_date)))) {
       return { status: 422, json: { detail: [{ type: 'date_from_datetime_parsing', loc: ['body', 'go_live_date'], msg: 'Input should be a valid date or datetime' }] } };
     }
+    if ('is_strip_mall' in (body ?? {}) && typeof body.is_strip_mall !== 'boolean') {
+      return { status: 422, json: { ok: false, error: 'invalid_value', field: 'is_strip_mall' } };
+    }
     if ('go_live_date' in (body ?? {})) p.go_live_date = body.go_live_date;
     if ('units' in (body ?? {})) p.units = body.units;
+    if ('is_strip_mall' in (body ?? {})) p.is_strip_mall = body.is_strip_mall;
     for (const me of world.authMe.properties ?? []) if (me.id === p.id) me.go_live_date = p.go_live_date;
-    for (const row of world.tables.properties ?? []) if (row.id === p.id) { row.go_live_date = p.go_live_date; row.units = p.units; }
-    return ok({ id: p.id, go_live_date: p.go_live_date, units: p.units });
+    for (const row of world.tables.properties ?? []) if (row.id === p.id) { row.go_live_date = p.go_live_date; row.units = p.units; row.is_strip_mall = !!p.is_strip_mall; }
+    return ok({ id: p.id, go_live_date: p.go_live_date, units: p.units, is_strip_mall: !!p.is_strip_mall });
   }],
   // routers/admin.py `build_admin_feedback_sql`: id, property_id, property_name, account_type, submitted_by, kind, body, status, created_at.
   ['GET', /^\/admin\/feedback$/, 'admin.feedback', ({ world, q }) => (world.authMe.is_platform_admin
@@ -1137,11 +1388,87 @@ function timelineFor(world: World, p: PropertySeed, plate: string): Row[] {
   return events.sort((a, b) => b.at.localeCompare(a.at));
 }
 
+// ── The office's pass writes (routers/office_passes.py), shared by the routes above ──
+/** Writers: the owner and admin / manager members (a viewer gets the stranger's 404). */
+function officeWriter(world: World, id: string): boolean {
+  return world.authMe?.is_platform_admin || ['admin', 'manager'].includes(officeRole(world, id));
+}
+/** `properties.max_vehicles_per_unit` (the PostgREST row the page reads), else 2 as seeded. */
+function unitCap(world: World, id: string): number | null {
+  const row = (world.tables.properties ?? []).find((r) => r.id === id);
+  return row && 'max_vehicles_per_unit' in row ? row.max_vehicles_per_unit : 2;
+}
+function unitResidents(world: World, id: string, unit: string): Row[] {
+  const u = String(unit ?? '').trim().toUpperCase();
+  return world.residents.filter((r) => r.property_id === id && (r as Row).active !== false && ['pending', 'approved'].includes(r.status) && r.unit_number.trim().toUpperCase() === u);
+}
+function unitVehicles(world: World, id: string, unit: string): Row {
+  const registered = unitResidents(world, id, unit).length;
+  const limit = unitCap(world, id);
+  return { unit, registered, limit, over_limit: limit != null && registered > limit };
+}
+/** 409 unit_vehicle_limit unless the body overrides it (`registered` is the count before this write). */
+function limitRefusal(world: World, id: string, unit: string, body: Row): Reply | null {
+  const limit = unitCap(world, id);
+  const registered = unitResidents(world, id, unit).length;
+  if (limit != null && registered >= limit && body?.override_unit_limit !== true) return detail(409, 'unit_vehicle_limit', { limit, registered, unit });
+  return null;
+}
+function liveResidentWithPlate(world: World, id: string, plate: string, exclude?: string): Row | undefined {
+  return world.residents.find((r) => r.property_id === id && r.id !== exclude && (r as Row).active !== false && ['pending', 'approved'].includes(r.status) && r.plate_text === plate);
+}
+const COLORS = ['white', 'black', 'gray', 'silver', 'blue', 'red', 'green', 'brown', 'beige', 'gold', 'orange', 'yellow', 'purple', 'other'];
+function passFieldsRefusal(body: Row): Reply | null {
+  const plate = normPlate(body?.plate_text);
+  if (plate.length < 2) return detail(400, 'plate_invalid');
+  if (body?.back_plate && normPlate(body.back_plate) === plate) return detail(400, 'back_plate_same_as_front');
+  const missing = ['vehicle_make', 'vehicle_model', 'vehicle_color'].filter((f) => !String(body?.[f] ?? '').trim());
+  if (missing.length) return detail(400, 'vehicle_required', { missing });
+  if (!COLORS.includes(String(body.vehicle_color).toLowerCase())) return detail(400, 'vehicle_color_invalid');
+  return null;
+}
+/** `valid_until` or `hours` (exactly one), in the future, at most 365 days out. */
+function endFrom(world: World, body: Row): { iso: string } | Row {
+  const hasUntil = body?.valid_until != null; const hasHours = body?.hours != null;
+  if (!hasUntil && !hasHours) return { detail: 'end_time_required' };
+  if (hasUntil && hasHours) return { detail: 'end_time_ambiguous' };
+  const now = world.now.getTime();
+  if (hasHours) {
+    const h = Number(body.hours);
+    if (!Number.isInteger(h) || h < 1 || h > 8760) return { detail: 'hours_out_of_range', min: 1, max: 8760 };
+    return { iso: new Date(now + h * HOUR).toISOString() };
+  }
+  const t = Date.parse(body.valid_until);
+  if (!(t > now)) return { detail: 'valid_until_in_past' };
+  if (t - now > 365 * DAY) return { detail: 'valid_until_too_far', max_days: 365 };
+  return { iso: new Date(t).toISOString() };
+}
+function addResident(world: World, p: PropertySeed, o: Row): ResidentRow {
+  const at = world.now.toISOString();
+  const row = resident(p, 100 + world.residents.length, { ...o, created_at: at, status: 'approved' } as any) as ResidentRow & Row;
+  row.id = uid(70, world.residents.length + 1);
+  row.reviewed_at = at; row.reviewed_by = world.authMe.email; row.has_id = false; row.has_lease = false; row.has_plate = false; row.has_registration = false;
+  (row as Row).active = true;
+  world.residents.push(row);
+  coverPresence(world, row);
+  return row;
+}
+/** The pass object the routes answer: the permits row's shape, with `active` on a resident. */
+function passOut(world: World, kind: string, row: Row): Row {
+  const { property_id: _p, ...out } = row;
+  return kind === 'resident' ? { ...out, active: row.active !== false } : out;
+}
+/** A car on the property whose plate just got (or got back) a pass now shows it, as the next presence read would. */
+function coverPresence(world: World, row: Row) {
+  const here = world.presence[row.property_id]?.on_property ?? [];
+  for (const s of here) if (s.plate === row.plate_text) { s.pass = passCover(row as ResidentRow, world.now); s.state = 'registered'; }
+}
+
 /** Keep the PostgREST copies of a reviewed pass in step with the permits list. */
 function syncTables(world: World, kind: string, row: Row) {
   const table = world.tables[kind === 'resident' ? 'resident_plates' : 'visitor_passes'];
   const t = table?.find((r) => r.id === row.id);
-  if (t) Object.assign(t, { status: row.status, reviewed_at: row.reviewed_at, reviewed_by: row.reviewed_by, valid_from: row.valid_from ?? t.valid_from, valid_until: row.valid_until ?? t.valid_until, ...(kind === 'resident' ? { active: row.status !== 'rejected' } : {}) });
+  if (t) Object.assign(t, { status: row.status, reviewed_at: row.reviewed_at, reviewed_by: row.reviewed_by, valid_from: row.valid_from ?? t.valid_from, valid_until: row.valid_until ?? t.valid_until, ...(kind === 'resident' ? { active: !['rejected', 'void'].includes(row.status) } : {}) });
   world.ops.registrations = [...world.residents, ...world.guests].filter((r) => r.status === 'pending').map((r) => ({ property_id: r.property_id, created_at: r.created_at }));
 }
 
@@ -1205,21 +1532,53 @@ function answerRest(world: World, req: PwRequest, url: URL, body: any): { reply:
 function answerAdminOps(world: World, method: string, rest: string[], body: any): { reply: Reply; handledBy: string | null } {
   if (!world.authMe.is_platform_admin) return { reply: { status: 403, json: { ok: false, error: 'not_allowed', message: 'This is for LotLogic admins.' } }, handledBy: 'admin-ops.denied' };
   if (method === 'GET' && rest.length === 0) return { reply: ok(buildOps({ now: world.now.getTime(), ...world.ops })), handledBy: 'admin-ops.overview' };
-  if (method === 'POST' && rest[0] === 'boots' && rest.length === 3 && (rest[2] === 'assign' || rest[2] === 'unassign')) {
-    const boot = world.ops.boots.find((b) => b.id === rest[1]);
-    if (!boot) return { reply: { status: 404, json: { ok: false, error: 'unknown_boot', message: "That boot isn't in service." } }, handledBy: 'admin-ops.assign' };
-    if (boot.deployment_id) return { reply: { status: 409, json: { ok: false, error: 'on_a_car', message: `${boot.label} is on a car. Release it before giving it to someone else.` } }, handledBy: 'admin-ops.assign' };
-    boot.assigned_member_id = rest[2] === 'assign' ? body?.officer_id ?? null : null;
-    return { reply: ok({ ok: true, boot_id: boot.id, assigned_member_id: boot.assigned_member_id }), handledBy: 'admin-ops.assign' };
-  }
   return { reply: { status: 404, json: { ok: false, error: 'not_found' } }, handledBy: null };
 }
 
-function answerBootPortal(world: World, method: string, route: string, q: URLSearchParams): { reply: Reply; handledBy: string | null } {
+function answerBootPortal(world: World, method: string, route: string, q: URLSearchParams, body?: any): { reply: Reply; handledBy: string | null } {
   const b = world.boots;
   const no = (status: number, error: string, message: string): Reply => ({ status, json: { ok: false, error, message } });
-  if (method !== 'GET') return { reply: ok({}), handledBy: null };          // placing, opening and paying live in agent.spec.ts's own fake
-  if (route === 'boots') return { reply: ok({ ok: true, me: b.me, boots: b.boots }), handledBy: 'boot-portal.boots' };
+  // Every strip mall, for LotLogic's admins and agents (boot-portal listStripMalls).
+  if (route === 'strip-malls') {
+    const lotlogic = b.admin || String(world.authMe?.company_name ?? '').trim().toLowerCase() === 'lotlogic';
+    if (!lotlogic) return { reply: no(403, 'not_allowed', "The cameras are for LotLogic's team."), handledBy: 'boot-portal.strip-malls' };
+    const properties = world.allProperties.filter((p) => p.is_strip_mall).sort((x, y) => x.name.localeCompare(y.name))
+      .map((p) => ({ id: p.id, name: p.name, address: p.address }));
+    return { reply: ok({ ok: true, properties }), handledBy: 'boot-portal.strip-malls' };
+  }
+  // A strip mall's do-not-tow list (boot-portal do_not_tow.ts): LotLogic admins only, strip malls only.
+  if (route === 'do-not-tow' || route === 'do-not-tow-add' || route === 'do-not-tow-remove') {
+    const pid = method === 'GET' ? q.get('property_id') : body?.property_id;
+    if (!b.admin) return { reply: no(403, 'not_allowed', 'The do-not-tow list is kept by LotLogic.'), handledBy: `boot-portal.${route}` };
+    const p = world.allProperties.find((x) => x.id === pid);
+    if (!p) return { reply: no(404, 'not_found', 'Not found'), handledBy: `boot-portal.${route}` };
+    if (!p.is_strip_mall) return { reply: no(409, 'not_strip_mall', 'Only a strip mall has a do-not-tow list.'), handledBy: `boot-portal.${route}` };
+    const rows = (b.doNotTow ??= []);
+    if (route === 'do-not-tow') {
+      const plates = rows.filter((r) => r.property_id === pid).sort((x, y) => String(x.plate_text).localeCompare(String(y.plate_text)));
+      return { reply: ok({ ok: true, plates }), handledBy: 'boot-portal.do-not-tow' };
+    }
+    if (route === 'do-not-tow-add') {
+      const plate = String(body?.plate_text ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
+      if (plate.length < 2) return { reply: no(400, 'plate_required', 'Type the plate.'), handledBy: 'boot-portal.do-not-tow-add' };
+      let row = rows.find((r) => r.property_id === pid && r.plate_text === plate);
+      if (!row) rows.push(row = { id: `dnt-${rows.length + 1}`, property_id: pid, plate_text: plate, created_at: world.now.toISOString(), created_by: b.me?.email ?? null });
+      row.note = typeof body?.note === 'string' && body.note.trim() ? body.note.trim().slice(0, 200) : null;
+      return { reply: ok({ ok: true, plate: row }), handledBy: 'boot-portal.do-not-tow-add' };
+    }
+    b.doNotTow = rows.filter((r) => !(r.id === body?.id && r.property_id === pid));
+    return { reply: ok({ ok: true }), handledBy: 'boot-portal.do-not-tow-remove' };
+  }
+  // A tow company's side of Dispatch tow (boot-portal towRequests / confirmTow).
+  if (route === 'tow-requests') return { reply: ok({ ok: true, requests: b.towRequests ?? [] }), handledBy: 'boot-portal.tow-requests' };
+  if (route === 'tow-confirm' && method === 'POST') {
+    const r = (b.towRequests ?? []).find((x) => x.id === body?.deployment_id);
+    if (!r) return { reply: no(404, 'unknown_request', "That tow request isn't yours."), handledBy: 'boot-portal.tow-confirm' };
+    r.tow = { ...r.tow, confirmed_at: world.now.toISOString() };
+    return { reply: ok({ ok: true, message: `Tow confirmed: ${r.plate}. Now send your location for the ETA.` }), handledBy: 'boot-portal.tow-confirm' };
+  }
+  if (method !== 'GET') return { reply: ok({}), handledBy: null };          // placing, cash and removing live in agent.spec.ts's own fake
+  if (route === 'placements') return { reply: ok({ ok: true, me: b.me, placements: b.placements }), handledBy: 'boot-portal.placements' };
   if (route === 'properties') {
     // pause_gate.ts annotatePauses: the running pause's effective end, or null; a failed read says so instead.
     const json = b.pausesUnknown
@@ -1227,23 +1586,29 @@ function answerBootPortal(world: World, method: string, route: string, q: URLSea
       : { ok: true, properties: b.properties.map((p) => ({ ...p, paused_until: activePauseFor(world, p.id)?.ends_at ?? null })) };
     return { reply: ok(json), handledBy: 'boot-portal.properties' };
   }
+  // Live cameras (frontend/src/lib/cameras.js): not connected unless a spec sets `boots.cameraRunner`,
+  // so no page shows a way in. tests/e2e/cameras.spec.ts sets it and fakes the runner.
+  // `boots.cameraRunner` set: a pass for that runner (the spec fakes the runner itself).
+  if (route === 'camera-pass') {
+    if (b.cameraRunner) return { reply: ok({ ok: true, url: b.cameraRunner, token: 'pass-1', expires_at: new Date(Date.now() + 15 * 60_000).toISOString() }), handledBy: 'boot-portal.camera-pass' };
+    return { reply: no(503, 'cameras_not_set_up', "The cameras aren't connected yet."), handledBy: 'boot-portal.camera-pass' };
+  }
   if (route === 'agents') return { reply: b.admin ? ok({ ok: true, agents: b.agents, properties: b.properties }) : no(403, 'not_allowed', 'Managing agents is for LotLogic admins.'), handledBy: 'boot-portal.agents' };
   if (route === 'payments') return { reply: b.admin ? ok({ ok: true, rows: [], square_ok: true, since: '2026-11-15T05:00:00Z' }) : no(403, 'not_allowed', 'Payments are for LotLogic admins.'), handledBy: 'boot-portal.payments' };
-  if (route === 'boot') {
-    const row = b.boots.find((x) => x.id === q.get('id'));
-    if (!row) return { reply: no(404, 'not_found', 'Not found'), handledBy: 'boot-portal.boot' };
-    const dep = row.deployment_id ? {
-      id: row.deployment_id, status: row.deployment_status, plate_text: row.plate_text, plate_state: 'NC', property: PROPERTIES.mayfield.name, vehicle: 'Black Nissan Altima',
-      fee_cents: 25000, applied_at: clock(world.now).ago(150 * MIN), lock_confirmed_at: clock(world.now).ago(148 * MIN), driver_signed_name: AGENT.name,
-      driver_signed_at: clock(world.now).ago(150 * MIN), photo_url: photo('boot', row.plate_text), signature_url: photo('signature', 'dana'), notes: 'Location: Building C, row 2',
-    } : null;
+  if (route === 'placement') {
+    const row = b.placements.find((x) => x.id === q.get('id'));
+    if (!row) return { reply: no(404, 'not_found', 'Not found'), handledBy: 'boot-portal.placement' };
+    const placement = {
+      ...row, lock_confirmed_at: row.applied_at, driver_signed_name: row.applied_by_name, driver_signed_at: row.applied_at,
+      paid_amount_cents: row.paid_at ? 25000 : null, photo_url: photo('boot', row.plate_text), signature_url: photo('signature', 'dana'),
+      notes: 'Location: Building C, row 2', gps: null, geo: null,
+    };
     return {
       reply: ok({
-        ok: true, me: b.me,
-        boot: { id: row.id, label: row.label, qr_code: row.qr_code, state: row.state, battery_pct: row.battery_pct, last_report_at: row.last_report_at, stored_at: row.stored_at, poll_s: 60 },
-        deployment: dep, emergency_reasons: { police_fire_ems: 'Police, fire or EMS ordered the car moved', medical: 'Medical emergency', other: 'Other' }, commands: [],
+        ok: true, me: b.me, placement,
+        emergency_reasons: { police_fire_ems: 'Police, fire or EMS ordered the car moved', medical: 'Medical emergency', other: 'Other' },
       }),
-      handledBy: 'boot-portal.boot',
+      handledBy: 'boot-portal.placement',
     };
   }
   return { reply: no(404, 'not_found', 'Not found'), handledBy: null };
@@ -1295,7 +1660,7 @@ function pngFromRects(width: number, height: number, rects: Rect[]): Buffer {
   return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), pngChunk('IHDR', head), pngChunk('IDAT', zlib.deflateSync(raw)), pngChunk('IEND', Buffer.alloc(0))]);
 }
 const DOC_CACHE = new Map<string, Buffer>();
-/** One sample document per slot (`id`, `lease`, `plate`, `registration`, `vehicle`), tinted by the plate so two cars differ. */
+/** One sample document per slot (`id`, `lease`, `plate`, `registration`, `vehicle`, `insurance`), tinted by the plate so two cars differ. */
 function docPng(which: string, plate: string): Buffer {
   const key = `${which}:${plate}`;
   const hit = DOC_CACHE.get(key);
@@ -1312,7 +1677,7 @@ function docPng(which: string, plate: string): Buffer {
   } else if (which === 'vehicle') {
     out = pngFromRects(480, 320, [[0, 0, 480, 190, 0xbfd3e6], [0, 190, 480, 130, 0x6b7280], [0, 232, 480, 4, 0xe5e7eb], [70, 150, 340, 70, tint], [130, 100, 220, 60, tint], [146, 110, 88, 40, 0x1f2937], [246, 110, 88, 40, 0x1f2937], [110, 205, 56, 56, 0x111827], [314, 205, 56, 56, 0x111827], [128, 223, 20, 20, 0x9ca3af], [332, 223, 20, 20, 0x9ca3af]]);
   } else {
-    // `id` and `registration`: a card with a coloured band, a photo box (id) and lines of text.
+    // `id`, `registration` and `insurance`: a card with a coloured band, a photo box (id) and lines of text.
     const isId = which === 'id';
     out = pngFromRects(480, 300, [[0, 0, 480, 300, isId ? 0xe8eef5 : 0xf5efe0], [0, 0, 480, 48, tint], [20, 16, 180, 14, 0xffffff],
       ...(isId ? [[24, 72, 120, 150, 0xcbd5e1] as Rect, [54, 96, 60, 60, 0x94a3b8] as Rect, [42, 160, 84, 62, 0x94a3b8] as Rect] : []),
@@ -1478,7 +1843,7 @@ export async function mockBackend(page: Page, world: World, opts: { fonts?: Font
       } else if (url.origin === SUPABASE_ORIGIN && url.pathname.startsWith('/functions/v1/admin-ops')) {
         ({ reply, handledBy } = answerAdminOps(world, method, url.pathname.split('/').filter(Boolean).slice(3), body));
       } else if (url.origin === SUPABASE_ORIGIN && url.pathname.startsWith('/functions/v1/boot-portal')) {
-        ({ reply, handledBy } = answerBootPortal(world, method, url.pathname.split('/').pop() ?? '', url.searchParams));
+        ({ reply, handledBy } = answerBootPortal(world, method, url.pathname.split('/').pop() ?? '', url.searchParams, body));
       }
 
       world.calls.push({ method, url: full, path: url.pathname, body, handledBy });

@@ -92,7 +92,6 @@ export function visitHistory(events, now = Date.now()) {
       if (exit) usedExits.add(exit);
       const tIn = ms(e.at);
       const tOut = exit ? ms(exit.at) : null;
-      const camera = cameraOf(e.detail) || cameraOf(exit?.detail);
       const day = etDay(e.at);
       let title;
       let stay;
@@ -112,7 +111,8 @@ export function visitHistory(events, now = Date.now()) {
       }
       out.push({
         key, kind: 'visit', label: open ? 'Here now' : 'Visit', tone: open ? 'green' : 'neutral',
-        title, sub: [stay, camera].filter(Boolean).join(' · '), ref: null,
+        // When, and how long; never which camera (dashboards don't show cameras, decision 2026-11-30).
+        title, sub: stay, ref: null,
         photo_url: e.photo_url || exit?.photo_url || null, at: e.at,
       });
       return;
@@ -126,10 +126,9 @@ export function visitHistory(events, now = Date.now()) {
 
   list.forEach((e, i) => {
     if (e?.kind !== 'exited' || usedExits.has(e)) return;
-    const camera = cameraOf(e.detail);
     out.push({
       key: `${e.at}:exited:${i}`, kind: 'visit', label: 'Visit', tone: 'neutral',
-      title: `${etDay(e.at)} · left ${etTime(e.at)}`, sub: camera, ref: null, photo_url: e.photo_url || null, at: e.at,
+      title: `${etDay(e.at)} · left ${etTime(e.at)}`, sub: '', ref: null, photo_url: e.photo_url || null, at: e.at,
     });
   });
 

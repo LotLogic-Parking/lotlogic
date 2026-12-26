@@ -164,3 +164,14 @@ test('the picker', () => {
   assert.equal(clampDays(undefined), 30);
   assert.deepEqual(WEEKDAYS, ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']);
 });
+
+test('cameraFree (the simplified property page): the source and empty lines never say camera', () => {
+  assert.equal(sourceLine('camera', { cameraFree: true }), 'From cars seen entering');
+  assert.equal(sourceLine('registrations', { cameraFree: true }), 'From parking passes filed');
+  assert.equal(emptyLine('camera', 30, { cameraFree: true }), 'No cars were seen entering in the last 30 days. The chart fills in as cars arrive.');
+  assert.equal(emptyLine('registrations', 7, { cameraFree: true }), 'No parking passes were filed in the last 7 days. The chart fills in as people register.');
+  for (const s of ['camera', 'registrations', undefined]) {
+    assert.doesNotMatch(sourceLine(s, { cameraFree: true }), /camera/i);
+    assert.doesNotMatch(emptyLine(s, 30, { cameraFree: true }), /camera/i);
+  }
+});

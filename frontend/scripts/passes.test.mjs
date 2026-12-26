@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  REGISTER_WINDOW_MINUTES, isDispatched, passesSummary, registerMinutesLeft, residentStatus, splitPresence, visitorStatus,
+  PASSES_COPY, REGISTER_WINDOW_MINUTES, isDispatched, passesSummary, registerMinutesLeft, residentStatus, splitPresence, visitorStatus,
 } from '../src/lib/passes.js';
 
 const resident = (over = {}) => ({ plate: 'RES111', minutes_here: 120, state: 'resident', entry_photo_url: 'https://r2/a.jpg',
@@ -49,7 +49,22 @@ test('Dispatched wins over everything, on either side, and only on the backend f
   assert.equal(isDispatched(unknown()), false);
   assert.deepEqual(visitorStatus(unknown({ dispatched: true })), { tone: 'red', text: 'Dispatched', flag: true });
   assert.deepEqual(residentStatus(resident({ dispatched: true })), { tone: 'red', text: 'Dispatched', flag: true });
-  assert.deepEqual(residentStatus(resident()), { tone: 'info', text: 'Resident', flag: false });
+  assert.deepEqual(residentStatus(resident()), { tone: 'info', text: 'Long-term parking pass', flag: false });
+});
+
+// CLAUDE.md: the only user-facing term is "parking pass"; and no camera on the
+// property page (decision 2026-11-30). `no_camera` is the office's line, kept as
+// it is; `not_set_up` is the camera-free one the simplified property page shows.
+const BANNED_WORDS = /\b(residents?|visitors?|guests?|permanent|temporary|drivers?)\b/i;
+test('PASSES_COPY and the tags say "parking pass", never resident or visitor', () => {
+  for (const [k, v] of Object.entries(PASSES_COPY)) assert.doesNotMatch(v, BANNED_WORDS, k);
+  for (const row of [resident(), visitorPass(), unknown(), unknown({ minutes_here: 30 })]) {
+    assert.doesNotMatch(residentStatus(row).text, BANNED_WORDS);
+    assert.doesNotMatch(visitorStatus(row).text, BANNED_WORDS);
+  }
+  for (const k of ['residents', 'visitors', 'no_residents', 'no_visitors', 'not_set_up']) {
+    assert.doesNotMatch(PASSES_COPY[k], /\bcameras?\b/i, k);
+  }
 });
 
 test('passesSummary counts residents, visitors, flagged and registering', () => {

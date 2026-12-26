@@ -20,6 +20,10 @@ import { evidenceCards, isLongTerm, queueRows, vehicleLine } from './permitsQueu
 export const EMPTY_COPY = Object.freeze({
   no_camera: 'No camera is registered at this property yet.',
   no_camera_body: 'Once a camera is registered under Cameras, everyone who drives in appears here within a minute, with their entry photo and the parking pass that covers them.',
+  // The same moment on the simplified property page, which never says camera
+  // (decision 2026-11-30) and does not point a tow company at a place it cannot open.
+  not_set_up: 'Cars on the property show here once LotLogic finishes setup.',
+  not_set_up_body: 'Everyone who drives in will appear here within a minute, with their entry photo and the parking pass that covers them. Until then, check a plate at the top of the page.',
   on_property: 'Nobody is on the property right now. The next person to drive in appears here within a minute.',
   recent_exits: 'Nobody has left in the last 24 hours. Departures show here for a day.',
   search: 'Nobody matches',
@@ -261,7 +265,6 @@ export function detailSections(row, { permitsRow = null, list = 'on_property', n
   const exits = list === 'recent_exits';
   const presence = group('presence', exits ? 'Visit' : 'On the property', [
     { label: 'Entered', value: when(row?.entered_at, now) },
-    { label: 'Camera', value: str(row?.camera_name ?? row?.camera) },
     { label: 'Here', value: exits ? '' : spanPhrase(row?.minutes_here) },
     { label: 'Left', value: exits ? when(row?.exited_at, now) : '' },
     { label: 'Stayed', value: exits ? spanPhrase(row?.minutes_stayed) : '' },
@@ -291,10 +294,13 @@ export function photoSource(url, api = '') {
 /**
  * The document cards the Live panel shows for a person: the pass's evidence
  * without the lease. The lease is reviewed when the pass is approved and is
- * not part of who is on the property.
+ * not part of who is on the property. Proof of insurance shows only when the
+ * pass has one (the panel does not know the property's rules). Its card names
+ * the property's address (`propertyAddress`) where the page passes it, as the
+ * Passes queue and the Today review do; without one, the address generically.
  */
-export function liveDocumentCards(permitsRow) {
-  return evidenceCards(permitsRow).filter(c => c.which !== 'lease');
+export function liveDocumentCards(permitsRow, { propertyAddress = '' } = {}) {
+  return evidenceCards(permitsRow, { propertyAddress }).filter(c => c.which !== 'lease');
 }
 
 /** Whether the matching permits row is a long-term pass (its document set differs). */

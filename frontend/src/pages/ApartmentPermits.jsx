@@ -46,6 +46,8 @@ import { PendingRow } from './permits/PendingRow.jsx';
 import { RequestDetail } from './permits/RequestDetail.jsx';
 import { DenySheet, ExtendPassSheet, VoidSheet } from './permits/sheets.jsx';
 import { Tag } from './permits/parts.jsx';
+import { AddVehicleSheet, EditPassSheet, GivePassSheet, RestorePassSheet } from './office/passes/PassSheets.jsx';
+import { canRestore, isLive } from '../lib/officePasses.js';
 
 // ── The manager's approval queue (Passes tab, task F4) ───────
 //
@@ -76,8 +78,19 @@ import { Tag } from './permits/parts.jsx';
 // at every width. `onCounts(counts)` hears `segmentCounts` after every load
 // and every decision, in both modes.
 //
+// `bare` (with `pendingOnly`, Today's "Needs your answer" card since
+// 2026-11-30): the rows without the card around them, which Today draws with
+// its boot requests above. Empty, it renders nothing (Today says "Nothing
+// waiting." once for both lists); loading and errors still show.
+//
 // `initialSegment` ('approved' on Vehicles at a property with no camera): the
 // full queue opened on that segment, with the URL left alone.
+//
+// `officeControls` (the leasing office's admin / manager, and LotLogic; owner
+// 2026-12-03 "complete control over a pass"): "Give a parking pass" in the
+// head, and on each pass Edit, Add another vehicle (long-term), Remove (the
+// void route, worded as restorable) and, in Denied and History, Restore. The
+// sheets are src/pages/office/passes/PassSheets.jsx. Search also finds a name.
 
 const WIDE_QUERY = '(min-width: 1024px)';
 
@@ -103,12 +116,14 @@ function replaceQuery(state) {
   } catch { /* history blocked: the view still works, it just will not survive a refresh */ }
 }
 
-export function ApartmentPermits({ property, onRequestTow, title = 'Visitor passes', pendingOnly = false, initialSegment = null, onCounts }) {
+export function ApartmentPermits({ property, onRequestTow, title = 'Visitor passes', pendingOnly = false, bare = false, initialSegment = null, onCounts, onRows, pollMs = 0, officeControls = false }) {
   const propertyId = property?.id;
   const propertyName = property?.name || '';
   const cap = capOf(property);
   const requireRegistration = property?.require_vehicle_registration === true;
   const requireLease = property?.require_lease !== false;
+  const requireInsurance = property?.require_insurance === true;
+  const propertyAddress = property?.address || '';
   const { addToast } = useToast();
   const now = useNowTick();
   const wideScreen = useMediaQuery(WIDE_QUERY);
@@ -203,6 +218,19 @@ export function ApartmentPermits({ property, onRequestTow, title = 'Visitor pass
   useEffect(() => {
     if (loaded) onCountsRef.current?.(segmentCounts(rows, '', Date.now()));
   }, [rows, loaded]);
+
+  // Optional, for the simplified property page: the rows after every load and
+  // every decision (its "Needs attention" and plate check use the same list),
+  // and a re-read every `pollMs` while the page is visible, in place of the
+  // page's own. Left out (the office, the classic page), nothing changes.
+  const onRowsRef = useRef(onRows);
+  onRowsRef.current = onRows;
+  useEffect(() => { if (loaded) onRowsRef.current?.(rows); }, [rows, loaded]);
+  useEffect(() => {
+    if (!pollMs) return undefined;
+    const id = setInterval(() => { if (typeof document === 'undefined' || document.visibilityState === 'visible') refresh(); }, pollMs);
+    return () => clearInterval(id);
+  }, [pollMs, refresh]);
 
   const say = useCallback((text, type) => {
     addToast(text, type);
@@ -340,8 +368,8 @@ export function ApartmentPermits({ property, onRequestTow, title = 'Visitor pass
   const closeDocView = useCallback(() => setDocView(null), []);
   const closeFeedback = useCallback(() => setFeedbackOpen(false), []);
   const openDeny = useCallback((row, { viaOverLimit = false } = {}) => {
-    setSheet({ type: 'deny', key: row.key, initialReason: initialDenyReason(row, { viaOverLimit, requireRegistration, requireLease }) });
-  }, [requireRegistration, requireLease]);
+    setSheet({ type: 'deny', key: row.key, initialReason: initialDenyReason(row, { viaOverLimit, requireRegistration, requireLease, requireInsurance }) });
+  }, [requireRegistration, requireLease, requireInsurance]);
 
   const onStale = useCallback((text) => {
     pendingFocus.current = { to: 'segment', onlyIfLost: true };
@@ -365,25 +393,42 @@ export function ApartmentPermits({ property, onRequestTow, title = 'Visitor pass
   }, [finish, sheetRow]);
   const onVoided = useCallback((out) => {
     if (!sheetRow) return;
-    finish(sheetRow, { status: 'void', ...serverPatch(out) }, `Voided: ${plateText(sheetRow)}`);
-  }, [finish, sheetRow]);
+    finish(sheetRow, { status: 'void', ...serverPatch(out) }, `${officeControls ? 'Removed' : 'Voided'}: ${plateText(sheetRow)}`);
+    if (officeControls) refresh();
+  }, [finish, sheetRow, officeControls, refresh]);
+  // Give / Edit / Add another vehicle / Restore: say what happened and read the list again.
+  // A new pass is shown where it now lives: Approved, searched by its plate.
+  const onOfficeDone = useCallback((text, out, { show = false } = {}) => {
+    pendingFocus.current = { to: 'segment', onlyIfLost: true };
+    supersedeLoads();
+    setSheet(null);
+    say(text, 'success');
+    if (show && out?.pass?.plate_text) { setSegment('approved'); setQ(out.pass.plate_text); }
+    refresh();
+  }, [refresh, say, supersedeLoads]);
   const onExtended = useCallback((out, { hours }) => {
     if (!sheetRow) return;
     finish(sheetRow, serverPatch(out), `Extended ${hours}h`);
   }, [finish, sheetRow]);
 
   // A sheet whose row left the list (a refresh) closes itself.
-  useEffect(() => { if (sheet && !sheetRow) setSheet(null); }, [sheet, sheetRow]);
+  useEffect(() => { if (sheet && sheet.key && !sheetRow) setSheet(null); }, [sheet, sheetRow]);
 
   const moreItemsFor = useCallback((row) => {
     const items = [];
-    if (segmentOf(row, now) === 'approved') {
-      if (!isLongTerm(row)) items.push({ id: 'extend', label: 'Extend…', onSelect: () => setSheet({ type: 'extend', key: row.key }) });
-      items.push({ id: 'void', label: 'Void pass…', danger: true, onSelect: () => setSheet({ type: 'void', key: row.key }) });
+    const open = (type) => () => setSheet({ type, key: row.key });
+    if (officeControls && isLive(row, now)) {
+      items.push({ id: 'edit', label: 'Edit…', onSelect: open('edit') });
+      if (isLongTerm(row) && row.status === 'approved') items.push({ id: 'vehicle', label: 'Add another vehicle…', onSelect: open('vehicle') });
     }
+    if (segmentOf(row, now) === 'approved') {
+      if (!isLongTerm(row)) items.push({ id: 'extend', label: 'Extend…', onSelect: open('extend') });
+      items.push({ id: 'void', label: officeControls ? 'Remove…' : 'Void pass…', danger: true, onSelect: open('void') });
+    }
+    if (officeControls && canRestore(row, now)) items.push({ id: 'restore', label: 'Restore…', onSelect: open('restore') });
     if (onRequestTow && canRequestTow(row, now)) items.push({ id: 'tow', label: 'Request tow…', onSelect: () => onRequestTow(row) });
     return items;
-  }, [now, onRequestTow]);
+  }, [now, onRequestTow, officeControls]);
 
   const copyLink = useCallback(async () => {
     const link = registrationLink(window.location.origin, property?.qr_code_id);
@@ -404,6 +449,8 @@ export function ApartmentPermits({ property, onRequestTow, title = 'Visitor pass
     overLimit: overKeys.has(row.key),
     cap,
     requireLease,
+    requireInsurance,
+    propertyAddress,
     // The one chip slot: the review window while a request waits, the
     // "Expired Nov 6, 3:10 PM" / "Voided Nov 5" reason once it is History.
     ageChip: ageChip(row, now) || historyChip(row, now),
@@ -482,6 +529,8 @@ export function ApartmentPermits({ property, onRequestTow, title = 'Visitor pass
         propertyName={propertyName}
         cap={cap}
         requireLease={requireLease}
+        requireInsurance={requireInsurance}
+        propertyAddress={propertyAddress}
         overLimit={overKeys.has(selectedRow.key)}
         ageChip={ageChip(selectedRow, now) || historyChip(selectedRow, now)}
         unitChip={unitChip}
@@ -523,7 +572,7 @@ export function ApartmentPermits({ property, onRequestTow, title = 'Visitor pass
         </ul>
       );
     } else if (waiting.length === 0) {
-      body = <p className="ot-empty">Nothing waiting.</p>;
+      body = bare ? null : <p className="ot-empty">Nothing waiting.</p>;
     } else {
       body = (
         <ul className="ot-regs">
@@ -553,6 +602,7 @@ export function ApartmentPermits({ property, onRequestTow, title = 'Visitor pass
               propertyName={propertyName}
               cap={cap}
               towNote={property?.reject_tow_disclaimer === true}
+              requireInsurance={requireInsurance}
               initialReason={sheet.initialReason}
               onClose={closeSheet}
               onDone={onDenied}
@@ -560,7 +610,17 @@ export function ApartmentPermits({ property, onRequestTow, title = 'Visitor pass
             />,
           )}
           <div className="pq-sr" role="status" aria-live="polite">{announcement}</div>
-          {phoneDetail ? detail : (
+          {phoneDetail ? detail : bare ? (
+            <div className="ot-regs-bare" data-testid="today-registrations" aria-label={title} role="group">
+              {loaded && loadErr && (
+                <div className="pq-banner" role="status">
+                  Couldn't refresh the list — what's shown may be out of date.
+                  <button type="button" className="pq-btn pq-btn--quiet pq-btn--small" onClick={refresh}>Retry</button>
+                </div>
+              )}
+              {body}
+            </div>
+          ) : (
             <section className="ot-card" aria-labelledby="ot-regs-title" data-testid="today-registrations">
               <div className="ot-card-head">
                 <h2 id="ot-regs-title" className="ot-card-title">{title}</h2>
@@ -590,6 +650,7 @@ export function ApartmentPermits({ property, onRequestTow, title = 'Visitor pass
             propertyName={propertyName}
             cap={cap}
             towNote={property?.reject_tow_disclaimer === true}
+            requireInsurance={requireInsurance}
             initialReason={sheet.initialReason}
             onClose={closeSheet}
             onDone={onDenied}
@@ -597,7 +658,20 @@ export function ApartmentPermits({ property, onRequestTow, title = 'Visitor pass
           />,
         )}
         {sheet && sheetRow && sheet.type === 'void' && overlay(
-          <VoidSheet row={sheetRow} propertyName={propertyName} onClose={closeSheet} onDone={onVoided} onStale={onStale} />,
+          <VoidSheet row={sheetRow} propertyName={propertyName} restorable={officeControls} onClose={closeSheet} onDone={onVoided} onStale={onStale} />,
+        )}
+        {officeControls && sheet?.type === 'give' && overlay(
+          <GivePassSheet propertyId={propertyId} propertyName={propertyName} onClose={closeSheet}
+            onDone={(text, out) => onOfficeDone(text, out, { show: true })} />,
+        )}
+        {officeControls && sheet && sheetRow && sheet.type === 'edit' && overlay(
+          <EditPassSheet row={sheetRow} onClose={closeSheet} onDone={(text, out) => onOfficeDone(text, out)} onStale={onStale} />,
+        )}
+        {officeControls && sheet && sheetRow && sheet.type === 'vehicle' && overlay(
+          <AddVehicleSheet row={sheetRow} propertyId={propertyId} onClose={closeSheet} onDone={(text, out) => onOfficeDone(text, out, { show: true })} onStale={onStale} />,
+        )}
+        {officeControls && sheet && sheetRow && sheet.type === 'restore' && overlay(
+          <RestorePassSheet row={sheetRow} onClose={closeSheet} onDone={(text, out) => onOfficeDone(text, out, { show: true })} onStale={onStale} />,
         )}
         {sheet && sheetRow && sheet.type === 'extend' && overlay(
           <ExtendPassSheet row={sheetRow} onClose={closeSheet} onDone={onExtended} onStale={onStale} />,
@@ -608,7 +682,14 @@ export function ApartmentPermits({ property, onRequestTow, title = 'Visitor pass
           {/* Mirrors the chip (Gabe, 2026-11-07: "parking passes should be visitor passes").
               The office reaches this from its "Registrations" chip and the queue
               holds long-term passes too, so it is titled to match that chip. */}
-          <h2 className="pq-title">{title}</h2>
+          <div className="pq-titlebar">
+            <h2 className="pq-title">{title}</h2>
+            {officeControls && (
+              <button type="button" className="pq-btn pq-btn--primary pq-btn--small pq-give" onClick={() => setSheet({ type: 'give' })}>
+                Give a parking pass
+              </button>
+            )}
+          </div>
           <div className="pq-controls">
             <div className="pq-segments" role="group" aria-label="Show requests">
               {SEGMENTS.map(s => (
@@ -626,13 +707,13 @@ export function ApartmentPermits({ property, onRequestTow, title = 'Visitor pass
             </div>
             <div className="pq-tools">
               <label className="pq-search">
-                <span className="pq-sr">Search by plate or unit</span>
+                <span className="pq-sr">{officeControls ? 'Search by plate, unit or name' : 'Search by plate or unit'}</span>
                 <input
                   type="search"
                   value={q}
                   maxLength={40}
                   onChange={e => setQ(e.target.value)}
-                  placeholder="Plate or unit"
+                  placeholder={officeControls ? 'Plate, unit or name' : 'Plate or unit'}
                   autoComplete="off"
                   spellCheck={false}
                   enterKeyHint="search"

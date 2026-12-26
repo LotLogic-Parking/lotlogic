@@ -1,10 +1,13 @@
 # Auto-deploy the boot-portal edge function whenever its source changes on
-# main. Only boot-portal: boot-report (the boots' check-in) and boot-pay (the
-# motorist's payment) are deployed by hand, so a change to the portal can never
-# redeploy the path that unlocks a paid boot.
+# main. Only boot-portal: boot-pay (the motorist's payment) is deployed by hand,
+# so a change to the portal can never redeploy the payment path. The pay page
+# (boot-release/) is its own Vercel project, also deployed by hand.
 #
 # Required secret on the GitHub repo:
 #   SUPABASE_ACCESS_TOKEN — same token the other auto-deploy workflows use.
+# Optional secrets, copied into the function's Supabase secrets when present:
+#   CAMERA_RUNNER_URL, CAMERA_RUNNER_SECRET — the Cameras tab's runner address
+#   and the key it shares with the runner's LIVE_TOKEN_SECRET.
 
 name: Auto-deploy boot-portal
 
@@ -14,6 +17,9 @@ on:
     paths:
       - 'supabase/functions/boot-portal/**'
       - 'supabase/functions/_shared/pause.ts'
+      - 'supabase/functions/_shared/boot.ts'
+      - 'supabase/functions/_shared/release.ts'
+      - '.github/workflows/auto-deploy-boot-portal.yml'
   workflow_dispatch:
 
 jobs:
@@ -35,3 +41,17 @@ jobs:
             --project-ref nzdkoouoaedbbccraoti \
             --no-verify-jwt \
             --yes
+
+      - name: Copy the camera runner secrets to Supabase
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          CAMERA_RUNNER_URL: ${{ secrets.CAMERA_RUNNER_URL }}
+          CAMERA_RUNNER_SECRET: ${{ secrets.CAMERA_RUNNER_SECRET }}
+        run: |
+          if [ -z "$CAMERA_RUNNER_URL" ] || [ -z "$CAMERA_RUNNER_SECRET" ]; then
+            echo "Camera runner secrets not set on GitHub; skipping."
+            exit 0
+          fi
+          supabase secrets set --project-ref nzdkoouoaedbbccraoti --yes \
+            "CAMERA_RUNNER_URL=$CAMERA_RUNNER_URL" \
+            "CAMERA_RUNNER_SECRET=$CAMERA_RUNNER_SECRET"

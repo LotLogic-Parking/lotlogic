@@ -7,6 +7,7 @@ import { useToast } from '../ui/Toast.jsx';
 import { SkeletonCards } from '../ui/Skeletons.jsx';
 import { RegisterPassModal } from '../ui/RegisterPassModal.jsx';
 import { AddPropertyForm } from '../ui/AddPropertyForm.jsx';
+import { Sheet } from '../ui/Sheet.jsx';
 import { RejectedPropertyNotice } from '../ui/RejectedPropertyNotice.jsx';
 import { RegisteredDrill } from './RegisteredDrill.jsx';
 import { lazyPage } from '../lib/lazyPage.js';
@@ -25,6 +26,16 @@ const ALPRPropertyDetailPage = lazyPage(() => import('./ALPRPropertyDetailPage.j
 export function ALPRPropertiesPage({
   user,
   impersonating = false,
+  // The app's bottom-nav tab ids and the way to open one, for the property
+  // page's phone navigation (ALPRPropertyDetailPage `appTabs` / `onNavigate`).
+  appTabs = [],
+  onNavigate = null,
+  // The app's Requests badge (App.jsx), for the property page's phone bar,
+  // and the way to have App re-count it after a change on the property page.
+  requestsBadge = 0,
+  // The app's Parking problems badge, for the same bar.
+  problemsBadge = 0,
+  onBadgeChange = null,
   initialSelectedId = null,
   initialSection = null,
   request = null,
@@ -226,6 +237,12 @@ export function ALPRPropertiesPage({
     firstrun={selectedId === initialSelectedId ? firstrun : false}
     verify={selectedId === initialSelectedId ? verify : false}
     onNeedVerify={onNeedVerify}
+    appTabs={appTabs}
+    onNavigate={onNavigate}
+    requestsBadge={requestsBadge}
+    problemsBadge={problemsBadge}
+    onBadgeChange={onBadgeChange}
+    impersonating={impersonating}
   /></React.Suspense></ErrorBoundary>;
 
   if (loading) return <div className="page-enter"><div style={{textAlign:'center',padding:40,color:'var(--text-muted)'}}>Loading properties...</div></div>;
@@ -254,19 +271,13 @@ export function ALPRPropertiesPage({
       </div>
 
       {showAddProperty && (
-        <div className="viol-modal-overlay" onClick={() => setShowAddProperty(false)}>
-          <div className="viol-modal" onClick={e => e.stopPropagation()}>
-            <div className="viol-modal-handle"></div>
-            <div className="viol-modal-body">
-              <div className="viol-modal-title">Add a property</div>
-              <AddPropertyForm
-                onCancel={() => setShowAddProperty(false)}
-                onSuccess={handlePropertyAdded}
-                onJoined={handleJoinedPending}
-              />
-            </div>
-          </div>
-        </div>
+        <Sheet layout="form" title="Add a property" onClose={() => setShowAddProperty(false)}>
+          <AddPropertyForm
+            onCancel={() => setShowAddProperty(false)}
+            onSuccess={handlePropertyAdded}
+            onJoined={handleJoinedPending}
+          />
+        </Sheet>
       )}
 
       {properties.length === 0 ? (

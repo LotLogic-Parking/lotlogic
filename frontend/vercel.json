@@ -8,13 +8,17 @@
     { "source": "/agent/:path*", "destination": "/app", "permanent": false }
   ],
   "rewrites": [
+    { "source": "/contracts", "destination": "/contracts/index.html" },
     { "source": "/park", "destination": "/park.html" },
+    { "source": "/eta", "destination": "/eta.html" },
     { "source": "/temp/:path*", "destination": "/visit.html" },
     { "source": "/perm/:path*", "destination": "/resident.html" },
     { "source": "/visit/:path*", "destination": "/visit.html" },
     { "source": "/register/:path*", "destination": "/resident.html" },
     { "source": "/apt/:path*", "destination": "/apt.html" },
     { "source": "/set-password", "destination": "/set-password.html" },
+    { "source": "/authorization", "destination": "/authorization.html" },
+    { "source": "/authorization/:path*", "destination": "/authorization.html" },
     { "source": "/admin", "destination": "/admin.html" },
     { "source": "/join", "destination": "/dashboard.html" },
     { "source": "/join/:path*", "destination": "/dashboard.html" },

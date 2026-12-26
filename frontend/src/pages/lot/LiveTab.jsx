@@ -29,6 +29,7 @@ import {
 } from '../../lib/presence.js';
 import { PhotoFrame } from './Photo.jsx';
 import { PlateTimeline } from './PlateTimeline.jsx';
+import { usePhotoViewer } from '../../ui/PhotoViewer.jsx';
 
 // ── Live: who is on the property right now (build plan F3) ───
 //
@@ -48,7 +49,7 @@ import { PlateTimeline } from './PlateTimeline.jsx';
 
 const REFRESH_MS = 30000;
 
-function DetailGroup({ group }) {
+export function DetailGroup({ group }) {
   return (
     <section className="ls-panel-group" aria-label={group.label}>
       <h4 className="ls-panel-label">{group.label}</h4>
@@ -64,14 +65,21 @@ function DetailGroup({ group }) {
   );
 }
 
-function PersonPanel({ row, list, propertyId, permitsRow, now, onZoom, onOpenPass, onRequestTow }) {
+function PersonPanel({ row, list, propertyId, propertyAddress = '', permitsRow, now, onZoom, onOpenPass, onRequestTow }) {
   const groups = useMemo(() => detailSections(row, { permitsRow, list, now }), [row, permitsRow, list, now]);
   const unit = String(row.pass?.unit ?? permitsRow?.unit_number ?? permitsRow?.host_unit ?? '').trim();
-  const cards = permitsRow ? liveDocumentCards(permitsRow) : [];
+  const cards = permitsRow ? liveDocumentCards(permitsRow, { propertyAddress }) : [];
+  // Every photo here opens the full-screen viewer (office redesign, 2026-11-30).
+  const [openViewer, viewer] = usePhotoViewer();
+  const entry = row.entry_photo_url
+    ? { key: row.entry_photo_url, url: row.entry_photo_url, plate: row.plate, camera: row.camera_name || 'Entry photo', at: row.entered_at ?? null }
+    : null;
   return (
     <div className="ls-panel">
-      {row.entry_photo_url && (
-        <PhotoFrame url={row.entry_photo_url} plate={row.plate} alt={`Entry photo of ${rowTitle(row)}`} wide />
+      {viewer}
+      {entry && (
+        <PhotoFrame url={entry.url} plate={row.plate} alt={`Entry photo of ${rowTitle(row)}`} wide
+          onOpen={() => openViewer([entry], 0)} openLabel={`Open the entry photo of ${rowTitle(row)} full screen`} />
       )}
       <div className="ls-panel-grid">
         {groups.filter(g => g.key !== 'documents').map(g => <DetailGroup key={g.key} group={g} />)}
@@ -87,7 +95,7 @@ function PersonPanel({ row, list, propertyId, permitsRow, now, onZoom, onOpenPas
         </section>
       )}
       {unit && <UnitHistory key={`${propertyId}:${unit}`} propertyId={propertyId} unit={unit} excludeId={row.pass?.id ?? null} />}
-      {row.plate && <PlateTimeline key={`${propertyId}:${row.plate}`} propertyId={propertyId} plate={row.plate} title="Visits" blue />}
+      {row.plate && <PlateTimeline key={`${propertyId}:${row.plate}`} propertyId={propertyId} plate={row.plate} title="Visits" blue onOpenPhoto={openViewer} />}
       <div className="ls-panel-actions">
         {row.pass && onOpenPass && (
           <button type="button" className="ls-btn ls-btn--quiet" onClick={() => onOpenPass(row.plate)}>Open pass</button>
@@ -137,9 +145,16 @@ export function PersonRow({ row, list, open, onToggle, panelId, now, chipOverrid
   );
 }
 
-export function LiveTab({ propertyId, propertyName = '', onRequestTow, onOpenPass }) {
+export function LiveTab({ propertyId, propertyName = '', propertyAddress = '', onRequestTow, onOpenPass, cameraFree = false, permits: permitsIn, onPresence }) {
   const [data, setData] = useState(null);
-  const [permits, setPermits] = useState(null);
+  const [ownPermits, setPermits] = useState(null);
+  // The page that holds the permits already (the simplified property page)
+  // passes them in; then this tab does not read them again.
+  const permits = permitsIn !== undefined ? permitsIn : ownPermits;
+  // Each answer goes up to a page that shows the same cars elsewhere, so it
+  // need not read them a second time while this tab is open.
+  const onPresenceRef = useRef(onPresence);
+  onPresenceRef.current = onPresence;
   const [loading, setLoading] = useState(true);
   const [loadErr, setLoadErr] = useState(null);
   const [q, setQ] = useState('');
@@ -161,6 +176,7 @@ export function LiveTab({ propertyId, propertyName = '', onRequestTow, onOpenPas
       const res = await getPresence(propertyId);
       if (mine !== token.current) return;
       setData(res);
+      onPresenceRef.current?.(res);
       setLoadErr(null);
       lastLoad.current = Date.now();
     } catch (e) {
@@ -183,12 +199,12 @@ export function LiveTab({ propertyId, propertyName = '', onRequestTow, onOpenPas
   // The approval queue's payload: the documents and the decision the presence
   // payload does not carry. Best-effort; the panel reads fine without it.
   useEffect(() => {
-    if (!propertyId) return undefined;
+    if (!propertyId || permitsIn !== undefined) return undefined;
     let alive = true;
     setPermits(null);
     getPermits(propertyId).then(res => { if (alive) setPermits(res); }).catch(() => {});
     return () => { alive = false; };
-  }, [propertyId]);
+  }, [propertyId, permitsIn !== undefined]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     const visible = () => typeof document === 'undefined' || document.visibilityState === 'visible';
@@ -218,6 +234,7 @@ export function LiveTab({ propertyId, propertyName = '', onRequestTow, onOpenPas
       panelId: `ls-person-${key.replace(/[^A-Za-z0-9_-]/g, '_')}`,
       now,
       propertyId,
+      propertyAddress,
       permitsRow: findPermitsRow(permits, row.pass),
       onZoom: setDocView,
       onOpenPass,
@@ -256,8 +273,8 @@ export function LiveTab({ propertyId, propertyName = '', onRequestTow, onOpenPas
   } else if (!hasCameras) {
     body = (
       <div className="pq-empty" data-testid="live-no-camera">
-        <p className="pq-empty-title">{EMPTY_COPY.no_camera}</p>
-        <p className="pq-empty-body">{EMPTY_COPY.no_camera_body}</p>
+        <p className="pq-empty-title">{cameraFree ? EMPTY_COPY.not_set_up : EMPTY_COPY.no_camera}</p>
+        <p className="pq-empty-body">{cameraFree ? EMPTY_COPY.not_set_up_body : EMPTY_COPY.no_camera_body}</p>
       </div>
     );
   } else {

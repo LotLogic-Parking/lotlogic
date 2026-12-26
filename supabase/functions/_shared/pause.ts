@@ -34,7 +34,16 @@ export type PauseRow = {
 export type ActivePause = { id: string; property_id: string; starts_at: string; ends_at: string; reason: string | null };
 
 export type PauseRead =
-  | { ok: true; missing: boolean; active: Map<string, ActivePause>; recentlyEnded: Map<string, string> }
+  | {
+    ok: true; missing: boolean; active: Map<string, ActivePause>; recentlyEnded: Map<string, string>;
+    /**
+     * When the paused span that ended at recentlyEnded began: the latest-ended
+     * pause's starts_at, widened back over pauses that ran up to it. Lets a
+     * caller tell a row the pause actually held (fell due inside the span) from
+     * one that fell due before it. Optional: hand-built reads may leave it out.
+     */
+    recentlyEndedFrom?: Map<string, string>;
+  }
   | { ok: false; error: string };
 
 // Structural, so the jsr (sweep) and npm (boot-portal) supabase clients both fit.
@@ -58,6 +67,7 @@ export function coversAt(p: PauseRow, at: Date): boolean {
 export function pausesFromRows(rows: PauseRow[], at: Date, recentHours = 0) {
   const active = new Map<string, ActivePause>();
   const recentlyEnded = new Map<string, string>();
+  const recentlyEndedFrom = new Map<string, string>();
   const t = at.getTime();
   for (const p of rows) {
     if (p.cancelled_at) continue;
@@ -69,9 +79,22 @@ export function pausesFromRows(rows: PauseRow[], at: Date, recentHours = 0) {
     if (!Number.isFinite(e) || !Number.isFinite(s) || s > t || e > t) continue; // not started, or junk
     if (t - e >= recentHours * 3_600_000) continue;
     const prev = recentlyEnded.get(p.property_id);
-    if (!prev || ms(prev) < e) recentlyEnded.set(p.property_id, end);
+    if (!prev || ms(prev) < e) { recentlyEnded.set(p.property_id, end); recentlyEndedFrom.set(p.property_id, p.starts_at); }
   }
-  return { active, recentlyEnded };
+  // Back-to-back or overlapping pauses are one held span: widen its start.
+  for (const [pid, start] of recentlyEndedFrom) {
+    let from = start;
+    for (let grew = true; grew;) {
+      grew = false;
+      for (const p of rows) {
+        if (p.cancelled_at || p.property_id !== pid) continue;
+        const s = ms(p.starts_at), e = ms(effectiveEnd(p));
+        if (Number.isFinite(s) && Number.isFinite(e) && s < ms(from) && e >= ms(from)) { from = p.starts_at; grew = true; }
+      }
+    }
+    recentlyEndedFrom.set(pid, from);
+  }
+  return { active, recentlyEnded, recentlyEndedFrom };
 }
 
 function errText(e: unknown): string {
@@ -104,7 +127,7 @@ export async function readPauses(db: PauseDb, at: Date, opts: { recentHours?: nu
         .lte("starts_at", atIso)
         .gt("ends_at", sinceIso);
       if (error) {
-        if (isMissingTable(error)) return { ok: true, missing: true, active: new Map(), recentlyEnded: new Map() };
+        if (isMissingTable(error)) return { ok: true, missing: true, active: new Map(), recentlyEnded: new Map(), recentlyEndedFrom: new Map() };
         last = error;
         continue;
       }

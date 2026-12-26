@@ -114,6 +114,7 @@ import {
   detailSections,
   filterPeople,
   findPermitsRow,
+  liveDocumentCards,
   matchesSearch,
   peopleRows,
   personName,
@@ -217,7 +218,7 @@ test('detailSections: labelled groups, empty values and empty groups left out', 
     Filed: 'Sat Nov 7, 8:55 AM ET',
     Approved: 'Sat Nov 7, 8:56 AM ET',
   });
-  assert.deepEqual(by.presence, { Entered: 'Sat Nov 7, 9:48 AM ET (1h ago)', Camera: 'Front gate', Here: '1 h 12 m' });
+  assert.deepEqual(by.presence, { Entered: 'Sat Nov 7, 9:48 AM ET (1h ago)', Here: '1 h 12 m' });
   assert.deepEqual(by.documents, { 'Plate photo': 'Not provided', 'Photo ID': 'Provided' });
   assert.ok(groups.every(g => g.label && g.items.every(i => i.label && i.value)));
 });
@@ -243,6 +244,36 @@ test('detailSections: no pass on file, no permits row, a partner payload - fewer
   const gone = detailSections({ ...PEOPLE[1], exited_at: '2026-11-07T15:30:00Z', minutes_stayed: 42 }, { list: 'recent_exits', now: NOW });
   const presence = gone.find(g => g.key === 'presence');
   assert.equal(presence.label, 'Visit');
-  assert.deepEqual(presence.items.map(i => i.label), ['Entered', 'Camera', 'Left', 'Stayed']);
-  assert.equal(presence.items[3].value, '42 m');
+  assert.deepEqual(presence.items.map(i => i.label), ['Entered', 'Left', 'Stayed']);
+  assert.equal(presence.items[2].value, '42 m');
+});
+
+test('EMPTY_COPY.not_set_up: the camera-free empty state, with no place a tow company cannot open', () => {
+  assert.equal(EMPTY_COPY.not_set_up, 'Cars on the property show here once LotLogic finishes setup.');
+  for (const k of ['not_set_up', 'not_set_up_body', 'on_property', 'recent_exits']) {
+    assert.doesNotMatch(EMPTY_COPY[k], /\bcameras?\b/i, k);
+    assert.doesNotMatch(EMPTY_COPY[k], /\b(residents?|visitors?|guests?|drivers?)\b/i, k);
+  }
+});
+
+
+test('detailSections: proof of insurance shows on the Live panel only when the pass has one', () => {
+  const insured = { residents: [{ ...PERMITS.residents[0], has_insurance: true }], guests: PERMITS.guests };
+  const groups = detailSections(PEOPLE[0], { permitsRow: findPermitsRow(insured, PEOPLE[0].pass), now: NOW });
+  const docs = Object.fromEntries(groups.find(g => g.key === 'documents').items.map(i => [i.label, i.value]));
+  assert.equal(docs['Proof of insurance'], 'Provided');
+  assert.ok(!('Lease' in docs));
+  const plain = detailSections(PEOPLE[0], { permitsRow: findPermitsRow(PERMITS, PEOPLE[0].pass), now: NOW });
+  assert.ok(!('Proof of insurance' in Object.fromEntries(plain.find(g => g.key === 'documents').items.map(i => [i.label, i.value]))));
+});
+
+test('liveDocumentCards: the insurance card names the property address the page passes, like the review screen', () => {
+  const insured = { residents: [{ ...PERMITS.residents[0], has_insurance: true }], guests: PERMITS.guests };
+  const row = findPermitsRow(insured, PEOPLE[0].pass);
+  const card = (opts) => liveDocumentCards(row, opts).find(c => c.which === 'insurance');
+  const unit = String(row.unit_number ?? '').trim();
+  const withAddress = card({ propertyAddress: '1901 West Blvd, Charlotte, NC 28208' });
+  assert.equal(withAddress.should[1], unit ? `Should show 1901 West Blvd, Charlotte, NC 28208, unit ${unit}` : 'Should show 1901 West Blvd, Charlotte, NC 28208');
+  assert.match(card().should[1], /^Should show the address here/, 'no address passed: the generic line');
+  assert.ok(!liveDocumentCards(row, { propertyAddress: 'x' }).some(c => c.which === 'lease'));
 });

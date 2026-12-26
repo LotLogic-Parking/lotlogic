@@ -8,7 +8,8 @@
 //                    S1 Before you start → S2 About you → S3 Vehicle n (×N,
 //                    plate, make, model and color, plate photo, registration
 //                    card, optional vehicle photo) →
-//                    S3b Your vehicles → S4 Your ID and lease → S5 Check your
+//                    S3b Your vehicles → S4 Your ID and lease (and proof of
+//                    insurance where the property asks for it) → S5 Check your
 //                    answers → S6 Request received. The model — strings, step
 //                    router, validation, persistence, error map — is
 //                    ./shared/aptFlow.js; each document is a card from
@@ -35,7 +36,8 @@ import {
   parseStep, resolveStep, nextStep, prevStep, stepCaption,
   vehicleCap, canAddVehicle, requiresRegistration,
   formatPhone, phoneToE164, validateField, validateStep,
-  requiresLease, startNeeds, documentSlots,
+  requiresLease, requiresInsurance, startNeeds, documentSlots, documentsTitle, documentsIntro,
+  personDocFields, insuranceSentFlag,
   slotId, cardId, docRefs, docState, serializeFlow, restoreFlow, receiptFlow,
   registerErrorMessage, rejectedUnknownFields, docFields, sentFlags, invalidDocSlots,
   formatSubmitted, copyText, displayPlate, vehicleRowStatus,
@@ -56,14 +58,26 @@ const pathParts = window.location.pathname.split('/').filter(Boolean);
 let qrCodeId = (pathParts.length >= 2 ? pathParts[pathParts.length - 1] : null)
   || new URLSearchParams(window.location.search).get('qr');
 
-// The two rule columns are read with the rest; before the backend migration
-// grants them (or adds them) the wide read fails and the narrow one is used:
-// no cap line, no registration card, and the page still works.
+// The rule columns are read with the rest; before the backend migration
+// grants them (or adds them) the wide read fails and a narrower one is used:
+// no cap line, no registration card, and the page still works. Proof of
+// insurance came later, so it is its own tier: a database without its grant
+// drops only the insurance card, never the cap or the registration card.
 const BASE_COLUMNS = 'id,name,address,property_type,policy_phone';
 const RULE_COLUMNS = 'max_vehicles_per_unit,require_vehicle_registration,require_lease';
+const INSURANCE_COLUMNS = 'require_insurance';
+// "Report a parking problem" (2026-12-09) came last: a database without its
+// grant drops only that choice.
+const PROBLEM_COLUMNS = 'service_requests_enabled';
+const COLUMN_TIERS = [
+  `${BASE_COLUMNS},${RULE_COLUMNS},${INSURANCE_COLUMNS},${PROBLEM_COLUMNS}`,
+  `${BASE_COLUMNS},${RULE_COLUMNS},${INSURANCE_COLUMNS}`,
+  `${BASE_COLUMNS},${RULE_COLUMNS}`,
+  BASE_COLUMNS,
+];
 
 let property = null;
-let rules = { cap: null, requireRegistration: false, requireLease: true };
+let rules = { cap: null, requireRegistration: false, requireLease: true, requireInsurance: false };
 let flow = null;            // the long-term request, see ./shared/aptFlow.js
 const slots = new Map();    // document slot id → its upload pipeline (holds the bytes in memory)
 let cards = [];             // the document cards drawn on the current screen
@@ -142,7 +156,12 @@ async function init() {
       return;
     }
     property = data;
-    rules = { cap: vehicleCap(property), requireRegistration: requiresRegistration(property), requireLease: requiresLease(property) };
+    rules = {
+      cap: vehicleCap(property),
+      requireRegistration: requiresRegistration(property),
+      requireLease: requiresLease(property),
+      requireInsurance: requiresInsurance(property),
+    };
     if (recaptchaBlocked) showBlocked(); // the panel learned the office's phone
     showFirstScreen();
   } catch (err) {
@@ -203,12 +222,18 @@ function renderPick(siblings) {
 }
 
 async function loadPropertyRow() {
-  try {
-    return await pgRest(propertyQuery(qrCodeId, `${BASE_COLUMNS},${RULE_COLUMNS}`));
-  } catch (err) {
-    if (!err || !err.status) throw err; // timeout / network — not a column problem
-    console.warn('property rule columns unreadable — no cap line and no registration card:', err.message);
-    return await pgRest(propertyQuery(qrCodeId, BASE_COLUMNS));
+  for (let i = 0; ; i += 1) {
+    try {
+      return await pgRest(propertyQuery(qrCodeId, COLUMN_TIERS[i]));
+    } catch (err) {
+      // Timeout / network is not a column problem; and the last tier has nothing narrower.
+      if (!err || !err.status || i === COLUMN_TIERS.length - 1) throw err;
+      console.warn([
+        'property column service_requests_enabled unreadable — no parking problem report:',
+        'property column require_insurance unreadable — no insurance card:',
+        'property rule columns unreadable — no cap line and no registration card:',
+      ][i], err.message);
+    }
   }
 }
 
@@ -222,6 +247,10 @@ const officeTel = () => {
   return phoneToE164(property.policy_phone) || String(property.policy_phone).replace(/[^\d+]/g, '');
 };
 const telLink = () => `<a class="tel-link" href="tel:${esc(officeTel())}">${esc(officePhone())}</a>`;
+
+// The property offers "Report a parking problem" (properties.service_requests_enabled).
+const problemsOn = () => !!(property && property.property_type === 'apartment' && property.service_requests_enabled === true);
+const isSimpleScreen = (key) => key === 'landing' || key === 'guest' || key === 'problem';
 
 // ── navigation: one history entry per screen ────────────────────────────────
 function historyApi() {
@@ -260,6 +289,10 @@ function showFirstScreen() {
     show(entry.apt, { mode: 'none', initial: true });
     return;
   }
+  if (problemsOn() && new URLSearchParams(window.location.search).get('role') === 'problem') {
+    show('problem', { mode: 'replace', initial: true });
+    return;
+  }
   const role = initialScreenForRole(window.location.search);
   if (role === 'resident') show(flowEntryStep(), { mode: 'replace', initial: true });
   else if (role === 'guest') show('guest', { mode: 'replace', initial: true });
@@ -285,8 +318,8 @@ function flowEntryStep() {
  * 'none' (the browser already moved: Back/Forward or a reload).
  */
 function show(target, { mode = 'push', initial = false, focusId = null } = {}) {
-  let key = target;
-  if (key !== 'landing' && key !== 'guest') {
+  let key = target === 'problem' && !problemsOn() ? 'landing' : target;
+  if (!isSimpleScreen(key)) {
     ensureFlow();
     key = resolveStep(key, flow);
     if (flow.step !== key) {
@@ -305,7 +338,7 @@ function goBack() {
     h.back();
     return;
   }
-  const prev = screen === 'guest' || screen === 'landing' ? 'landing' : prevStep(screen, flow);
+  const prev = isSimpleScreen(screen) ? 'landing' : prevStep(screen, flow);
   show(prev, { mode: 'replace' });
 }
 
@@ -333,11 +366,12 @@ function teardown() {
 function render(key, { initial = false, focusId = null } = {}) {
   teardown();
   screen = key;
-  // The short-term form (and its confirmation, which replaces it in place)
-  // wears the blue-and-white theme of the universal sign; styles/theme-blue.css.
-  // (The unit tests' stub document has no documentElement.)
+  // The short-term form and the parking-problem report (and their confirmations,
+  // which replace them in place) wear the blue-and-white theme of the universal
+  // sign; styles/theme-blue.css. (The unit tests' stub document has no documentElement.)
   const root = document.documentElement;
-  if (root && root.classList) root.classList.toggle('theme-blue', key === 'guest');
+  if (root && root.classList) root.classList.toggle('theme-blue', key === 'guest' || key === 'problem');
+  if (key === 'problem') { renderProblem(); if (!initial) moveFocus(focusId); return; }
   const step = parseStep(key);
   if (key === 'landing') renderLanding();
   else if (key === 'guest') showGuestForm();
@@ -732,9 +766,16 @@ function renderLanding() {
       <span><span class="choice-title">${esc(S.landing.visitTitle)}</span><span class="sub">${esc(S.landing.visitSub)}</span></span>
       <span class="arrow" aria-hidden="true">→</span>
     </button>
+    ${problemsOn() ? `
+    <button type="button" class="choice-btn" id="chooseProblem">
+      <span><span class="choice-title">${esc(S.landing.problemTitle)}</span><span class="sub">${esc(S.landing.problemSub)}</span></span>
+      <span class="arrow" aria-hidden="true">→</span>
+    </button>` : ''}
   `;
   document.getElementById('chooseResident').addEventListener('click', () => show(flowEntryStep(), { mode: 'push' }));
   document.getElementById('chooseGuest').addEventListener('click', () => show('guest', { mode: 'push' }));
+  const problemBtn = document.getElementById('chooseProblem');
+  if (problemBtn) problemBtn.addEventListener('click', () => show('problem', { mode: 'push' }));
   setTitle(S.titleSuffix);
 }
 
@@ -1027,22 +1068,32 @@ function renderVehicles() {
   setTitle(S.vehicles.title);
 }
 
-// ── S4 your ID and lease ────────────────────────────────────────────────────
+// ── S4 your ID and lease (and proof of insurance) ───────────────────────────
 function renderDocuments() {
   app.innerHTML = `
     ${topBar()}
     <form id="residentForm" class="flow" data-step="documents" novalidate>
-      ${stepHeader('documents', rules.requireLease ? S.documents.title : S.documents.titleIdOnly)}
-      <p class="intro">${esc(rules.requireLease ? S.documents.intro : S.documents.introIdOnly)}</p>
+      ${stepHeader('documents', documentsTitle(rules))}
+      <p class="intro">${esc(documentsIntro(rules))}</p>
       ${cardField('id')}
       ${rules.requireLease ? cardField('lease') : ''}
+      ${rules.requireInsurance ? cardField('insurance') : ''}
       <p class="privacy-line">${esc(S.documents.privacy)} <a class="text-link" href="/privacy.html">${esc(S.documents.privacyLink)}</a></p>
       ${actionsHtml(S.continue)}
     </form>`;
   bindForm(onContinue);
   mountCard('id', { title: S.documents.idTitle, makeSure: S.documents.idChecks, sizeLine: S.documents.size, schematic: 'id' });
   if (rules.requireLease) mountCard('lease', { title: S.documents.leaseTitle, makeSure: S.documents.leaseChecks, sizeLine: S.documents.size, schematic: 'lease' });
-  setTitle(rules.requireLease ? S.documents.title : S.documents.titleIdOnly);
+  if (rules.requireInsurance) {
+    mountCard('insurance', {
+      title: S.documents.insuranceTitle,
+      note: S.documents.insuranceNote({ name: property.name, address: property.address, unit: flow.unit.trim() }),
+      makeSure: S.documents.insuranceChecks,
+      sizeLine: S.documents.size,
+      schematic: 'insurance',
+    });
+  }
+  setTitle(documentsTitle(rules));
 }
 
 // ── S5 check your answers ───────────────────────────────────────────────────
@@ -1109,7 +1160,7 @@ function renderReview() {
       </section>
       <section class="summary" aria-labelledby="sumDocs">
         <h2 class="summary-h2" id="sumDocs">${esc(S.review.documentsHeading)}</h2>
-        <dl class="summary-list">${docRow('id', S.review.id, S.review.hidden.id)}${rules.requireLease ? docRow('lease', S.review.lease, S.review.hidden.lease) : ''}</dl>
+        <dl class="summary-list">${docRow('id', S.review.id, S.review.hidden.id)}${rules.requireLease ? docRow('lease', S.review.lease, S.review.hidden.lease) : ''}${rules.requireInsurance ? docRow('insurance', S.review.insurance, S.review.hidden.insurance) : ''}</dl>
       </section>
       <p class="statement">${esc(S.review.statement)}</p>
       <p class="attest">${esc(S.review.attest(flow.unit.trim()))}</p>
@@ -1136,6 +1187,7 @@ function renderReceived() {
         <dt>${esc(S.received.reference)}</dt><dd data-ref>${esc(v.ref)}</dd>
       </dl>
       ${v.registrationSent ? '' : `<p class="receipt-note">${esc(S.received.registrationNotSent)}</p>`}
+      ${v.insuranceSent === false ? `<p class="receipt-note">${esc(S.received.insuranceNotSent)}</p>` : ''}
       ${v.vehiclePhotoSent === false ? `<p class="receipt-note">${esc(S.received.vehiclePhotoNotSent)}</p>` : ''}
       ${v.detailsSent === false ? `<p class="receipt-note">${esc(S.received.vehicleDetailsNotSent)}</p>` : ''}
     </li>`).join('');
@@ -1250,7 +1302,7 @@ function titleFor(key) {
     case 'about': return S.about.title;
     case 'vehicle': return S.vehicle.title(flow.vehicles.findIndex((v) => v.vid === p.vid) + 1);
     case 'vehicles': return S.vehicles.title;
-    case 'documents': return rules.requireLease ? S.documents.title : S.documents.titleIdOnly;
+    case 'documents': return documentsTitle(rules);
     case 'review': return S.review.title;
     default: return S.received.title;
   }
@@ -1310,21 +1362,21 @@ function payloadFor(v) {
 
 /** One vehicle → one pending request. Each call mints its own reCAPTCHA token. */
 async function registerVehicle(v) {
-  const extra = { ...docFields(v, rules), ...vehicleFields(v) };
+  const extra = { ...docFields(v, rules), ...personDocFields(flow, rules), ...vehicleFields(v) };
   const send = async (fields) => backendRegister('/resident_plates/register',
     { ...payloadFor(v), ...fields, recaptcha_token: await mintToken('plate_register') }, 15000);
   try {
-    return { result: await send(extra), ...sentFlags(v, rules) };
+    return { result: await send(extra), ...sentFlags(v, rules), insuranceSent: insuranceSentFlag(flow, rules) };
   } catch (err) {
     const dropped = rejectedUnknownFields(err, Object.keys(extra));
     if (!dropped.length) throw err;
     // TEMPORARY (remove once backend tasks B1, B3 and B4 are live): an older
     // backend's model forbids a field it does not have yet (the registration
-    // card, the vehicle photo, the make, model and color), so send the request
-    // once more without it; the receipt says what did not go.
+    // card, the vehicle photo, proof of insurance, the make, model and color),
+    // so send the request once more without it; the receipt says what did not go.
     console.warn(`register: this backend does not accept ${dropped.join(', ')} yet; sent without ${dropped.length > 1 ? 'them' : 'it'} until it does`);
     const fields = Object.fromEntries(Object.entries(extra).filter(([name]) => !dropped.includes(name)));
-    return { result: await send(fields), ...sentFlags(v, rules, dropped) };
+    return { result: await send(fields), ...sentFlags(v, rules, dropped), insuranceSent: insuranceSentFlag(flow, rules, dropped) };
   }
 }
 
@@ -1344,6 +1396,7 @@ async function onSend(e) {
   setSending(true);
   const refs = {};
   const registrationSent = {};
+  const insuranceSent = {};
   const vehiclePhotoSent = {};
   const detailsSent = {};
   let current = null;
@@ -1355,12 +1408,14 @@ async function onSend(e) {
         const result = sent.result;
         v.ref = String((result && (result.reference_id || String(result.id || '').slice(-8))) || '').toUpperCase();
         v.registrationSent = sent.registrationSent;
+        v.insuranceSent = sent.insuranceSent;
         v.vehiclePhotoSent = sent.vehiclePhotoSent;
         v.detailsSent = sent.detailsSent;
         saveNow(); // a vehicle that landed is never sent twice
       }
       refs[v.vid] = v.ref;
       registrationSent[v.vid] = v.registrationSent !== false;
+      insuranceSent[v.vid] = v.insuranceSent !== false;
       vehiclePhotoSent[v.vid] = v.vehiclePhotoSent;
       detailsSent[v.vid] = v.detailsSent !== false;
     }
@@ -1370,7 +1425,7 @@ async function onSend(e) {
     return;
   }
   sending = false;
-  flow = receiptFlow(flow, { now: Date.now(), refs, registrationSent, vehiclePhotoSent, detailsSent });
+  flow = receiptFlow(flow, { now: Date.now(), refs, registrationSent, insuranceSent, vehiclePhotoSent, detailsSent });
   slots.clear();
   saveNow();
   show('received', { mode: 'push' });
@@ -1380,8 +1435,13 @@ function reportSendError(err, v) {
   const plate = v ? displayPlate(v.plate) : '';
   const m = registerErrorMessage(err, { unit: flow.unit.trim(), plate, limit: rules.cap, vid: v ? v.vid : null, phone: officePhone() });
   let field = m.field;
+  if (m.code === 'insurance_required' && !rules.requireInsurance) {
+    // The backend asks for proof of insurance the page could not read the rule
+    // for (the column's grant not live yet): ask for it from here on.
+    rules = { ...rules, requireInsurance: true };
+  }
   if (m.code === 'invalid_document') {
-    // Ask again for the key the backend refused (or, when none looks wrong, this vehicle's and the shared two).
+    // Ask again for the key the backend refused (or, when none looks wrong, this vehicle's and the shared ones).
     const scoped = Object.fromEntries(Object.entries(docRefs(flow, rules))
       .filter(([id]) => !id.includes(':') || (v && id.endsWith(`:${v.vid}`))));
     const bad = invalidDocSlots(scoped, property.id);
@@ -1426,6 +1486,7 @@ function showGuestForm() {
       Parking registration<br>
       <strong>${escapeHtml(property.name)}</strong>
     </div>
+    ${problemsOn() ? `<p class="problem-link"><a class="text-link" href="#" id="problemLink">${esc(S.problem.link)}</a></p>` : ''}
     <form id="guestForm">
       <label for="g_name">Full name</label>
       <input type="text" id="g_name" placeholder="Jane Smith" required maxlength="80" autocomplete="name" autocapitalize="words">
@@ -1476,6 +1537,8 @@ function showGuestForm() {
   `;
 
   document.getElementById('guestForm').addEventListener('submit', handleGuestSubmit);
+  const problemLink = document.getElementById('problemLink');
+  if (problemLink) problemLink.addEventListener('click', (e) => { e.preventDefault(); show('problem', { mode: 'push' }); });
   document.getElementById('backLink').addEventListener('click', goBack);
   // The make, model and color are checked here with the long-term form's words;
   // an error clears as soon as the field is fixed. This form keeps no answers.
@@ -1608,6 +1671,16 @@ function brandHeadHtml() {
     </div>`;
 }
 
+// The blue theme's header: the logo lockup, then the property, as on the short-term form.
+function blueTopHtml() {
+  return `
+    ${brandHeadHtml()}
+    <div class="property-name">
+      Parking registration<br>
+      <strong>${escapeHtml(property.name)}</strong>
+    </div>`;
+}
+
 // The short-term form's confirmation (the long-term request has its own receipt, S6).
 function showSuccess(opts) {
   const refId = opts && opts.refId;
@@ -1639,6 +1712,219 @@ function showSuccess(opts) {
     </div>
   `;
 }
+
+// ── "Report a parking problem" (2026-12-09) ─────────────────────────────────
+// One page: name, unit, a phone or an email, and what is wrong. It goes to
+// POST /service-requests/submit, and the property's office, its enforcement
+// agents and LotLogic read it in their inbox. Nothing is kept on the phone;
+// the receipt replaces the form in place, as the short-term form's does.
+let problemKey = null;
+let problemSending = false;
+let problemPhoto = null; // { file, key } once the chosen photo is uploaded
+
+const problemPhotoFile = () => {
+  const input = document.getElementById('p_photo');
+  return (input && input.files && input.files[0]) || null;
+};
+
+function renderProblem() {
+  problemKey = newIdempotencyKey();
+  problemPhoto = null;
+  const P = S.problem;
+  app.innerHTML = `
+    ${blueTopHtml()}
+    <form id="problemForm" class="flow" data-step="problem" novalidate>
+      <h1 class="flow-h1" id="stepTitle" tabindex="-1">${esc(P.title)}</h1>
+      <p class="intro">${esc(P.intro)}</p>
+      ${textField({ id: 'p_name', label: P.nameLabel, value: '', attrs: 'type="text" autocomplete="name" autocapitalize="words" spellcheck="false" maxlength="80"' })}
+      ${textField({ id: 'p_unit', label: P.unitLabel, value: '', inputClass: 'input-unit', attrs: 'type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="20"' })}
+      ${textField({ id: 'p_phone', label: P.phoneLabel, hint: P.contactHint, value: '', attrs: 'type="tel" autocomplete="tel" inputmode="tel" maxlength="40"' })}
+      ${textField({ id: 'p_email', label: P.emailLabel, value: '', attrs: 'type="email" autocomplete="email" inputmode="email" autocapitalize="off" spellcheck="false" maxlength="254"' })}
+      <div class="field" id="wrap-p_description">
+        <label for="p_description">${esc(P.descriptionLabel)}</label>
+        <p class="hint" id="p_description-hint">${esc(P.descriptionHint)}</p>
+        <p class="field-error" id="p_description-error" hidden></p>
+        <textarea id="p_description" name="p_description" class="problem-text" maxlength="2000" rows="5" aria-describedby="p_description-hint"></textarea>
+      </div>
+      <div class="field" id="wrap-p_photo">
+        <label for="p_photo">${esc(P.photoLabel)}</label>
+        <p class="hint" id="p_photo-hint">${esc(P.photoHint)}</p>
+        <p class="field-error" id="p_photo-error" hidden></p>
+        <input type="file" id="p_photo" name="p_photo" class="problem-photo" accept="image/*" aria-required="true" aria-describedby="p_photo-hint">
+        <img id="p_photo-preview" class="problem-photo-preview" alt="" hidden>
+      </div>
+      <div class="actions">
+        <button type="submit" class="submit-btn" id="continueBtn">${esc(P.send)}</button>
+        <button type="button" class="back-link" id="backLink">${esc(S.back)}</button>
+      </div>
+      <div id="problemError" role="alert"></div>
+    </form>`;
+  document.getElementById('problemForm').addEventListener('submit', onProblemSubmit);
+  document.getElementById('backLink').addEventListener('click', goBack);
+  document.getElementById('p_photo').addEventListener('change', onProblemPhotoChange);
+  setTitle(P.title);
+}
+
+// The photo is uploaded on Send, not on choose: a person who picks a photo and
+// walks away leaves nothing in storage. Choosing one shows it, so they can see
+// it is the right car.
+function onProblemPhotoChange() {
+  const input = document.getElementById('p_photo');
+  const img = document.getElementById('p_photo-preview');
+  const file = input.files && input.files[0];
+  if (img.src && img.src.startsWith('blob:')) { try { URL.revokeObjectURL(img.src); } catch { /* gone */ } }
+  setProblemFieldError('p_photo', null);
+  if (!file) { img.hidden = true; img.removeAttribute('src'); return; }
+  const problem = problemPhotoError(file);
+  if (problem) { setProblemFieldError('p_photo', problem); img.hidden = true; img.removeAttribute('src'); return; }
+  img.src = URL.createObjectURL(file);
+  img.setAttribute('data-object-url', '1');
+  img.hidden = false;
+}
+
+const PROBLEM_PHOTO_TYPES = { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp', 'image/heic': '.heic', 'image/heif': '.heic' };
+const PROBLEM_PHOTO_MAX = 10 * 1024 * 1024;
+
+function problemPhotoError(file) {
+  const E = S.problem.errors;
+  if (!file) return E.photo;
+  if (!PROBLEM_PHOTO_TYPES[String(file.type || '').toLowerCase()]) return E.photoType;
+  if (file.size > PROBLEM_PHOTO_MAX) return E.photoSize;
+  return null;
+}
+
+// The backend names the stored file from its extension and takes only image
+// extensions for a report, so the file is re-named from its type (a phone's
+// "image" with no extension would otherwise be refused). HEIF goes up as HEIC.
+function problemPhotoForUpload(file) {
+  const type = String(file.type || '').toLowerCase();
+  const ext = PROBLEM_PHOTO_TYPES[type];
+  const sendType = type === 'image/heif' ? 'image/heic' : type;
+  try { return new File([file], `car${ext}`, { type: sendType }); } catch { return file; }
+}
+
+const problemValue = (id) => {
+  const el = document.getElementById(id);
+  return el ? String(el.value || '').trim() : '';
+};
+
+function problemErrors(v) {
+  const E = S.problem.errors;
+  const out = [];
+  if (!v.name) out.push(['p_name', E.name]);
+  if (!v.unit) out.push(['p_unit', E.unit]);
+  if (!v.phone && !v.email) out.push(['p_phone', E.contact]);
+  if (v.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.email)) out.push(['p_email', E.email]);
+  if (!v.description) out.push(['p_description', E.description]);
+  const photoProblem = problemPhotoError(v.photo);
+  if (photoProblem) out.push(['p_photo', photoProblem]);
+  return out;
+}
+
+function setProblemFieldError(id, message) {
+  const el = document.getElementById(`${id}-error`);
+  const wrap = document.getElementById(`wrap-${id}`);
+  const input = document.getElementById(id);
+  if (!el) return;
+  el.textContent = message || '';
+  el.hidden = !message;
+  if (wrap) wrap.classList.toggle('has-error', !!message);
+  if (input) {
+    if (message) input.setAttribute('aria-invalid', 'true');
+    else input.removeAttribute('aria-invalid');
+  }
+}
+
+async function onProblemSubmit(e) {
+  e.preventDefault();
+  if (problemSending) return;
+  const v = {
+    name: problemValue('p_name'),
+    unit: problemValue('p_unit'),
+    phone: problemValue('p_phone'),
+    email: problemValue('p_email'),
+    description: problemValue('p_description'),
+    photo: problemPhotoFile(),
+  };
+  for (const id of ['p_name', 'p_unit', 'p_phone', 'p_email', 'p_description', 'p_photo']) setProblemFieldError(id, null);
+  const errorBox = document.getElementById('problemError');
+  errorBox.innerHTML = '';
+  const problems = problemErrors(v);
+  if (problems.length) {
+    for (const [id, message] of problems) setProblemFieldError(id, message);
+    const first = document.getElementById(problems[0][0]);
+    if (first) first.focus();
+    return;
+  }
+  const btn = document.getElementById('continueBtn');
+  problemSending = true;
+  btn.disabled = true;
+  try {
+    // Upload the photo once per chosen file: a retry after a failed send reuses its key.
+    if (!problemPhoto || problemPhoto.file !== v.photo) {
+      btn.textContent = S.problem.uploading;
+      let key;
+      try {
+        key = await uploadFile(problemPhotoForUpload(v.photo), 'problem', 60000);
+      } catch (upErr) {
+        const E = S.problem.errors;
+        const msg = upErr && upErr.status === 413 ? E.photoSize
+          : upErr && upErr.status === 400 && /file type/i.test(upErr.message || '') ? E.photoType
+          : upErr && upErr.status ? friendlyErrorMessage(upErr) : E.photoUpload;
+        setProblemFieldError('p_photo', msg);
+        const input = document.getElementById('p_photo');
+        if (input) input.focus();
+        btn.disabled = false;
+        btn.textContent = S.problem.send;
+        return;
+      }
+      problemPhoto = { file: v.photo, key };
+    }
+    btn.textContent = S.problem.sending;
+    const recaptchaToken = await getRecaptchaToken('service_request').catch(() => null);
+    if (!recaptchaToken) throw new Error('Please retry — automated-access check failed.');
+    const result = await backendRegister('/service-requests/submit', {
+      property_id: property.id,
+      name: v.name,
+      unit: v.unit,
+      phone: v.phone || null,
+      email: v.email || null,
+      description: v.description,
+      photo_key: problemPhoto.key,
+      submission_idempotency_key: problemKey,
+      recaptcha_token: recaptchaToken,
+    }, 15000);
+    showProblemSent(result && result.reference_id);
+  } catch (err) {
+    const message = err && err.status === 429 ? S.problem.tooMany
+      : err && err.status === 403 ? S.problem.notResident
+      : friendlyErrorMessage(err);
+    errorBox.innerHTML = `<div class="error">${esc(message)}</div>`;
+    btn.disabled = false;
+    btn.textContent = S.problem.send;
+  } finally {
+    problemSending = false;
+  }
+}
+
+function showProblemSent(ref) {
+  const P = S.problem;
+  app.innerHTML = `
+    ${blueTopHtml()}
+    <div class="flow problem-sent">
+      <section class="receipt" aria-labelledby="stepTitle">
+        <span class="receipt-icon">${ICONS.check}</span>
+        <h1 class="flow-h1" id="stepTitle" tabindex="-1">${esc(P.sentTitle)}</h1>
+        <p class="receipt-protected">${esc(P.sentBody)}</p>
+        ${ref ? `<p class="receipt-time">${esc(P.sentRef(String(ref).toUpperCase()))}</p>` : ''}
+      </section>
+      <p class="received-links"><button type="button" class="text-btn" id="anotherBtn">${esc(P.another)}</button></p>
+    </div>`;
+  document.getElementById('anotherBtn').addEventListener('click', () => show('problem', { mode: 'replace' }));
+  setTitle(P.sentTitle);
+  moveFocus(null);
+}
+
 
 // ── page-wide listeners ─────────────────────────────────────────────────────
 if (typeof window.addEventListener === 'function') {

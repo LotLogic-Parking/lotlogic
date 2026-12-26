@@ -1,0 +1,90 @@
+/* authorization.html: the booter-badge proof-of-authorization page.
+   Read on a phone in a parking lot, often in sunlight: big type, high contrast,
+   the status as the first thing the eye lands on. Colors come from brand.css. */
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+body {
+  font-family: 'Manrope', system-ui, -apple-system, sans-serif;
+  background: var(--paper-2);
+  color: var(--ink);
+  min-height: 100vh;
+  display: flex;
+  justify-content: center;
+  padding: 16px;
+  -webkit-font-smoothing: antialiased;
+}
+
+.az-card {
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 22px 20px 24px;
+  max-width: 460px;
+  width: 100%;
+  align-self: flex-start;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, .06);
+}
+
+.az-head { display: flex; align-items: center; gap: 12px; padding-bottom: 16px; border-bottom: 1px solid var(--line); margin-bottom: 18px; }
+.az-brand { font-size: 12px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-3); }
+.az-title { font-size: 19px; font-weight: 800; line-height: 1.2; }
+
+.az-muted { color: var(--ink-3); font-size: 15px; line-height: 1.5; }
+.az-small { font-size: 13px; }
+
+.az-status {
+  display: flex; align-items: center; gap: 12px;
+  background: #DCFCE7; border: 1.5px solid var(--status-ok); color: var(--status-ok);
+  border-radius: 12px; padding: 14px 16px; margin-bottom: 18px;
+}
+.az-status svg { flex: 0 0 auto; }
+.az-status-word { font-size: 22px; font-weight: 800; letter-spacing: .02em; line-height: 1.1; }
+.az-status-sub { font-size: 13px; font-weight: 600; color: #14532D; margin-top: 2px; }
+
+.az-property { font-size: 24px; font-weight: 800; line-height: 1.2; }
+.az-address { font-size: 15px; color: var(--ink-2); margin-top: 4px; line-height: 1.4; }
+
+.az-facts { margin: 18px 0; border-top: 1px solid var(--line); }
+.az-fact { display: flex; justify-content: space-between; gap: 12px; padding: 11px 0; border-bottom: 1px solid var(--line); font-size: 15px; }
+.az-fact dt { color: var(--ink-3); font-weight: 600; flex: 0 0 auto; }
+.az-fact dd { font-weight: 700; text-align: right; }
+
+.az-btn {
+  display: flex; align-items: center; justify-content: center; gap: 8px;
+  width: 100%; padding: 15px; border-radius: 999px; border: none;
+  background: var(--blue); color: #fff; font: inherit; font-size: 16px; font-weight: 800;
+  text-decoration: none; cursor: pointer;
+}
+.az-btn:focus-visible, .az-link:focus-visible, .az-input:focus-visible { outline: 3px solid var(--terra); outline-offset: 2px; }
+.az-btn-quiet { background: var(--paper-2); color: var(--ink); border: 1px solid var(--line); }
+
+.az-verified {
+  margin-top: 16px; padding: 12px 14px; border-radius: 10px; background: var(--paper-2);
+  font-size: 13px; color: var(--ink-2); line-height: 1.5;
+}
+.az-clock { font-family: 'DM Mono', ui-monospace, monospace; font-weight: 500; color: var(--ink); }
+.az-pulse { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--status-ok); margin-right: 6px; animation: az-pulse 1.6s ease-in-out infinite; vertical-align: 1px; }
+@keyframes az-pulse { 50% { opacity: .25; } }
+@media (prefers-reduced-motion: reduce) { .az-pulse { animation: none; } }
+
+.az-section { margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--line); }
+.az-label { display: block; font-size: 13px; font-weight: 700; color: var(--ink-2); margin-bottom: 8px; }
+.az-input {
+  width: 100%; padding: 13px 14px; font: inherit; font-size: 16px;
+  border: 1.5px solid var(--line); border-radius: 10px; background: var(--paper); color: var(--ink);
+}
+.az-list { list-style: none; margin-top: 10px; }
+.az-list li + li { margin-top: 8px; }
+.az-pick {
+  display: block; width: 100%; text-align: left; padding: 12px 14px; font: inherit;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--paper); color: var(--ink); cursor: pointer;
+}
+.az-pick { text-decoration: none; }
+.az-pick:hover, .az-pick:focus-visible { border-color: var(--blue); outline: none; }
+.az-pick strong { display: block; font-size: 15px; }
+.az-pick span { display: block; font-size: 13px; color: var(--ink-3); margin-top: 2px; }
+.az-link { background: none; border: none; color: var(--amber); font: inherit; font-size: 14px; font-weight: 700; cursor: pointer; padding: 0; text-decoration: underline; }
+
+.az-alert { border: 1.5px solid var(--status-no); background: #FEF2F2; color: var(--status-no); border-radius: 12px; padding: 14px 16px; font-size: 15px; font-weight: 600; line-height: 1.45; }
+.az-spinner { display: inline-block; width: 16px; height: 16px; border: 2px solid var(--line); border-top-color: var(--blue); border-radius: 50%; animation: az-spin .8s linear infinite; vertical-align: -3px; margin-right: 8px; }
+@keyframes az-spin { to { transform: rotate(360deg); } }

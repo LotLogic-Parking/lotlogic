@@ -40,9 +40,9 @@ function RemainingTag({ row, now }) {
   return <Tag tone={left > 0 && left < 3600000 ? 'red' : left > 0 ? 'green' : 'neutral'}>{fmtPassRemaining(left)}</Tag>;
 }
 
-export function QueueRow({ row, now, selected, overLimit, cap, requireLease = true, ageChip, showThumb, showUnit, moreItems, onOpen }) {
+export function QueueRow({ row, now, selected, overLimit, cap, requireLease = true, requireInsurance = false, propertyAddress = '', ageChip, showThumb, showUnit, moreItems, onOpen }) {
   const segment = segmentOf(row, now);
-  const cards = evidenceCards(row, { requireLease });
+  const cards = evidenceCards(row, { requireLease, requireInsurance, propertyAddress });
   const who = showUnit ? whoLine(row) : holderName(row);
   const car = vehicleLine(row);
   const live = segment === 'approved' && !isLongTerm(row);

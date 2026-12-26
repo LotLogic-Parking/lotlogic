@@ -66,9 +66,7 @@ export function parseAgent(body: Record<string, unknown>): AgentInput {
   if (!EMAIL.test(email)) throw new HttpError(400, "email_required", "Enter a valid email address.");
   if (!AGENT_ROLES.includes(role)) throw new HttpError(400, "bad_role", "Pick driver or dispatcher.");
   if (property_ids.some((id) => !UUID.test(id))) throw new HttpError(400, "unknown_property", "Pick properties from the list.");
-  if (role === "driver" && !property_ids.length) {
-    throw new HttpError(400, "properties_required", "Pick at least one property this driver covers.");
-  }
+  // No property is required: every LotLogic agent boots at any property that isn't paused (owner, 2026-12-15).
   return { name, email, phone, role, property_ids };
 }
 

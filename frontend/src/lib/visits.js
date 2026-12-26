@@ -14,6 +14,8 @@ import { spanPhrase } from './presence.js';
 import { fmtMinutes, hourLabel } from './traffic.js';
 
 export const VISITS_EMPTY = 'No visits yet. The next car the camera sees entering appears here with its photo, and again when it leaves.';
+/** The same, on the simplified property page (no camera, decision 2026-11-30). */
+export const VISITS_EMPTY_PLAIN = 'No visits yet. The next car to drive in appears here with its photo, and again when it leaves.';
 
 const ms = (iso) => {
   const t = iso ? new Date(iso).getTime() : NaN;

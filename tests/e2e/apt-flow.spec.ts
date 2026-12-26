@@ -51,7 +51,7 @@
 import { test, expect, skipUnlessPortal, frontendOrigin, sql, lit, PRODUCTION_API, pointAtLocalBackend, randomPlate } from '../fixtures/portal';
 import {
   seedResidentApartment, openResidentFlow, toFirstVehicle, upload, vehicleAndDocumentsToReview, fillVehicle,
-  photo, VEHICLE, vehicleLine, RESIDENT, OFFICE_PHONE, expectNoOfficePhone, seedApartmentGroup,
+  photo, VEHICLE, vehicleLine, RESIDENT, OFFICE_PHONE, expectNoOfficePhone, seedApartmentGroup, insuranceWhere,
 } from '../fixtures/aptFlow';
 
 test.describe('apartment long-term request @portal', () => {
@@ -560,6 +560,7 @@ test.describe('apartment without a lease upload @portal', () => {
     await expect(page.getByRole('heading', { name: 'Request received' })).toBeVisible({ timeout: 20_000 });
     await expect(page.locator('.receipt')).not.toContainText('lease');
     expect(registerCalls[0].lease_doc_url ?? null).toBeNull();
+    expect(registerCalls[0], 'a property that does not ask for proof of insurance never gets the field').not.toHaveProperty('insurance_doc_url');
     const row = sql(`SELECT id_doc_url IS NOT NULL, lease_doc_url IS NULL, plate_photo_url IS NOT NULL, status
                        FROM public.resident_plates
                       WHERE property_id = ${lit(apartment.propertyId)} AND plate_text = ${lit(plate)}`);
@@ -590,6 +591,85 @@ test.describe('apartment without a lease upload @portal', () => {
     // Continue with no ID → one error, the ID's.
     await page.getByRole('button', { name: 'Continue' }).click();
     await expect(page.locator('#errorSummary li')).toHaveText(['Add a photo of your ID']);
+  });
+});
+
+// Kingspark Flats and West Side Flats (Gabe, 2026-11-30): "insurance that matches their apartment
+// address and a photo of their registration as well, we need that on the qr codes that we sent out".
+// properties.require_insurance adds a proof-of-insurance card to S4; the page reads the rule live,
+// so the QR codes already handed out pick it up.
+test.describe('proof of insurance @portal', () => {
+  test.beforeEach(() => {
+    skipUnlessPortal();
+  });
+
+  test('require_insurance: S1 names it, S4 asks for it beside the ID and lease, and the request stores it', async ({ page }) => {
+    const apartment = await seedResidentApartment({ requireInsurance: true });
+    test.skip(!apartment.hasInsurance, 'the harness database lacks properties.require_insurance (backend migration resident_insurance_doc)');
+    const uploads = await openResidentFlow(page, apartment);
+    const registerCalls: Record<string, unknown>[] = [];
+    page.on('request', (r) => {
+      if (r.method() === 'POST' && r.url().endsWith('/resident_plates/register')) registerCalls.push(JSON.parse(r.postData() ?? '{}'));
+    });
+
+    await page.goto(`${frontendOrigin()}/apt/${apartment.slug}?role=resident`);
+    await expect(page.getByRole('heading', { name: 'Before you start' })).toBeVisible();
+    await expect(page.locator('.need-list')).toContainText('Proof of insurance that shows your name and your address here');
+    await toFirstVehicle(page);
+
+    // S4: "Your ID, lease and insurance"; the card says what must be on it (vehicleAndDocumentsToReview).
+    const plate = await vehicleAndDocumentsToReview(page, apartment);
+    await expect(page.locator('#review-insurance')).toContainText('Proof of insurance');
+    await expect(page.locator('#review-insurance')).toContainText('Uploaded');
+
+    const insurancePart = uploads.find((u) => u.kind === 'insurance');
+    expect(insurancePart, 'the card uploads under its own kind').toBeTruthy();
+    expect(insurancePart!.partType, 'a PDF goes as it is').toBe('application/pdf');
+    expect(insurancePart!.propertyId).toBe(apartment.propertyId);
+
+    await page.getByRole('button', { name: 'Send for review' }).click();
+    await expect(page.getByRole('heading', { name: 'Request received' })).toBeVisible({ timeout: 20_000 });
+    await expect(page.locator('.receipt'), 'it went: no "Sent without proof of insurance"').not.toContainText('proof of insurance');
+    const sentKey = String(registerCalls[0].insurance_doc_url ?? '');
+    expect(sentKey).toMatch(new RegExp(`^apt/${apartment.propertyId}/insurance/[0-9a-f]{32}\\.pdf$`));
+    const row = sql(`SELECT insurance_doc_url, status FROM public.resident_plates
+                      WHERE property_id = ${lit(apartment.propertyId)} AND plate_text = ${lit(plate)}`);
+    expect(row).toEqual([[sentKey, 'pending']]);
+  });
+
+  test('S4 will not go on without it, and Change from "Check your answers" leads back to it', async ({ page }) => {
+    const apartment = await seedResidentApartment({ requireInsurance: true, requireLease: false });
+    test.skip(!apartment.hasInsurance || !apartment.hasLeaseColumn, 'the harness database lacks require_insurance or require_lease');
+    await openResidentFlow(page, apartment);
+    await page.goto(`${frontendOrigin()}/apt/${apartment.slug}?role=resident`);
+    await toFirstVehicle(page);
+    await page.getByLabel('License plate').fill(randomPlate());
+    await fillVehicle(page);
+    await upload(page, 'card-plate-v1', photo('plate.png', [40, 60, 90]));
+    if (apartment.hasRules) await upload(page, 'card-registration-v1', photo('registration.png', [200, 190, 170]));
+    await page.getByRole('button', { name: 'Continue' }).click();
+    const no = page.getByLabel('No', { exact: true });
+    if (await no.count()) await no.check();
+    await page.getByRole('button', { name: 'Continue' }).click();
+
+    await expect(page.getByRole('heading', { name: 'Your ID and insurance', exact: true })).toBeVisible();
+    await expect(page).toHaveTitle(/^Your ID and insurance/);
+    await expect(page.locator('#card-lease')).toHaveCount(0);
+    await expect(page.locator('#card-insurance')).toContainText('Proof of insurance');
+    await expect(page.locator('#card-insurance')).toContainText('Your insurance declarations page, or your insurance card if it shows your address.');
+    await expect(page.locator('#card-insurance')).toContainText(insuranceWhere(apartment));
+    await upload(page, 'card-id', photo('id.png', [120, 120, 120]));
+    await page.getByRole('button', { name: 'Continue' }).click();
+    await expect(page.locator('#errorSummary li')).toHaveText(['Add your proof of insurance']);
+    await page.locator('#errorSummary').getByRole('link', { name: 'Add your proof of insurance' }).click();
+    await upload(page, 'card-insurance', photo('insurance.png', [210, 220, 235]));
+    await expect(page.locator('#errorSummary')).toBeHidden();
+    await page.getByRole('button', { name: 'Continue' }).click();
+    await expect(page.getByRole('heading', { name: 'Check your answers' })).toBeVisible();
+    await expect(page.locator('#review-insurance')).toContainText('Uploaded');
+    await page.locator('#review-insurance').getByRole('button', { name: /Change/ }).click();
+    await expect(page.getByRole('heading', { name: 'Your ID and insurance', exact: true })).toBeVisible();
+    await expect(page.locator('#card-insurance .doc-ok')).toHaveText(/Uploaded/);
   });
 });
 

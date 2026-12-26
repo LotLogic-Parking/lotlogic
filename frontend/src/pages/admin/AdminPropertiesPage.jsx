@@ -107,6 +107,36 @@ function EditableFact({ label, what, value, display, type, onSave }) {
   );
 }
 
+/**
+ * Strip mall (properties.is_strip_mall, owner 2026-12-15): a do-not-tow list instead of
+ * parking passes (no QR codes, no problem reports), and the property's live PTZ cameras
+ * on LotLogic's screen and in the agents' Enforcement tab.
+ */
+function StripMallFact({ value, onSave }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const on = value === true;
+  const flip = async () => {
+    setBusy(true); setError('');
+    const msg = await onSave(!on);
+    setBusy(false);
+    if (msg) setError(msg);
+  };
+  return (
+    <div className="ap-fact">
+      <dt>Strip mall</dt>
+      <dd>
+        <span className="ap-fact-v">{on ? 'Yes · do-not-tow list, no passes' : 'No'}</span>
+        <button type="button" className="ap-edit" disabled={busy} onClick={flip} aria-pressed={on}
+          aria-label={on ? 'Mark as not a strip mall' : 'Mark as a strip mall'} data-testid="ap-strip-mall">
+          {busy ? 'Saving…' : on ? 'Turn off' : 'Turn on'}
+        </button>
+        {error && <p className="ap-error" role="alert">{error}</p>}
+      </dd>
+    </div>
+  );
+}
+
 // A property need already sits on its own property's panel, beside "Open
 // property"; only a boot need gets a button of its own.
 function Needs({ row, onShowBoot }) {
@@ -123,7 +153,7 @@ function Needs({ row, onShowBoot }) {
               <p className="ap-need-title"><span className="pq-sr">{n.severity === 'red' ? 'Urgent: ' : 'Warning: '}</span>{n.title}</p>
               <p className="ap-need-detail">{[needDetail(n, row), n.at ? ago(n.at) : ''].filter(Boolean).join(' · ')}</p>
             </div>
-            {n.action?.type === 'boot' && <button type="button" className="pq-btn pq-btn--small" onClick={onShowBoot}>Show boot</button>}
+            {n.action?.type === 'placement' && <button type="button" className="pq-btn pq-btn--small" onClick={onShowBoot}>Show boot</button>}
           </li>
         ))}
       </ul>
@@ -251,13 +281,17 @@ function Details({ row, partners, onOpen, onViewAs, onShowBoot, onSaveFacts, onP
             }}
           />
         )}
+        {'is_strip_mall' in row && !isPlaza && (
+          <StripMallFact value={row.is_strip_mall} onSave={(v) => onSaveFacts(row.id, { is_strip_mall: v })} />
+        )}
         <div className="ap-fact"><dt>Active passes</dt><dd><span className="ap-fact-v"><Num value={row.active_pass_count} /></span></dd></div>
       </dl>
       <div className="ap-panel-acts">
         <button type="button" className="pq-btn pq-btn--primary" onClick={() => onOpen(row.id)}>Open property</button>
         {partner && <button type="button" className="pq-btn" onClick={() => onViewAs(partner)}>View as {tow.name || partner.company_name}</button>}
         {/* A truck plaza has no residents, so no resident link and no button for one. */}
-        {!isPlaza && <button type="button" className="pq-btn" onClick={copy} disabled={!link}>{link ? 'Copy resident link' : 'No link yet'}</button>}
+        {/* Nor a strip mall: it has a do-not-tow list, not parking passes. */}
+        {!isPlaza && row.is_strip_mall !== true && <button type="button" className="pq-btn" onClick={copy} disabled={!link}>{link ? 'Copy resident link' : 'No link yet'}</button>}
         {pause.button}
         {!isPlaza && !link && <p className="ap-hint">This property has no QR code yet.</p>}
         {link && copied && <p className="ap-hint" role="status">{copied}</p>}
@@ -279,6 +313,8 @@ function SkeletonRows() {
 
 export function AdminPropertiesPage({
   user, properties = [], partners = [], onViewAs, onNavigate,
+  // The app's bottom-nav tab ids, for the property page's phone navigation.
+  appTabs = [],
   // A `/app?property=<id>` link (Admin › Today's "Open property", an email): open that property.
   initialOpenId = null, initialSection = null, request = null, upload = false, firstrun = false, verify = false, onNeedVerify,
 }) {
@@ -355,7 +391,9 @@ export function AdminPropertiesPage({
       const res = await apiFetch(`/admin/properties/${encodeURIComponent(id)}`, {
         method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(patch),
       });
-      const saved = res && typeof res === 'object' && 'id' in res ? { go_live_date: res.go_live_date ?? null, units: res.units ?? null } : patch;
+      const saved = res && typeof res === 'object' && 'id' in res
+        ? { go_live_date: res.go_live_date ?? null, units: res.units ?? null, ...('is_strip_mall' in res ? { is_strip_mall: res.is_strip_mall === true } : {}) }
+        : patch;
       setClients(cur => (cur ? cur.map(r => (r.id === id ? { ...r, ...saved } : r)) : cur));
       loadClients();
       return '';
@@ -384,6 +422,8 @@ export function AdminPropertiesPage({
             firstrun={openId === initialOpenId ? firstrun : false}
             verify={openId === initialOpenId ? verify : false}
             onNeedVerify={onNeedVerify}
+            appTabs={appTabs}
+            onNavigate={onNavigate}
           />
         </React.Suspense>
       </ErrorBoundary>

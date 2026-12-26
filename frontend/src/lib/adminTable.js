@@ -46,26 +46,27 @@ export function towPartnerOf(row) {
 
 /**
  * Each client row gains `ops` = `{working, cameras, boots_on_cars, needs}`, or
- * `null` for every row when admin-ops did not answer.
+ * `null` for every row when admin-ops did not answer. Boots on cars are
+ * admin-ops' `placements` (open boot_deployments): keyed boots are not registered.
  */
 export function joinOps(clientRows, ops) {
   const rows = list(clientRows);
   if (!ops) return rows.map(r => ({ ...r, ops: null }));
-  const boots = list(ops.boots);
-  const bootProperty = new Map(boots.map(b => [b.id, b.car?.property_id ?? null]));
+  const placements = list(ops.placements);
+  const placementProperty = new Map(placements.map(p => [p.id, p.property_id ?? null]));
   const props = new Map(list(ops.properties).map(p => [p.id, p]));
   return rows.map(r => {
     const p = props.get(r.id);
     const needs = list(ops.needs).filter(n => (
       (n.action?.type === 'property' && n.action.id === r.id)
-      || (n.action?.type === 'boot' && bootProperty.get(n.action.id) === r.id)
+      || (n.action?.type === 'placement' && placementProperty.get(n.action.id) === r.id)
     ));
     return {
       ...r,
       ops: {
         working: p ? (p.working ?? null) : null,
         cameras: Number(p?.cameras) || 0,
-        boots_on_cars: boots.filter(b => b.car?.property_id === r.id).length,
+        boots_on_cars: placements.filter(p => p.property_id === r.id).length,
         needs,
       },
     };

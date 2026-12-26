@@ -21,8 +21,13 @@ export function clampDays(days) {
   return DAY_OPTIONS.reduce((best, d) => (Math.abs(d - n) < Math.abs(best - n) ? d : best), DAY_OPTIONS[0]);
 }
 
-/** "From the camera" / "From registrations (no camera yet)". */
-export function sourceLine(source) {
+/**
+ * "From the camera" / "From registrations (no camera yet)". The simplified
+ * property page never says camera (decision 2026-11-30): with `cameraFree` it
+ * is "From cars seen entering" / "From parking passes filed".
+ */
+export function sourceLine(source, { cameraFree = false } = {}) {
+  if (cameraFree) return source === 'camera' ? 'From cars seen entering' : 'From parking passes filed';
   return source === 'camera' ? 'From the camera' : 'From registrations (no camera yet)';
 }
 
@@ -172,8 +177,9 @@ export function busiestLine(series) {
 }
 
 /** The one-line empty state under an all-zero chart. */
-export function emptyLine(source, days) {
+export function emptyLine(source, days, { cameraFree = false } = {}) {
   const window = `in the last ${days} day${days === 1 ? '' : 's'}`;
+  if (cameraFree && source === 'camera') return `No cars were seen entering ${window}. The chart fills in as cars arrive.`;
   return source === 'camera'
     ? `No cars were seen entering ${window}. The chart fills in as the camera records arrivals.`
     : `No parking passes were filed ${window}. The chart fills in as people register.`;

@@ -4,7 +4,7 @@ import { useUid } from '../../ui/focusTrap.js';
 import { apiFetch } from '../../lib/api.js';
 import { fmtET } from '../../lib/holdTime.js';
 import {
-  DENY_REASONS,
+  denyReasonsFor,
   OTHER_MAX,
   TOW_NOTE,
   actionError,
@@ -39,7 +39,7 @@ function Spinner() {
   return <span className="pq-spin" aria-hidden="true" />;
 }
 
-export function DenySheet({ row, propertyName, cap, towNote, initialReason, onClose, onDone, onStale }) {
+export function DenySheet({ row, propertyName, cap, towNote, requireInsurance = false, initialReason, onClose, onDone, onStale }) {
   const [reasonId, setReasonId] = useState(initialReason || '');
   const [other, setOther] = useState('');
   const [sending, setSending] = useState(false);
@@ -79,7 +79,7 @@ export function DenySheet({ row, propertyName, cap, towNote, initialReason, onCl
       <form onSubmit={submit} noValidate>
         <fieldset className="pq-reasons">
           <legend className="pq-label">Reason</legend>
-          {DENY_REASONS.map(reason => (
+          {denyReasonsFor(row, { requireInsurance }).map(reason => (
             <label key={reason.id} className="pq-reason">
               <input
                 type="radio"
@@ -145,7 +145,9 @@ export function DenySheet({ row, propertyName, cap, towNote, initialReason, onCl
   );
 }
 
-export function VoidSheet({ row, propertyName, onClose, onDone, onStale }) {
+// `restorable` (the office, which can bring a removed pass back): the sheet
+// says Remove and that it can be restored, instead of Void and "can't be undone".
+export function VoidSheet({ row, propertyName, restorable = false, onClose, onDone, onStale }) {
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
   const busy = useRef(false);
@@ -164,22 +166,23 @@ export function VoidSheet({ row, propertyName, onClose, onDone, onStale }) {
     } catch (err) {
       busy.current = false;
       setSending(false);
-      const failure = actionError(err, 'void this parking pass');
+      const failure = actionError(err, restorable ? 'remove this parking pass' : 'void this parking pass');
       if (failure.refresh) onStale(failure.text);
       else setError(failure.text);
     }
   }
 
   return (
-    <Sheet title="Void this parking pass?" onClose={close}>
+    <Sheet title={restorable ? 'Remove this parking pass?' : 'Void this parking pass?'} onClose={close}>
       <PassSummary row={row} />
       <p className="pq-sheet-copy">
-        {plate || 'This vehicle'} will no longer have a parking pass at {propertyName || 'this property'}. This can't be undone.
+        {plate || 'This vehicle'} will no longer have a parking pass at {propertyName || 'this property'}.
+        {restorable ? ' You can restore it later from History.' : " This can't be undone."}
       </p>
       <div className="pq-sheet-actions">
         {error && <p className="req-error" role="alert">{error}</p>}
         <button type="button" className="pq-btn pq-btn--danger" onClick={voidNow}>
-          {sending ? <><Spinner />Voiding…</> : 'Void pass'}
+          {sending ? <><Spinner />{restorable ? 'Removing…' : 'Voiding…'}</> : restorable ? 'Remove pass' : 'Void pass'}
         </button>
         <button type="button" className="pq-btn pq-btn--quiet" onClick={close}>Keep pass</button>
       </div>

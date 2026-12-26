@@ -39,8 +39,9 @@ test.use(WORLD_USE);
 
 const nav = (page: Page) => page.getByRole('tablist', { name: 'Main navigation' }).getByRole('tab');
 /** The office opens on Today (tests/e2e/office-today.spec.ts); its Passes screen is behind the header's Vehicles switch. */
-async function toVehicles(page: Page) {
-  await page.getByRole('group', { name: 'Show' }).getByRole('button', { name: 'Vehicles', exact: true }).click({ timeout: 30_000 });
+/** The office's second tab (spec 2026-12-02): "On Property", with the count of cars when there is a camera. */
+async function toOnProperty(page: Page) {
+  await page.getByRole('group', { name: 'Show' }).getByRole('button', { name: /^On Property/ }).click({ timeout: 30_000 });
 }
 
 /** The page asked for nothing the world does not answer, and logged no error (bar the refusals a test provokes on purpose). */
@@ -63,19 +64,18 @@ test.describe('Dashboard mock world: today\'s screens @desktop-only', () => {
     test.describe(`${viewport.width} px`, () => {
       test.use({ viewport });
 
-      test('office: one property opens on Today; Vehicles is the Passes screen', async ({ page }) => {
+      test('office: one property opens on Today; On Property is the office\'s cars screen', async ({ page }) => {
         const world = await enter(page, server.origin, 'office');
         await expect(page.getByTestId('office-today')).toBeVisible({ timeout: 30_000 });
         await expect(nav(page)).toHaveText(['Home', 'Account']);
-        await toVehicles(page);
-        const passes = page.getByTestId('passes-tab');
-        await expect(passes).toBeVisible();
-        await expect(passes.getByRole('heading', { name: `Passes · ${PROPERTIES.volaire.name}` })).toBeVisible();
+        await toOnProperty(page);
+        const here = page.getByTestId('office-on-property');
+        await expect(here).toBeVisible();
+        await expect(here.getByRole('heading', { level: 1, name: 'On Property' })).toBeVisible();
         await expect(page.getByText('Towing by NMLD Towing')).toBeVisible();
-        await expect(page.getByTestId('passes-asof')).toContainText('2:30 PM');        // the world's clock, in Charlotte
-        // No camera at The Volaire: the screen says so instead of listing cars.
-        await expect(passes).toContainText('Once LotLogic installs a camera here');
-        await expect(passes.getByRole('button', { name: /^Registrations/ })).toBeVisible();
+        // No camera at The Volaire: the screen says so instead of listing cars, then the registered vehicles.
+        await expect(here).toContainText('Cars on the property show here once LotLogic finishes setup.');
+        await expect(here.getByRole('heading', { name: 'Registered vehicles' })).toBeVisible();
         // One property: no list to go back to, and the office never sees the admin's tabs.
         await expect(page.getByText('← Back to Lots')).toHaveCount(0);
         await expect(page.getByRole('button', { name: 'More', exact: true })).toBeVisible();
@@ -83,24 +83,24 @@ test.describe('Dashboard mock world: today\'s screens @desktop-only', () => {
         expectClean(world);
       });
 
-      test('officeCameras: Passes lists the cars on the property', async ({ page }) => {
+      test('officeCameras: On Property lists the cars on one clock, visitors first', async ({ page }) => {
         const world = await enter(page, server.origin, 'officeCameras');
-        await toVehicles(page);
-        const residents = page.getByTestId('passes-residents');
-        const visitors = page.getByTestId('passes-visitors');
-        await expect(residents).toBeVisible({ timeout: 30_000 });
+        await toOnProperty(page);
+        const here = page.getByTestId('office-on-property');
+        await expect(here.locator('.od-h1')).toHaveText('9 cars on the property', { timeout: 30_000 });
         await expect(nav(page)).toHaveText(['Home', 'Account']);
-        await expect(page.getByTestId('passes-tab').getByRole('heading', { name: `Passes · ${PROPERTIES.mayfield.name}` })).toBeVisible();
-        await expect(residents.getByRole('listitem')).toHaveCount(4);
-        await expect(residents).toContainText('Keisha Monroe');
-        await expect(residents).toContainText('Unit A-104');
-        await expect(visitors.getByRole('listitem')).toHaveCount(5);
-        await expect(visitors).toContainText('Jordan Monroe');
-        await expect(visitors).toContainText('HBT2290');                               // no pass yet: counting down to register
-        await expect(visitors).toContainText('Dispatched');                            // KMD4821, the car with Boot 02 on it
-        await expect(page.getByTestId('passes-metrics')).toBeVisible();
-        // The entry photos are the world's own drawings, served by the mock.
-        await expect.poll(() => world.calls.filter((c) => c.handledBy === 'photo').length).toBeGreaterThanOrEqual(9);
+        await expect(page.getByTestId('passes-asof')).toContainText('2:30 PM');        // the world's clock, in Charlotte
+        const visitors = here.getByRole('region', { name: 'Visitors' });
+        await expect(visitors.getByTestId('stay-row')).toHaveCount(5);
+        await expect(visitors).toContainText('HBT2290');                                // no pass yet
+        await expect(visitors).toContainText('KMD4821');                                // the car with the boot request
+        await expect(here.getByRole('region', { name: 'Residents' })).toContainText('MMA1021');
+        // Every row says Resident or Visitor.
+        await expect(visitors.getByTestId('stay-row').first()).toContainText('Visitor');
+        // The day's cards on Today carry the world's own entry photos, served by the mock.
+        await page.getByRole('group', { name: 'Show' }).getByRole('button', { name: 'Today', exact: true }).click();
+        await expect.poll(() => world.calls.filter((c) => c.handledBy === 'photo').length).toBeGreaterThanOrEqual(5);
+        await toOnProperty(page);
         await before(page, world, 'before-office-cameras');
         expectClean(world);
       });
@@ -135,15 +135,15 @@ test.describe('Dashboard mock world: today\'s screens @desktop-only', () => {
         await expect(page.getByTestId('tile-boots')).toBeVisible({ timeout: 30_000 });
         await expect(page.getByRole('heading', { name: /^Needs you · \d+$/ })).toBeVisible();
         const needs = page.getByTestId('need');
-        await expect(needs.filter({ hasText: 'Boot 04' })).toHaveCount(1);              // stuck
+        await expect(needs.filter({ hasText: 'RHT3307 paid, boot still on the car' })).toHaveCount(1);   // stuck
         await expect(needs.filter({ hasText: 'Travel Plaza Gate South' })).toHaveCount(1); // a camera gone quiet
-        await expect(page.getByRole('tab', { name: 'Boots · 5' })).toBeVisible();
+        await expect(page.getByRole('tab', { name: 'Boots on cars · 2' })).toBeVisible();
         await expect(page.getByRole('tab', { name: 'Cameras · 5' })).toBeVisible();
         for (const p of Object.values(PROPERTIES)) await expect(page.getByText(p.name).first()).toBeAttached();
         await page.getByRole('tab', { name: 'Cameras · 5' }).click();
         await expect(page.getByText('Mayfield Entrance').first()).toBeVisible();
-        await page.getByRole('tab', { name: 'Boots · 5' }).click();
-        await expect(page.getByText('Boot 02').first()).toBeVisible();
+        await page.getByRole('tab', { name: 'Boots on cars · 2' }).click();
+        await expect(page.getByText('KMD4821').first()).toBeVisible();
         await before(page, world, 'before-admin-today');
         expectClean(world);
       });
@@ -157,7 +157,8 @@ test.describe('Dashboard mock world: today\'s screens @desktop-only', () => {
       const world = await enter(page, server.origin, 'agent');
       await expect(page.getByTestId('enforcement-page')).toBeVisible({ timeout: 30_000 });
       await expect(nav(page)).toHaveText(['Enforcement', 'Account']);
-      await expect(page.getByTestId('boot-row')).toHaveCount(2);                       // Dana holds Boot 01 and Boot 02
+      await expect(page.getByTestId('placement-row')).toHaveCount(3);                  // two boots on cars, one taken off today
+      await page.getByTestId('enf-tab-properties').click();                             // the agent's properties are on their own tab
       await expect(page.getByTestId('enf-properties')).toContainText(PROPERTIES.mayfield.name);
       await expect(page.getByTestId('enf-agents')).toHaveCount(0);
       await expect(page.getByTestId('enf-payments')).toHaveCount(0);
@@ -165,6 +166,64 @@ test.describe('Dashboard mock world: today\'s screens @desktop-only', () => {
       await expect(page.getByText('dana@lotlogic.example')).toBeVisible();
       await settle(page, world);
       expectClean(world);
+    });
+
+    test('partner: /partner/properties and the passes history answer the tow company as the backend does', async ({ page }) => {
+      const world = await enter(page, server.origin, 'partner');
+      await expect(nav(page).first()).toBeVisible({ timeout: 30_000 });
+      // routers/partner_properties.py: `{properties: [...]}` (nothing waiting for N Style to confirm).
+      expect(await api(page, 'GET', '/partner/properties?verification_status=pending')).toEqual({ status: 200, json: { properties: [] } });
+      // routers/passes.py history: `manager_activity.for_subject` strips names and units for a tow company.
+      const mayfield = PROPERTIES.mayfield.id;
+      const unit = world.residents.find((r) => r.property_id === mayfield)!.unit_number;
+      const history = await api(page, 'GET', `/apartment/passes/history?property_id=${mayfield}&unit=${encodeURIComponent(unit)}`);
+      expect(history.status).toBe(200);
+      expect(history.json.entries.length).toBeGreaterThan(0);
+      for (const e of history.json.entries) {
+        expect(e).not.toHaveProperty('name');
+        expect(e).not.toHaveProperty('unit');
+        expect(e.plate).toBeTruthy();
+      }
+      await settle(page, world);
+      expectClean(world);
+    });
+
+    test('partner: Boot tows lists the open tow requests; Confirm tow, then the ETA button', async ({ page }) => {
+      const world = await enter(page, server.origin, 'partner');
+      world.boots.towRequests = [
+        { id: 'dt1', plate: 'VFH3749', plate_state: 'NC', vehicle: 'Black Nissan Altima', boot_number: '4', property: PROPERTIES.mayfield.name,
+          address: '4912 Daybreak Dr', booted_at: world.now.toISOString(), map_url: 'https://www.google.com/maps/search/?api=1&query=35.3,-80.7',
+          state: 'open', tow: { at: world.now.toISOString(), by: 'Dana Reyes', company: 'N Style Towing LLC', confirmed_at: null, eta: null }, eta_token: 'b'.repeat(32) },
+        { id: 'dt2', plate: 'KMD4821', plate_state: 'NC', vehicle: null, boot_number: null, property: PROPERTIES.mayfield.name, address: null,
+          booted_at: world.now.toISOString(), map_url: null, state: 'cancelled', tow: { at: world.now.toISOString(), by: 'Dana Reyes', company: 'N Style Towing LLC', confirmed_at: null, eta: null }, eta_token: null },
+      ];
+      await expect(nav(page).filter({ hasText: 'Boot tows' })).toBeVisible({ timeout: 30_000 });
+      await nav(page).filter({ hasText: 'Boot tows' }).click();
+      const open = page.getByTestId('boot-tow').filter({ hasText: 'VFH3749' });
+      await expect(open.getByTestId('boot-tow-state')).toHaveText('Waiting for you');
+      await expect(open).toContainText('Black Nissan Altima · boot No. 4');
+      await expect(page.getByTestId('boot-tow').filter({ hasText: 'KMD4821' }).getByTestId('boot-tow-state')).toHaveText('Cancelled: do not tow');
+      await open.getByRole('button', { name: 'Confirm tow' }).click();
+      await expect(open.getByTestId('boot-tow-msg')).toHaveText('Tow confirmed: VFH3749. Now send your location for the ETA.');
+      await expect(open.getByTestId('boot-tow-state')).toHaveText('Confirmed');
+      await expect(open.getByRole('button', { name: 'Send my location for the ETA' })).toBeVisible();
+      await settle(page, world);
+      expectClean(world);
+    });
+
+    test('a tow-only company (Advance Towing) sees only Boot tows, Cameras and Account', async ({ page }) => {
+      const world = await enter(page, server.origin, 'partner');
+      await expect(nav(page).first()).toBeVisible({ timeout: 30_000 });
+      // the same tow-company login, as Advance Towing CLT (features.js TOW_ONLY_PARTNER_IDS)
+      await page.evaluate(() => {
+        const s = JSON.parse(localStorage.getItem('lotlogic_session') || '{}');
+        localStorage.setItem('lotlogic_session', JSON.stringify({ ...s, id: '512fb7f5-7789-44ea-96c9-c37ea24e58ca' }));
+      });
+      await page.reload();
+      await expect(nav(page)).toHaveText(['Boot tows', 'Cameras', 'Account'], { timeout: 30_000 });
+      await expect(page.getByTestId('boot-tows-page')).toBeVisible();
+      await expect(page.getByTestId('boot-tows-empty')).toHaveText('No open tow requests.');
+      await settle(page, world);
     });
 
     test('officeTwo: two properties list, and /app?property=…&section=requests opens that property\'s Requests', async ({ page }) => {
@@ -244,9 +303,10 @@ test.describe('Dashboard mock world: today\'s screens @desktop-only', () => {
       expect(clients.json.find((r: any) => r.id === PROPERTIES.fortMill.id)).toMatchObject({ unreached_request_count: 1 });
 
       const patched = await api(page, 'PATCH', `/admin/properties/${PROPERTIES.volaire.id}`, { go_live_date: '2027-02-15', units: 96 });
-      expect(patched).toEqual({ status: 200, json: { id: PROPERTIES.volaire.id, go_live_date: '2027-02-15', units: 96 } });
+      expect(patched).toEqual({ status: 200, json: { id: PROPERTIES.volaire.id, go_live_date: '2027-02-15', units: 96, is_strip_mall: false } });
       const unitsOnly = await api(page, 'PATCH', `/admin/properties/${PROPERTIES.volaire.id}`, { units: null });
-      expect(unitsOnly.json).toEqual({ id: PROPERTIES.volaire.id, go_live_date: '2027-02-15', units: null });          // only the keys sent are touched
+      expect(unitsOnly.json).toEqual({ id: PROPERTIES.volaire.id, go_live_date: '2027-02-15', units: null, is_strip_mall: false });          // only the keys sent are touched
+      expect((await api(page, 'PATCH', `/admin/properties/${PROPERTIES.volaire.id}`, { is_strip_mall: null })).status).toBe(422);
       expect((await api(page, 'PATCH', `/admin/properties/${PROPERTIES.volaire.id}`, { units: 0 })).status).toBe(422);
       expect((await api(page, 'PATCH', `/admin/properties/${PROPERTIES.volaire.id}`, { name: 'x' })).status).toBe(422);
       const after = (await api(page, 'GET', '/admin/clients')).json.find((r: any) => r.id === PROPERTIES.volaire.id);

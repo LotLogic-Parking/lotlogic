@@ -1,9 +1,9 @@
-// Tests for frontend/src/lib/enforcement.js - the Smart Boot fleet page's pure half.
+// Tests for frontend/src/lib/enforcement.js - the Enforcement tab's pure half (keyed boots, recorded as placements).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  addressMapUrl, ago, batteryTone, bootFlags, canSeeEnforcement, commandLabel, dataUrlToBlob, deploymentLabel,
-  fleetSummary, isEnforcementAdmin, isLotLogicAgent, isOnCar, mapUrl, money, stateLabel,
+  addressMapUrl, ago, canSeeEnforcement, dataUrlToBlob, deploymentLabel,
+  isEnforcementAdmin, isLotLogicAgent, isOnCar, mapUrl, money,
 } from '../src/lib/enforcement.js';
 
 const NOW = new Date('2026-11-15T15:00:00Z').getTime();
@@ -43,14 +43,6 @@ test('addressMapUrl and dataUrlToBlob', () => {
   assert.equal(b.size, 4);
 });
 
-test('stateLabel and commandLabel', () => {
-  assert.deepEqual([0, 1, 2, 3, null].map(stateLabel), ['Locked', 'Open', 'Open', 'Stuck', 'Unknown']);
-  assert.equal(commandLabel(2), 'Lock');
-  assert.equal(commandLabel(80), 'Setup Wi-Fi');
-  assert.equal(commandLabel(99), 'Command 99');
-  assert.equal(commandLabel(null), '');
-});
-
 test('ago: short relative times, "never" without one', () => {
   assert.equal(ago('2026-11-15T14:59:40Z', NOW), 'just now');
   assert.equal(ago('2026-11-15T14:56:00Z', NOW), '4 m ago');
@@ -59,34 +51,17 @@ test('ago: short relative times, "never" without one', () => {
   assert.equal(ago(null, NOW), 'never');
 });
 
-test('bootFlags: worst first; Boot 02 as it reports today', () => {
-  const boot02 = { battery_pct: 17, low_battery: true, tamper: true, fault: false, online: false };
-  assert.deepEqual(bootFlags(boot02).map(f => f.key), ['tamper', 'battery', 'offline']);
-  assert.deepEqual(bootFlags({ online: true }), []);
-  assert.deepEqual(bootFlags({ fault: true, online: true }).map(f => f.tone), ['bad']);
-});
-
-test('batteryTone, money, mapUrl, deploymentLabel, isOnCar', () => {
-  assert.deepEqual([17, 40, 93, null].map(batteryTone), ['bad', 'warn', 'ok', 'muted']);
+test('money, mapUrl, deploymentLabel, isOnCar', () => {
   assert.equal(money(27500), '$275');
   assert.equal(money(150), '$1.50');
   assert.equal(money(null), '—');
   assert.equal(mapUrl(35.37, -80.8), 'https://www.google.com/maps?q=35.37,-80.8');
   assert.equal(mapUrl(null, 1), null);
-  assert.equal(deploymentLabel('release_authorized'), 'Paid, releasing');
+  assert.deepEqual(['active', 'release_authorized', 'unlocked', 'cancelled'].map(deploymentLabel),
+    ['On the car', 'Released, take it off', 'Removed', 'Cancelled']);
   assert.equal(isOnCar({ status: 'active' }), true);
   assert.equal(isOnCar({ status: 'unlocked' }), false);
   assert.equal(isOnCar(null), false);
-});
-
-test('fleetSummary: totals, on a car, needing attention, online', () => {
-  const s = fleetSummary([
-    { deployment_status: 'active', online: true },
-    { low_battery: true, tamper: true, online: false },
-    { fault: true, online: false },
-  ]);
-  assert.deepEqual(s, { total: 3, onCar: 1, attention: 2, online: 1 });
-  assert.deepEqual(fleetSummary(null), { total: 0, onCar: 0, attention: 0, online: 0 });
 });
 
 import { meters, paymentFlags, paymentsSummary, placeLine } from '../src/lib/enforcement.js';
@@ -106,6 +81,11 @@ test('paymentFlags: what needs a look on a payment', () => {
   assert.deepEqual(paymentFlags({ kind: 'boot', square: { fee_cents: null, refunded_cents: 0 }, placement: OFF }).map(f => f.key), ['off', 'nofee']);
   assert.deepEqual(paymentFlags({ kind: 'boot', square: null, placement: { gps: null }, not_in_square: true }).map(f => f.key), ['nosquare', 'nogps']);
   assert.deepEqual(paymentFlags({ kind: 'other', square: { fee_cents: 3, refunded_cents: 0 }, placement: null }).map(f => f.key), ['other']);
+  // cash taken by an agent; and cash plus a card checkout that went through too
+  const cash = { ...AT, release_reason: 'cash', cash_received_by: 'Sam Lee' };
+  assert.deepEqual(paymentFlags({ kind: 'boot', square: null, cash: true, placement: cash }).map(f => f.label), ['Cash to Sam Lee']);
+  assert.deepEqual(paymentFlags({ kind: 'boot', square: { status: 'COMPLETED', fee_cents: 755, refunded_cents: 0 }, placement: cash }).map(f => f.key), ['twice']);
+  assert.equal(paymentFlags({ kind: 'boot', square: { status: 'COMPLETED', fee_cents: 755, refunded_cents: 0 }, placement: cash })[0].label, 'Paid in cash and by card: refund one');
 });
 
 test('paymentsSummary: boot payments only, Square numbers first', () => {
@@ -147,15 +127,33 @@ test('agentBody: what to fix, first problem first', () => {
   assert.equal(agentBody({}).error, "Enter the agent's name.");
   assert.equal(agentBody({ name: 'Al', email: 'nope', role: 'driver' }).error, 'Enter a valid email address.');
   assert.equal(agentBody({ name: 'Al', email: 'a@b.co', role: 'admin' }).error, 'Pick driver or dispatcher.');
-  assert.equal(agentBody({ name: 'Al', email: 'a@b.co', role: 'driver', property_ids: [] }).error, 'Pick at least one property this driver covers.');
+  // No property is required: every agent boots at any property that isn't paused (owner, 2026-12-15).
+  assert.deepEqual(agentBody({ name: 'Al', email: 'a@b.co', role: 'driver', property_ids: [] }).body.property_ids, []);
 });
 
 test('agentStatus and agentCoverage', () => {
   assert.equal(agentStatus({ has_password: false }).label, 'Invited · no password yet');
   assert.equal(agentStatus({ has_password: true, last_login_at: null }).label, 'Password set · never signed in');
   assert.equal(agentStatus({ has_password: true, last_login_at: '2026-11-15T12:00:00Z' }, NOW).label, 'Signed in 3 h ago');
-  assert.equal(agentCoverage({ role: 'dispatcher', properties: [] }), 'Every property');
-  assert.equal(agentCoverage({ role: 'driver', properties: [{ name: 'A' }, { name: 'B' }] }), 'A, B');
-  assert.equal(agentCoverage({ role: 'driver', properties: [] }), 'No properties: cannot boot anywhere');
+  for (const a of [{ role: 'dispatcher', properties: [] }, { role: 'driver', properties: [{ name: 'A' }] }, { role: 'driver', properties: [] }]) {
+    assert.equal(agentCoverage(a), 'Every property not paused');
+  }
   assert.equal(agentRoleLabel('dispatcher'), 'Dispatcher');
+});
+
+// ── the Payments tab's three numbers ────────────────────────────
+import { isNoMoney, moneySplit } from '../src/lib/enforcement.js';
+
+test('moneySplit: completed card payments (any, less refunds), cash, and both; declines and $0 hidden', () => {
+  const rows = [
+    { kind: 'boot', square: { status: 'COMPLETED', amount_cents: 25000, refunded_cents: 0 } },
+    { kind: 'other', square: { status: 'COMPLETED', amount_cents: 10000, refunded_cents: 2500 } }, // not tied to a boot: still card money
+    { kind: 'other', square: { status: 'FAILED', amount_cents: 25000 } },
+    { kind: 'other', square: { status: 'COMPLETED', amount_cents: 0 } },
+    { kind: 'boot', cash: true, placement: { paid_amount_cents: 25000 } },
+  ];
+  assert.deepEqual(moneySplit(rows), { cardCents: 32500, cashCents: 25000, totalCents: 57500, card: 2, cash: 1, hidden: 2 });
+  assert.deepEqual(moneySplit(null), { cardCents: 0, cashCents: 0, totalCents: 0, card: 0, cash: 0, hidden: 0 });
+  assert.equal(isNoMoney(rows[2]), true);
+  assert.equal(isNoMoney(rows[4]), false);
 });

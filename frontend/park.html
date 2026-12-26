@@ -81,6 +81,7 @@ footer a{color:var(--mute)}
       <code id="propCode"></code>
     </div>
     <button id="go" class="primary" type="button">Continue to registration</button>
+    <button id="report" class="ghost" type="button" hidden>Report a parking problem</button>
     <button id="back" class="ghost" type="button">Wrong lot? Re-enter code</button>
   </section>
 </div></main>
@@ -132,13 +133,35 @@ async function lookup(code) {
     current = { code, name: rows[0].name, slug: rows[0].qr_code_id };
     $('propName').textContent = current.name;
     $('propCode').textContent = code;
+    $('report').hidden = true;
     $('enter').hidden = true; $('confirm').hidden = false; $('go').focus();
+    showReportIfOn(current.slug);
   } catch (_) {
     fail("We couldn't check that code right now. Check your signal and try again.");
   } finally {
     find.textContent = 'Find my lot'; find.disabled = clean(input.value).length !== 4;
   }
 }
+
+// "Report a parking problem" shows only where the property takes reports
+// (properties.service_requests_enabled, column-granted to anon). It opens the
+// report form on the QR page, /apt/<slug>?role=problem. A failed read keeps it hidden.
+async function showReportIfOn(slug) {
+  try {
+    const res = await fetch(SUPABASE_URL + '/rest/v1/properties?qr_code_id=eq.' + encodeURIComponent(slug)
+      + '&select=property_type,service_requests_enabled&limit=1', {
+      headers: { apikey: SUPABASE_ANON_KEY, Authorization: 'Bearer ' + SUPABASE_ANON_KEY },
+    });
+    if (!res.ok) return;
+    const rows = await res.json();
+    const on = Array.isArray(rows) && rows[0] && rows[0].property_type === 'apartment' && rows[0].service_requests_enabled === true;
+    if (on && current && current.slug === slug) $('report').hidden = false;
+  } catch (_) { /* no button */ }
+}
+
+$('report').addEventListener('click', () => {
+  location.href = '/apt/' + encodeURIComponent(current.slug) + '?role=problem';
+});
 
 $('enter').addEventListener('submit', e => { e.preventDefault(); const c = clean(input.value); if (c.length === 4) lookup(c); });
 $('back').addEventListener('click', () => {

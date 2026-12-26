@@ -186,7 +186,7 @@ function PassPhotoViewer({ photos, startIndex, plate, exitEventId, onClose }) {
     return () => window.removeEventListener('keydown', onKey);
   }, [n, onClose]);
   if (!cur) return null;
-  const cap = (p) => `${p.camera || 'camera'} · ${p.at ? new Date(p.at).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}) : ''}${p.id === exitEventId ? ' · exit read' : ''}`;
+  const cap = (p) => `Seen ${p.at ? new Date(p.at).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}) : ''}${p.id === exitEventId ? ' · exit read' : ''}`;
   return (
     <div
       role="dialog" aria-modal="true" aria-label={`Photos for ${plate || 'parking pass'} — swipe or use arrow keys, Escape closes`}
@@ -314,7 +314,7 @@ export function PassPhotoStrip({ pass, propertyId, cache, setCache }) {
   // photos render in one horizontally-scrollable row at the same height.
   const STRIP_H = 140;
   const reserve = photos.length > 0 || !!pass.first_seen_image_url || !!entry?.loading;
-  const capText = (p) => `${p.camera || 'camera'}${p.at ? ' · ' + new Date(p.at).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}) : ''}`;
+  const capText = (p) => `${p.at ? 'Seen ' + new Date(p.at).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}) : ''}`;
   return (
     <div ref={containerRef} style={{
       // Observable-while-idle: display:none never intersects, so idle = 1px.

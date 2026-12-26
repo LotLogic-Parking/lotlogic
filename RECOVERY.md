@@ -65,12 +65,12 @@ GitHub Actions secrets required: 🔑 `SUPABASE_ACCESS_TOKEN`, 🔑 `SUPABASE_UR
 
 ---
 
-## 4. Edge functions (17 live, Supabase project `nzdkoouoaedbbccraoti`)
+## 4. Edge functions (16 live, Supabase project `nzdkoouoaedbbccraoti`)
 All are `verify_jwt=false` except `simbase-usage` + `test-resend-probe`. All need
 `SUPABASE_URL` + 🔑`SUPABASE_SERVICE_ROLE_KEY`; cron/internal ones also 🔑`INTERNAL_TOKEN`.
 
 camera-snapshot · pr-ingest · camera-debug · cron-sessions-sweep · cron-no-reg-sweep ·
-cron-plate-pair-learn · check-violations · notify-expiring-plates · tow-dispatch-email ·
+cron-plate-pair-learn · notify-expiring-plates · tow-dispatch-email ·
 tow-confirm · tow-dispatch-sms · simbase-usage · weather-pull · weather-risk-eval ·
 camera-watchdog · walk-around-ocr · test-resend-probe (throwaway — can delete).
 
