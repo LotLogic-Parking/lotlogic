@@ -24,6 +24,7 @@ export function isAccountMail(subject: string): boolean {
 
 /** The runner's /motion/alert body and its signature (hex HMAC-SHA256 with the shared secret). */
 export async function alertRequest(camera: string, secret: string, nowMs = Date.now()) {
+  if (!secret) throw new Error("RUNNER_SECRET is not set");
   const body = JSON.stringify({ camera, sent: Math.floor(nowMs / 1000) });
   const key = await crypto.subtle.importKey(
     "raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);

@@ -7,10 +7,10 @@
 // secret) to record that camera. The runner files the clip under the camera's property, where
 // LotLogic's admins and the property office see it (office-cameras function, 30 days).
 //
-// Routing setup (Cloudflare → lotlogicparking.com → Email Routing → Routing rules): one rule per
-// address in CAMERAS, action "Send to a Worker" → camera-motion-email.
+// Routing: `wrangler deploy` creates one Email Routing rule per address in wrangler.toml's
+// `addresses` (keep it in step with CAMERAS); no rules to add by hand.
 //
-// Anything that is not a motion alert for a known camera (O-KAM's binding code, mail to an
+// Anything that is not a motion alert for a known camera (O-KAM's address verification, mail to an
 // address not in CAMERAS) goes on to FORWARD_TO, which must be a verified destination address in
 // Email Routing. While FORWARD_ALERTS is "1" the alerts go there too, so a person can see what
 // they look like; turn it off once they are known.
@@ -68,17 +68,25 @@ export default {
       return passOn(message, env, "account mail");
     }
 
-    const { body, signature } = await alertRequest(camera, env.RUNNER_SECRET);
+    // Signing is inside the try: without RUNNER_SECRET it throws, and an uncaught error here would
+    // fail the delivery instead of passing the alert on to a person.
+    let recorded = false;
     try {
+      const { body, signature } = await alertRequest(camera, env.RUNNER_SECRET);
       const res = await fetch(`${env.RUNNER_URL.replace(/\/$/, "")}/motion/alert`, {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Runner-Signature": signature },
         body,
+        signal: AbortSignal.timeout(15_000),
       });
-      console.log(`motion alert camera=${camera} runner=${res.status} ${line}`);
+      recorded = res.ok;
+      const log = res.ok ? console.log : console.error;
+      log(`motion alert camera=${camera} runner=${res.status} ${line}`);
     } catch (err) {
-      console.error(`runner unreachable camera=${camera}: ${String(err)}`);
+      console.error(`motion alert not sent camera=${camera}: ${String(err)} ${line}`);
     }
+    // An alert that recorded nothing always goes to a person, whatever FORWARD_ALERTS says.
+    if (!recorded) return passOn(message, env, "alert not recorded");
     if (env.FORWARD_ALERTS === "1") await passOn(message, env, "alert copy");
   },
 };

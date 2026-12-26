@@ -2,6 +2,9 @@ name = "camera-motion-email"
 main = "src/index.ts"
 compatibility_date = "2026-01-01"
 account_id = "25eda16dfb7e7c04951ac81d1b7069e4"
+# One Email Routing rule per camera address, created by `wrangler deploy` (wrangler 4.113 or later).
+# Keep it in step with CAMERAS. Email Routing must already be on for the domain.
+addresses = ["dumpster-3027@lotlogicparking.com", "dumpster-norman@lotlogicparking.com"]
 
 # RUNNER_SECRET is a secret: wrangler secret put RUNNER_SECRET (the runner's LIVE_TOKEN_SECRET).
 [vars]
