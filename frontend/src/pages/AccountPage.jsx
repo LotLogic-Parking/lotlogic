@@ -347,12 +347,13 @@ export function AccountPage({ user, isImpersonating, onLogout, autoRefresh, setA
           Admin's setting. */}
       {!isOwner && !isTruck(user) && <TowTruckPlatesEditor user={user} />}
 
+      {/* Text message alerts: the partner's own SMS opt-in, OFF by default (Twilio
+          toll-free verification, 2026-12-16). Not shown while an admin views as the partner,
+          nor to a Truck: its token has no `partner_id`, so `/partner/sms-alerts` 404s. */}
+      {!isOwner && !isImpersonating && !isTruck(user) && <SmsAlertsSection />}
+
       {/* The tow company's Team (spec 2026-10-18-tow-company-team §1.4), next
           to Slack. Hides itself when `/partner/team` 404s. */}
-      {/* Text message alerts: the partner's own SMS opt-in, OFF by default (Twilio
-          toll-free verification, 2026-12-16). Not shown while an admin views as the partner. */}
-      {!isOwner && !isImpersonating && <SmsAlertsSection />}
-
       {!isOwner && <PartnerTeamSection user={user} />}
 
       {/* Slack: Connect Slack + Slack people (spec §5.7, §6.1). Hides itself

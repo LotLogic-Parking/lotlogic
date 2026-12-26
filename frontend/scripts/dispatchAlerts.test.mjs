@@ -95,6 +95,14 @@ test('there is no Terms/Privacy "I agree" checkbox bundled with SMS consent', ()
   assert.doesNotMatch(html, /I agree/i);
 });
 
+test('Twilio 2026 wording: links named "Terms of Service" and "Privacy Policy" by the opt-in, and its opt-in data clause', () => {
+  const optIn = html.match(/<fieldset class="da-channels">([\s\S]*?)<\/fieldset>/)[1];
+  assert.ok(optIn.includes('<a href="/terms.html#sms">Terms of Service</a>'));
+  assert.ok(optIn.includes('<a href="/privacy.html#sms">Privacy Policy</a>'));
+  const privacy = readFileSync(path.join(ROOT, 'privacy.html'), 'utf8');
+  assert.ok(privacy.includes("All the above categories exclude text messaging originator opt-in data and consent; this information won't be shared with any third parties."));
+});
+
 test('the no-SMS note is under the form', () => {
   assert.ok(html.includes(`<p class="da-note">${NO_SMS_NOTE}</p>`));
   assert.ok(html.indexOf('da-note') > html.indexOf('id="submit"'));
