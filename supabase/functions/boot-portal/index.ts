@@ -256,11 +256,17 @@ const LIST_COLS = "id, status, plate_text, plate_state, boot_number, property_id
   "applied_at, applied_by, created_at, fee_cents, paid_at, release_reason, released_at, unlocked_at, cancelled_at, partner_id";
 const vehicleOf = (d: Record<string, unknown>) => [d.vehicle_color, d.vehicle_make, d.vehicle_model].filter(Boolean).join(" ") || null;
 
-/** One placement the signed-in user may act on: their company's, or any for a LotLogic admin. */
+// Owner, 2026-12-26: a LotLogic driver sees "only the boots he has": the placements he put on (applied_by). Dispatchers
+// and admins see every LotLogic boot.
+const ownBootsOnly = (me: Me) => !me.lotlogic && me.role === "driver" && isLotLogicAgent(me);
+
+/** One placement the signed-in user may act on: their company's (a LotLogic driver: his own), or any for a LotLogic admin. */
 async function myPlacement(db: SupabaseClient, me: Me, id: unknown) {
   if (typeof id !== "string" || !UUID.test(id)) throw new HttpError(400, "placement_required");
   const { data: dep } = await db.from("boot_deployments").select("*").eq("id", id).maybeSingle();
-  if (!dep || (!me.lotlogic && dep.partner_id !== me.partner_id)) throw new HttpError(404, "unknown_placement", "That placement isn't in your company.");
+  if (!dep || (!me.lotlogic && dep.partner_id !== me.partner_id) || (ownBootsOnly(me) && dep.applied_by !== me.member_id)) {
+    throw new HttpError(404, "unknown_placement", "That placement isn't yours.");
+  }
   return dep;
 }
 
@@ -379,6 +385,7 @@ async function listPlacements(db: SupabaseClient, me: Me) {
   let q = db.from("boot_deployments").select(LIST_COLS)
     .or(`status.in.(${OPEN.join(",")}),updated_at.gte.${since}`).order("created_at", { ascending: false }).limit(300);
   if (!me.lotlogic) q = q.eq("partner_id", me.partner_id);
+  if (ownBootsOnly(me)) q = q.eq("applied_by", me.member_id);
   const { data, error } = await q;
   if (error) throw error;
   // deno-lint-ignore no-explicit-any
@@ -415,10 +422,15 @@ async function placementDetail(db: SupabaseClient, me: Me, id: string | null) {
   }
   let property: string | null = null;
   let tow_company: string | null = null;
+  let tow_company_phone: string | null = null; // the agent can call them from Dispatch tow (owner, 2026-12-26)
   if (dep.property_id) {
     const p = (await db.from("properties").select("name, tow_company_id").eq("id", dep.property_id).maybeSingle()).data;
     property = p?.name ?? null;
-    if (p?.tow_company_id) tow_company = (await db.from("enforcement_partners").select("company_name").eq("id", p.tow_company_id).maybeSingle()).data?.company_name ?? null;
+    if (p?.tow_company_id) {
+      const co = (await db.from("enforcement_partners").select("company_name, phone").eq("id", p.tow_company_id).maybeSingle()).data;
+      tow_company = co?.company_name ?? null;
+      tow_company_phone = co?.phone ?? null;
+    }
   }
   const towEvents = (action: string) => db.from("boot_events").select("server_ts, details").eq("deployment_id", dep.id).eq("action", action)
     .order("server_ts", { ascending: false }).limit(1);
@@ -442,7 +454,7 @@ async function placementDetail(db: SupabaseClient, me: Me, id: string | null) {
       emergency_reason_label: dep.emergency_reason ? EMERGENCY_REASONS[dep.emergency_reason] ?? dep.emergency_reason : null,
       emergency_explanation: dep.emergency_explanation,
       gps: point ? { ...point, accuracy_m: dep.lock_accuracy_m ?? null } : null,
-      geo, tow, tow_company,
+      geo, tow, tow_company, tow_company_phone,
     },
     emergency_reasons: EMERGENCY_REASONS,
   };
@@ -463,10 +475,15 @@ async function listProperties(db: SupabaseClient, me: Me) {
   if (isLotLogicAgent(me)) {
     // LotLogic owns no property: every LotLogic agent, driver or dispatcher, boots at any live
     // property that isn't paused (owner, 2026-12-15); lock()'s pause check refuses a paused one.
-    // Assignments (partner_member_properties) no longer limit where an agent boots.
+    // Assignments (partner_member_properties) no longer limit where an agent boots. They do say a driver's lots: his
+    // boot requests go only to those (owner, 2026-12-26; the backend's boot_sender_property_ids enforces it), so each
+    // property carries `assigned` for a driver.
     const { data, error } = await db.from("properties").select("id, name, address, is_strip_mall").is("archived_at", null).order("name");
     if (error) throw error;
-    return { ok: true, properties: data ?? [] };
+    if (me.role !== "driver") return { ok: true, properties: data ?? [] };
+    const { data: mine } = await db.from("partner_member_properties").select("property_id").eq("member_id", me.member_id);
+    const ids = new Set((mine ?? []).map((r) => r.property_id));
+    return { ok: true, properties: (data ?? []).map((p) => ({ ...p, assigned: ids.has(p.id) })) };
   }
   let ids: string[] | null = null;
   if (me.role === "driver") {

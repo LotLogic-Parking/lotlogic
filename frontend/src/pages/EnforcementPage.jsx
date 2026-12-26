@@ -12,6 +12,8 @@ import {
   sortPlacements, vehicleLine, hhmmNow, removalBody, removalMissing,
 } from '../agent/logic.js';
 import { fmtETStamp } from '../lib/holdTime.js';
+import { memberPhone } from '../lib/partnerTeam.js';
+import { telHref } from '../lib/permitsQueue.js';
 import { PauseIcon } from './office/PauseBanners.jsx';
 import BootRequestsSection from './enforcement/BootRequestsSection.jsx';
 import { lazyPage } from '../lib/lazyPage.js';
@@ -371,6 +373,18 @@ function WaiveForm({ dep, onDone, onCancel }) {
 
 // Dispatch tow (owner, 2026-12-24): one tap to text the property's tow company the boot's details (boot-portal POST
 // /tow). A confirm step, since a text goes out at once.
+// The tow company's line, so the agent can call them (owner, 2026-12-26: "have the tow companys line in there for him
+// when he goes to dispatch tow").
+function TowCall({ dep }) {
+  const href = telHref(dep.tow_company_phone);
+  if (!dep.tow_company || !href) return null;
+  return (
+    <p className="ls-note" data-testid="tow-call">
+      {dep.tow_company}'s line: <a href={href}>{memberPhone(dep.tow_company_phone)}</a>
+    </p>
+  );
+}
+
 function TowForm({ dep, onDone, onCancel }) {
   const [busy, setBusy] = React.useState(false);
   const [err, setErr] = React.useState('');
@@ -385,6 +399,7 @@ function TowForm({ dep, onDone, onCancel }) {
   return (
     <div className="enf-form" data-testid="tow-form">
       <p className="ls-note">This texts <b>{who}</b> the plate, car, property, boot number and photo for {dep.plate_text} right now.</p>
+      <TowCall dep={dep} />
       {!dep.tow_company && <p className="enf-err">No tow company is set for {dep.property || 'this property'}. Call dispatch.</p>}
       {err && <p className="enf-err" role="alert" data-testid="tow-error">{err}</p>}
       <div className="enf-actions">
@@ -753,6 +768,7 @@ function PlacementDetail({ placementId, admin, onChanged }) {
     <div className="enf-detail" data-testid="placement-detail">
       {toast && <p className={toast.tone === 'ready' ? 'enf-err' : 'enf-ok'} role="status" data-testid="toast">{toast.text}</p>}
       {placementNotices(dep).map((n, i) => <Notice key={i} n={n} />)}
+      {dep.tow && !mode && <TowCall dep={dep} />}
       {err && <p className="enf-err" role="alert">{err}</p>}
 
       {!mode && actions.length > 0 && (
@@ -1266,7 +1282,10 @@ export default function EnforcementPage({ agent = false }) {
             )}
           </>
         )}
-        {tab === 'requests' && (properties !== null ? <BootRequestsSection properties={properties} /> : <p className="ls-note">Loading…</p>)}
+        {tab === 'requests' && (properties !== null
+          // a driver sends boot requests only for his lots (`assigned`, boot-portal listProperties)
+          ? <BootRequestsSection properties={properties.filter(p => p.assigned !== false)} />
+          : <p className="ls-note">Loading…</p>)}
         {tab === 'properties' && agent && (
           <>
             <PropertiesCard properties={properties} error={propsErr} />
