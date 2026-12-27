@@ -55,7 +55,7 @@ function world() {
     { id: 'd2', status: 'active', plate_text: 'KMD4821', plate_state: 'NC', boot_number: '2', property_id: 'p1', property: MAYFIELD, vehicle: 'Black Nissan Altima',
       fee_cents: 25000, applied_at: iso(9000e3), lock_confirmed_at: iso(9000e3), applied_by_name: 'Dana Reyes', driver_signed_name: 'Dana Reyes', driver_signed_at: iso(9000e3),
       driver_attestation: 'I, Dana Reyes, placed boot No. 2 on the vehicle with plate KMD4821 (NC) on 11/16/2026, 10:04:05 AM. The plate, photo and location I submitted are accurate.',
-      photo_url: IMG, signature_url: IMG, notes: 'Location: Building C, row 2', gps: null, geo: null, tow_company: 'N Style Towing LLC' },
+      photo_url: IMG, signature_url: IMG, notes: 'Location: Building C, row 2', gps: null, geo: null, tow_company: 'N Style Towing LLC', tow_company_phone: '+17045550100' },
     { id: 'd3', status: 'release_authorized', release_reason: 'paid', plate_text: 'MWE6012', plate_state: 'NC', boot_number: null, property_id: 'p1', property: MAYFIELD, fee_cents: 25000,
       paid_at: iso(1200e3), paid_amount_cents: 25000, released_at: iso(1200e3), applied_at: iso(90000e3), applied_by_name: 'Dana Reyes', driver_signed_name: 'Dana Reyes',
       photo_url: IMG, signature_url: IMG, motorist_release_name: 'Ana Ortiz', motorist_release_at: iso(1300e3), motorist_release_via: 'pay_page',
@@ -142,6 +142,11 @@ function world() {
       if (!isOpen(p) || p.status !== 'active') return no(409, 'not_on_car', 'That boot is not on a car.');
       if (p.tow) return no(409, 'already_dispatched', 'A tow was already dispatched for this boot.');
       if (w.smsFails) return no(502, 'sms_failed', "The text to N Style Towing LLC didn't send. Call them at +17045550100.");
+      if (p.tow_by_text === false) {
+        if (body.called !== true) return no(409, 'call_instead', "Texts to the tow company aren't working. Call N Style Towing LLC at (704) 555-0100, then tap I called them.");
+        p.tow = { at: now(), by: ME.name, company: 'N Style Towing LLC', via: 'call' };
+        return ok({ message: 'Logged: you called N Style Towing LLC for the tow.' });
+      }
       p.tow = { at: now(), by: ME.name, company: 'N Style Towing LLC' };
       return ok({ message: 'Tow request texted to N Style Towing LLC.' });
     }
@@ -469,6 +474,8 @@ test.describe('Enforcement tab for a LotLogic agent @desktop-only', () => {
     await d.getByRole('button', { name: 'Dispatch tow' }).click();
     const f = d.getByTestId('tow-form');
     await expect(f).toContainText('This texts N Style Towing LLC the plate, car, property, boot number and photo for KMD4821 right now.');
+    await expect(f.getByTestId('tow-call')).toHaveText("N Style Towing LLC's line: (704) 555-0100");
+    await expect(f.getByTestId('tow-call').getByRole('link')).toHaveAttribute('href', 'tel:+17045550100');
     w.smsFails = true;
     await f.getByRole('button', { name: 'Text N Style Towing LLC' }).click();
     await expect(d.getByTestId('tow-error')).toHaveText("The text to N Style Towing LLC didn't send. Call them at +17045550100.");
@@ -477,10 +484,31 @@ test.describe('Enforcement tab for a LotLogic agent @desktop-only', () => {
     await expect(d.getByTestId('toast')).toHaveText('Tow request texted to N Style Towing LLC.');
     await expect(d.getByTestId('notice').first()).toContainText('Tow dispatched at');
     await expect(d.getByTestId('notice').first()).toContainText('Texted to N Style Towing LLC by Dana Reyes. Waiting for them to text back to confirm.');
+    await expect(d.getByTestId('tow-call')).toHaveText("N Style Towing LLC's line: (704) 555-0100");
     await expect(d.getByTestId('placement-actions').getByRole('button')).toHaveText(['Show pay QR', 'Charge card', 'Take cash', 'Release without payment', 'Emergency release']);
     expect(w.calls.filter((c) => c.route === 'tow')).toHaveLength(2);
     expect(w.calls.filter((c) => c.route === 'tow').at(-1)!.body).toMatchObject({ deployment_id: 'd2' });
     await shot(page, '25-tow-dispatched');
+  });
+
+  test('dispatch tow while texts are off: call the tow company from the form, then log it', async ({ page }) => {
+    const { w, install } = world();
+    w.placements.find((x) => x.id === 'd2')!.tow_by_text = false;
+    await install(page); await signIn(page);
+    await openRow(page, 'KMD4821');
+    const d = row(page, 'KMD4821').getByTestId('placement-detail');
+    await d.getByRole('button', { name: 'Dispatch tow' }).click();
+    const f = d.getByTestId('tow-form');
+    await expect(f).toContainText("Texts to the tow company aren't working right now. Call N Style Towing LLC");
+    await expect(f.getByTestId('tow-call-button')).toHaveText('Call N Style Towing LLC: (704) 555-0100');
+    await expect(f.getByTestId('tow-call-button')).toHaveAttribute('href', 'tel:+17045550100');
+    await expect(f.getByRole('button', { name: /^Text / })).toHaveCount(0);
+    await f.getByRole('button', { name: 'I called them' }).click();
+    await expect(d.getByTestId('toast')).toHaveText('Logged: you called N Style Towing LLC for the tow.');
+    await expect(d.getByTestId('notice').first()).toContainText('Tow called in at');
+    await expect(d.getByTestId('notice').first()).toContainText('Called in to N Style Towing LLC by Dana Reyes.');
+    expect(w.calls.filter((c) => c.route === 'tow').at(-1)!.body).toMatchObject({ deployment_id: 'd2', called: true });
+    await shot(page, '27-tow-call');
   });
 
   test('taking off a boot marked for tow: was the car towed? No texts the tow company a cancellation', async ({ page }) => {

@@ -47,8 +47,15 @@ export function towState(events: TowEvent[] | null | undefined, confirmed?: TowE
   const eta = x ? { at: x.server_ts, minutes: Number(x.details?.eta_minutes) || null, arrive_at: (x.details?.arrive_at as string) ?? null } : null;
   return {
     at: e.server_ts, by: (d.name as string) ?? null, company: (d.tow_company as string) ?? null,
+    via: ((d.via as string) ?? "text") as string,
     confirmed_at: ((confirmed ?? [])[0]?.server_ts ?? null) as string | null, eta,
   };
+}
+
+/** "+19805295237" -> "(980) 529-5237"; anything else as stored. */
+export function usPhone(p: string | null | undefined): string {
+  const d = String(p ?? "").replace(/\D/g, "").replace(/^1(?=\d{10}$)/, "");
+  return d.length === 10 ? `(${d.slice(0, 3)}) ${d.slice(3, 6)}-${d.slice(6)}` : String(p ?? "");
 }
 
 // ── the tow truck's ETA (owner, 2026-12-24: "ask for his location for the eta to be filled out") ──

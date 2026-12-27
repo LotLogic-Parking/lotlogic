@@ -116,6 +116,15 @@ export function releaseTitle(d) {
 /** The notices at the top of a placement (GET /placement's `placement`): {tone, title, text}. */
 /** The notice for a tow already dispatched: {at, by, company}. */
 export function towNotice(t) {
+  if (t.via === 'call') {
+    return {
+      tone: 'ready', title: t.confirmed_at ? `Tow confirmed at ${timeOf(t.confirmed_at)}` : `Tow called in${t.at ? ` at ${timeOf(t.at)}` : ''}`,
+      text: `Called in to ${t.company || 'the tow company'}${t.by ? ` by ${t.by}` : ''}${t.at && t.confirmed_at ? ` at ${timeOf(t.at)}` : ''}. ` +
+        (t.confirmed_at ? `${t.company || 'The tow company'} confirmed. ` : '') +
+        (t.eta?.minutes ? `Truck ETA about ${t.eta.minutes} min (around ${timeOf(t.eta.arrive_at)}). ` : '') +
+        'Mark it removed once the boot is off.',
+    };
+  }
   return {
     tone: 'ready', title: t.confirmed_at ? `Tow confirmed at ${timeOf(t.confirmed_at)}` : `Tow dispatched${t.at ? ` at ${timeOf(t.at)}` : ''}`,
     text: `Texted to ${t.company || 'the tow company'}${t.by ? ` by ${t.by}` : ''}${t.at && t.confirmed_at ? ` at ${timeOf(t.at)}` : ''}. ` +

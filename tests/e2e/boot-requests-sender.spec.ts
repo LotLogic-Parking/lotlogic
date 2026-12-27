@@ -375,6 +375,17 @@ test.describe('Boot requests: the sending side @desktop-only', () => {
     await expect(section(page).getByTestId('br-sent').filter({ hasText: 'KMD 4821' }).getByTestId('br-sent-status')).toHaveText('Approved: go ahead');
   });
 
+  test('a driver sees only his lots: properties he is not assigned to are not offered', async ({ page }) => {
+    const { w, install } = world();
+    w.properties = [{ id: 'p1', name: 'Mayfield Memorial Apartments', assigned: true }, { id: 'p2', name: 'Spring Lake', assigned: false }] as any;
+    await install(page, 'agent');
+    const s = section(page);
+    await expect(s).toContainText('Mayfield Memorial Apartments');
+    await expect(s.getByLabel('Property')).toHaveCount(0); // his one lot: no picker, Spring Lake never offered
+    await expect(s).not.toContainText('Spring Lake');
+    await expect(s.getByTestId('br-candidate')).toHaveCount(3);
+  });
+
   test('an admin with several properties picks one first', async ({ page }) => {
     const { w, install } = world();
     w.properties = [{ id: 'p1', name: 'Mayfield Memorial Apartments' }, { id: 'p2', name: 'Spring Lake' }];
