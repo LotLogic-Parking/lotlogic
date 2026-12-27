@@ -1,5 +1,5 @@
 import { assertEquals } from "https://deno.land/std@0.224.0/assert/mod.ts";
-import { deploymentIdFromNote, haversineM, joinSquare, logSince, matchProperty, placementPoint, squareDashboardUrl, squareFeeCents } from "./payments.ts";
+import { deploymentIdFromNote, haversineM, joinSquare, logSince, matchProperty, placementPoint, squareFeeCents, stripeAsPayment, stripeDashboardUrl } from "./payments.ts";
 
 // Property points as stored in production on 2026-11-15.
 const PROPS = [
@@ -53,8 +53,9 @@ Deno.test("Square helpers: fee sum, note → deployment, dashboard link", () => 
   assertEquals(squareFeeCents({ id: "p" }), null);
   assertEquals(deploymentIdFromNote("boot_deployment:0B6A4C1E-1111-2222-3333-444455556666"), "0b6a4c1e-1111-2222-3333-444455556666");
   assertEquals(deploymentIdFromNote("lunch"), null);
-  assertEquals(squareDashboardUrl("abc"), "https://squareup.com/dashboard/sales/transactions/abc");
-  assertEquals(squareDashboardUrl(null), null);
+  assertEquals(stripeDashboardUrl("pi_1", true), "https://dashboard.stripe.com/payments/pi_1");
+  assertEquals(stripeDashboardUrl("pi_1", false), "https://dashboard.stripe.com/test/payments/pi_1");
+  assertEquals(stripeDashboardUrl(null), null);
 });
 
 Deno.test("joinSquare: by payment id, order id or note; paid deployments Square did not list are reported", () => {
@@ -81,4 +82,22 @@ Deno.test("logSince: the log never reaches back past 2026-11-15, and ?days= only
   const later = Date.parse("2027-03-01T12:00:00Z");
   assertEquals(logSince(later, null), "2026-11-15T05:00:00.000Z");
   assertEquals(logSince(later, 30), "2027-01-30T12:00:00.000Z");
+});
+
+Deno.test("stripeAsPayment: a succeeded PaymentIntent in the log's shape, joined to its boot by the PaymentIntent id", () => {
+  const p = stripeAsPayment({
+    id: "pi_9", status: "succeeded", created: 1_798_000_000, amount: 25000, amount_received: 25000, currency: "usd",
+    metadata: { boot_deployment_id: "8f2c1b9e-0000-4000-8000-000000000001" }, receipt_email: "m@example.com",
+    latest_charge: { receipt_url: "https://pay.stripe.com/r/1", amount_refunded: 5000, payment_method_details: { card: { brand: "visa", last4: "4242" } },
+      balance_transaction: { fee: 755 } },
+  });
+  assertEquals(p.id, "pi_9");
+  assertEquals(p.status, "COMPLETED");
+  assertEquals(p.amount_money, { amount: 25000, currency: "USD" });
+  assertEquals(squareFeeCents(p), 755);
+  assertEquals(p.refunded_money?.amount, 5000);
+  assertEquals(p.card_details?.card, { card_brand: "VISA", last_4: "4242" });
+  assertEquals(deploymentIdFromNote(p.note), "8f2c1b9e-0000-4000-8000-000000000001");
+  const { pairs } = joinSquare([p], [{ id: "8f2c1b9e-0000-4000-8000-000000000001", square_payment_id: "pi_9", paid_at: "2026-12-27T15:00:00Z" }]);
+  assertEquals(pairs[0].deployment?.id, "8f2c1b9e-0000-4000-8000-000000000001");
 });

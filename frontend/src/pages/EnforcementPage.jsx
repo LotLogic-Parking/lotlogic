@@ -961,12 +961,12 @@ function PaymentRow({ r }) {
           )}
           {q && (
             <dl className="enf-facts">
-              <div><dt>Square fee</dt><dd>{q.fee_cents == null ? 'pending' : money(q.fee_cents)}</dd></div>
+              <div><dt>Stripe fee</dt><dd>{q.fee_cents == null ? 'pending' : money(q.fee_cents)}</dd></div>
               <div><dt>Net</dt><dd>{money(q.net_cents)}</dd></div>
               <div><dt>Refunded</dt><dd>{q.refunded_cents ? money(q.refunded_cents) : '—'}</dd></div>
-              <div className="enf-wide"><dt>Square</dt><dd>
+              <div className="enf-wide"><dt>Stripe</dt><dd>
                 {q.receipt_url ? <><a href={q.receipt_url} target="_blank" rel="noreferrer">Receipt {q.receipt_number || ''}</a> · </> : null}
-                <a href={q.dashboard_url} target="_blank" rel="noreferrer">Open in Square</a>
+                <a href={q.dashboard_url} target="_blank" rel="noreferrer">Open in Stripe</a>
               </dd></div>
             </dl>
           )}
@@ -1013,7 +1013,7 @@ function PaymentsLog() {
         <h3 id="enf-pay-title" className="ls-card-title">Payments{since ? ` since ${since}` : ''}</h3>
       </div>
       {err && <p className="enf-err" role="alert">{err}</p>}
-      {d && !d.square_ok && <p className="enf-warn">Square did not answer ({d.square_error}). Showing cash only.</p>}
+      {d && !d.square_ok && <p className="enf-warn">Stripe did not answer ({d.square_error}). Showing cash only.</p>}
       {!d && !err && <p className="ls-note">Loading payments…</p>}
       {d && (
         <>
