@@ -85,7 +85,7 @@ function world() {
     const p = u.pathname;
     if (p === '/auth/me') {
       return json(r, { type: 'partner', id: 'll', email: 'dana@example.com', company_name: 'LotLogic', display_name: 'LotLogic', lots: [], properties: [],
-        member: { id: 'm1', name: 'Dana Reyes', role: 'driver', properties: [], admin_names: [] } });
+        member: { id: 'm1', name: 'Dana Reyes', role: 'dispatcher', properties: [], admin_names: [] } });
     }
     if (p === '/boot-approvals/candidates') {
       expect(u.searchParams.get('hours')).toBe('24');
@@ -126,7 +126,7 @@ function world() {
 
   async function install(page: Page, as: 'agent' | 'admin') {
     const session = as === 'agent'
-      ? { _token: JWT, _role: 'partner', id: 'll', email: 'dana@example.com', member_id: 'm1', member_role: 'driver', member_name: 'Dana Reyes', company_name: 'LotLogic', business_name: 'LotLogic', _ts: Date.now() }
+      ? { _token: JWT, _role: 'partner', id: 'll', email: 'dana@example.com', member_id: 'm1', member_role: 'dispatcher', member_name: 'Dana Reyes', company_name: 'LotLogic', business_name: 'LotLogic', _ts: Date.now() }
       : { _token: JWT, _role: 'owner', id: 'o1', email: 'gabriel@lotlogicparking.com', name: 'Gabe', is_platform_admin: true, is_admin: true, email_verified: true, _ts: Date.now() };
     await page.addInitScript(([s, tab]) => {
       if (!sessionStorage.getItem('seeded')) {
@@ -141,7 +141,7 @@ function world() {
       if (req.method() === 'OPTIONS') return r.fulfill({ status: 204, headers: CORS });
       const route = new URL(req.url()).pathname.split('/').pop();
       const me = as === 'agent'
-        ? { member_id: 'm1', partner_id: 'll', role: 'driver', name: 'Dana Reyes', email: 'dana@example.com', company: 'LotLogic' }
+        ? { member_id: 'm1', partner_id: 'll', role: 'dispatcher', name: 'Dana Reyes', email: 'dana@example.com', company: 'LotLogic' }
         : { member_id: null, partner_id: null, role: 'admin', name: 'Gabe', email: 'gabriel@lotlogicparking.com', company: 'LotLogic', lotlogic: true };
       const body = route === 'boots' ? { ok: true, me, boots: [] }
         : route === 'properties' ? { ok: true, properties: w.properties }
@@ -373,17 +373,6 @@ test.describe('Boot requests: the sending side @desktop-only', () => {
     await page.clock.runFor(31_000);
     await expect.poll(() => w.listCalls).toBeGreaterThan(before);
     await expect(section(page).getByTestId('br-sent').filter({ hasText: 'KMD 4821' }).getByTestId('br-sent-status')).toHaveText('Approved: go ahead');
-  });
-
-  test('a driver sees only his lots: properties he is not assigned to are not offered', async ({ page }) => {
-    const { w, install } = world();
-    w.properties = [{ id: 'p1', name: 'Mayfield Memorial Apartments', assigned: true }, { id: 'p2', name: 'Spring Lake', assigned: false }] as any;
-    await install(page, 'agent');
-    const s = section(page);
-    await expect(s).toContainText('Mayfield Memorial Apartments');
-    await expect(s.getByLabel('Property')).toHaveCount(0); // his one lot: no picker, Spring Lake never offered
-    await expect(s).not.toContainText('Spring Lake');
-    await expect(s.getByTestId('br-candidate')).toHaveCount(3);
   });
 
   test('an admin with several properties picks one first', async ({ page }) => {

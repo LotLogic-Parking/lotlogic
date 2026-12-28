@@ -40,7 +40,7 @@ test.use({ viewport: PHONE });
 
 const iso = (msAgo: number) => new Date(Date.now() - msAgo).toISOString();
 const IMG = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 3"><rect width="4" height="3" fill="#555"/></svg>');
-const ME = { member_id: 'm1', partner_id: 'll', role: 'driver', name: 'Dana Reyes', email: 'dana@example.com', company: 'LotLogic' };
+const ME = { member_id: 'm1', partner_id: 'll', role: 'dispatcher', name: 'Dana Reyes', email: 'dana@example.com', company: 'LotLogic' };
 const ADMIN_ME = { member_id: null, partner_id: null, role: 'admin', name: 'Gabe', email: 'gabriel@lotlogicparking.com', company: 'LotLogic', lotlogic: true };
 const REASONS = { police_fire_ems: 'Police, fire or EMS ordered the car moved', medical: 'Medical emergency', other: 'Other' };
 const MAYFIELD = 'Mayfield Memorial Apartments';
@@ -66,7 +66,7 @@ function world() {
       paid_at: iso(5400e3), paid_amount_cents: 25000, released_at: iso(5400e3), unlocked_at: iso(3600e3), applied_at: iso(20000e3), applied_by_name: 'Dana Reyes', cash_received_by: 'Dana Reyes' },
   ];
   const w = {
-    placements, calls: [] as Array<{ route: string; body: any }>, admin: false, smsFails: false,
+    placements, calls: [] as Array<{ route: string; body: any }>, admin: false, bootman: false, smsFails: false,
     read: null as null | Record<string, unknown>,   // what read-plate reads off the plate photo; null: nothing
     properties: [{ id: 'p1', name: MAYFIELD, address: '4912 Daybreak Dr, Charlotte, NC 28269' }] as Array<Record<string, string>>,
   };
@@ -82,11 +82,13 @@ function world() {
 
   function answer(route: string, body: any, q: URLSearchParams): { status: number; body: object } {
     w.calls.push({ route, body });
-    const me = w.admin ? ADMIN_ME : ME;
+    const me = w.admin ? ADMIN_ME : w.bootman ? { ...ME, role: 'driver' } : ME;
     if (route === 'placements') {
       return ok({ me, placements: placements.slice().sort((a, b) => b.applied_at.localeCompare(a.applied_at)).map(row) });
     }
     if (route === 'properties') return ok({ properties: w.properties });
+    if (route === 'strip-malls') return ok({ properties: w.properties.filter((p: any) => p.assigned !== false) });
+    if (route === 'camera-pass') return no(503, 'cameras_not_set_up', "The cameras aren't connected yet.");
     if (route === 'agents') return w.admin ? ok({ agents: [], properties: w.properties }) : no(403, 'not_allowed', 'Managing agents is for LotLogic admins.');
     if (route === 'payments') return w.admin ? ok({ rows: [], square_ok: true, since: '2026-11-15T05:00:00Z' }) : no(403, 'not_allowed', 'The payments log is for LotLogic admins.');
     if (route === 'placement') {
@@ -175,20 +177,21 @@ function world() {
 
 const json = (body: unknown, status = 200) => ({ status, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(body) });
 
-/** Signed in to /app: as LotLogic's agent Dana (a driver), or as Gabe (an admin). */
-async function signIn(page: Page, as: 'agent' | 'admin' = 'agent') {
-  const session = as === 'agent'
-    ? { _token: JWT, _role: 'partner', id: 'll', email: 'dana@example.com', member_id: 'm1', member_role: 'driver', member_name: 'Dana Reyes', company_name: 'LotLogic', business_name: 'LotLogic', _ts: Date.now() }
+/** Signed in to /app: as LotLogic's agent Dana (a dispatcher; `bootman`: a driver), or as Gabe (an admin). */
+async function signIn(page: Page, as: 'agent' | 'admin' | 'bootman' = 'agent') {
+  const role = as === 'bootman' ? 'driver' : 'dispatcher';
+  const session = as !== 'admin'
+    ? { _token: JWT, _role: 'partner', id: 'll', email: 'dana@example.com', member_id: 'm1', member_role: role, member_name: 'Dana Reyes', company_name: 'LotLogic', business_name: 'LotLogic', _ts: Date.now() }
     : { _token: JWT, _role: 'owner', id: 'o1', email: 'gabriel@lotlogicparking.com', name: 'Gabe', is_platform_admin: true, is_admin: true, email_verified: true, _ts: Date.now() };
-  const authMe = as === 'agent'
+  const authMe = as !== 'admin'
     ? { type: 'partner', id: 'll', email: 'dana@example.com', company_name: 'LotLogic', display_name: 'LotLogic', is_admin: false, is_platform_admin: false, lots: [], properties: [],
-      member: { id: 'm1', name: 'Dana Reyes', role: 'driver', properties: [], admin_names: [] } }
+      member: { id: 'm1', name: 'Dana Reyes', role, properties: [], admin_names: [] } }
     : { type: 'owner', id: 'o1', email: 'gabriel@lotlogicparking.com', name: 'Gabe', is_admin: true, is_platform_admin: true, email_verified: true, lots: [], properties: [] };
   await page.addInitScript(([s, tab]) => {
     if (!sessionStorage.getItem('seeded')) {
       localStorage.setItem('lotlogic_session', s); localStorage.setItem('lotlogic_tab', tab); sessionStorage.setItem('seeded', '1');
     }
-  }, [JSON.stringify(session), as === 'agent' ? 'lots' : 'enforcement']);
+  }, [JSON.stringify(session), as !== 'admin' ? 'lots' : 'enforcement']);
   await page.route(/fonts\.(googleapis|gstatic)\.com/, (r) => r.abort());
   // Nothing here talks to a real backend or a real Supabase; boot-portal is the fake above (routed after, so it wins).
   await page.route((u) => u.href.startsWith(API) || /supabase\.co\/(rest|auth)\//.test(u.href), (r: Route) => {
@@ -223,6 +226,25 @@ async function drawSignature(page: Page) {
 }
 
 test.describe('Enforcement tab for a LotLogic agent @desktop-only', () => {
+  // Owner, 2026-12-27: Jeremiah (a driver) "needs to see the cameras from 3720 and 5015 and he needs to see his boots
+  // two tabs for him, cameras and boots ... nothing else".
+  test('a bootman (a driver) gets two tabs, Boots and Cameras: no Requests, Properties or Account; his lots on Cameras', async ({ page }) => {
+    const { w, install } = world(); w.bootman = true;
+    w.properties = [{ id: 'p1', name: 'Mayfield Memorial Apartments', assigned: true }, { id: 'p2', name: 'Spring Lake', assigned: false }] as any;
+    await install(page);
+    await signIn(page, 'bootman');
+    await expect(nav(page)).toHaveText(['Cameras', 'Boots']);
+    await expect(page.getByRole('tablist', { name: 'Enforcement' })).toHaveCount(0);
+    await expect(page.getByTestId('enforcement-page').getByRole('heading', { name: 'Boots' })).toBeVisible();
+    await expect(page.getByTestId('placement-row')).toHaveCount(4);
+    await expect(page.getByTestId('boot-a-car')).toBeVisible();
+    await expect(page.getByTestId('bootman-sign-out')).toBeVisible();
+    await nav(page).filter({ hasText: 'Cameras' }).click();
+    await expect(page.getByTestId('tow-cameras-page')).toContainText('Live camera feeds at your properties.');
+    await expect(page.getByTestId('tow-cam-property')).toHaveText([/Mayfield Memorial Apartments/]);
+    await shot(page, '28-bootman-cameras');
+  });
+
   test('an agent lands on Enforcement: the boots on cars and today\'s removed ones, the properties they cover, nothing of the admins\'', async ({ page }) => {
     const { install } = world(); await install(page);
     await signIn(page);
