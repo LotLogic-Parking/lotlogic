@@ -65,16 +65,15 @@
 import bcrypt from "npm:bcryptjs@2.4.3";
 import type { SupabaseClient } from "npm:@supabase/supabase-js@2.45.4";
 import { admin, bytesToHex, CORS, HttpError, json, PHOTO_BUCKET } from "../_shared/boot.ts";
-import { cashReleaseText } from "../_shared/release.ts";
+import { agentCardReleaseText, cashReleaseText } from "../_shared/release.ts";
 import { attestation, bootNumber, OPEN, openCheck, removeCheck } from "./keyed.ts";
 import { cashBody } from "./cash.ts";
 import { removalBody, removalLine } from "./removal.ts";
 import { ETA_TOKEN_TTL_MS, etaMinutes, newEtaToken, sendSms, towCancelText, towRef, towState, towText, validLatLon, usPhone } from "./tow.ts";
-import { feeAmount } from "./card.ts";
+import { cardBody, checkCardPayment, feeAmount, paymentIdFromOrder, unclaimedCardPayments } from "./card.ts";
 import { adminEmails, adminFromAuthMe, DEFAULT_DASHBOARD_API, looksLikeJwt, memberFromAuthMe } from "./admin.ts";
-import { isStripeSession, stripeClient } from "../_shared/stripe.ts";
 import { addAgent, isLotLogicAgent, listAgents, removeAgent, resendAgent, supabaseStore, type TeamCall } from "./agents.ts";
-import { joinSquare, logSince, matchProperty, placementPoint, squareFeeCents, type PropertyPoint, type SquarePayment, stripeAsPayment, stripeDashboardUrl } from "./payments.ts";
+import { joinSquare, logSince, matchProperty, placementPoint, squareDashboardUrl, squareFeeCents, type PropertyPoint, type SquarePayment } from "./payments.ts";
 import { annotatePauses } from "./pause_gate.ts";
 import { refuseIfPaused } from "./lock_pause.ts";
 import { cameraPass } from "./cameras.ts";
@@ -116,7 +115,7 @@ Deno.serve(async (req) => {
       if (route === "payments") return json(await payments(db, me, url));
       if (route === "camera-pass") return json(await cameraPassFor(db, me));
       if (route === "do-not-tow") return json(await listDoNotTow(db, me, url.searchParams.get("property_id")));
-      if (route === "card-recent") return json(cardRecent(db, me));
+      if (route === "card-recent") return json(await cardRecent(db, me));
       if (route === "strip-malls") return json(await listStripMalls(db, me));
     }
     if (req.method === "POST") {
@@ -130,7 +129,7 @@ Deno.serve(async (req) => {
       if (route === "lock") return json(await lock(db, me, body));
       if (route === "unlock") return json(await unlock(db, me, body));
       if (route === "cash") return json(await cash(db, me, body));
-      if (route === "card") return json(card(db, me, body));
+      if (route === "card") return json(await card(db, me, body));
       if (route === "fee") return json(await setFee(db, me, body));
       if (route === "emergency") return json(await emergency(db, me, body, req));
       if (route === "removed") return json(await removed(db, me, body));
@@ -734,12 +733,112 @@ async function cash(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
   return { ok: true, release_text: text, message: "Cash recorded and released. Take the boot off with its key, then mark it removed." };
 }
 
-// Card at the car ran on Square Tap to Pay; Square is gone (2026-12-27) and Stripe Terminal is not built yet, so the
-// motorist pays by the pay QR or in cash. These two routes refuse until then.
-const CARD_OFF = "Card at the car is off while LotLogic moves to Stripe. Show the pay QR, or take cash.";
-function cardRecent(_db: SupabaseClient, _me: Me): never { throw new HttpError(410, "card_off", CARD_OFF); }
+// ---------------------------------------------------------------- the agent charged the card on Square at the car
+// The agent's portal opens LotLogic's Square Point of Sale app with the amount (Tap to Pay). The motorist signs the
+// release on the agent's phone first; Square sends the phone back with its transaction id (the order id), or the agent
+// picks the payment from card-recent. What is recorded is what Square says was paid, at LotLogic's location, never a
+// number from the phone, and one Square payment pays for one boot.
+function squareApi() {
+  const token = Deno.env.get("SQUARE_ACCESS_TOKEN");
+  const location = Deno.env.get("SQUARE_LOCATION_ID") ?? "";
+  if (!token || !location) throw new HttpError(503, "square_not_configured", "Square isn't connected. Call dispatch.");
+  const base = (Deno.env.get("SQUARE_ENV") ?? "sandbox") === "production" ? "https://connect.squareup.com" : "https://connect.squareupsandbox.com";
+  const get = async (path: string): Promise<Record<string, unknown> | null> => {
+    let r: Response;
+    try {
+      r = await fetch(`${base}${path}`, { headers: { Authorization: `Bearer ${token}`, "Square-Version": "2025-01-23" } });
+    } catch {
+      throw new HttpError(502, "square_unreachable", "Couldn't reach Square. Check your signal and try again.");
+    }
+    if (r.status === 404) return null;
+    const j = await r.json().catch(() => null) as Record<string, unknown> | null;
+    if (!r.ok) throw new HttpError(502, `square_${r.status}`, "Square didn't answer. Try again in a moment.");
+    return j;
+  };
+  const del = async (path: string) => {
+    const r = await fetch(`${base}${path}`, { method: "DELETE", headers: { Authorization: `Bearer ${token}`, "Square-Version": "2025-01-23" } });
+    if (!r.ok && r.status !== 404) throw new Error(`square_${r.status}`);
+  };
+  return { location, get, del };
+}
 
-function card(_db: SupabaseClient, _me: Me, _body: Record<string, unknown>): never { throw new HttpError(410, "card_off", CARD_OFF); }
+/** Which placement already claims each of these Square payments. */
+async function claimedPaymentIds(db: SupabaseClient, ids: string[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  if (!ids.length) return out;
+  const { data, error } = await db.from("boot_deployments").select("id, square_payment_id").in("square_payment_id", ids);
+  if (error) throw error;
+  for (const d of data ?? []) if (d.square_payment_id) out.set(d.square_payment_id as string, d.id as string);
+  return out;
+}
+
+async function cardRecent(db: SupabaseClient, me: Me) {
+  if (!me.lotlogic && !me.member_id) throw new HttpError(403, "not_allowed");
+  const since = new Date(Date.now() - 3 * 3600_000).toISOString();
+  const sq = await listSquarePayments(since);
+  if (!sq.ok) throw new HttpError(502, sq.error ?? "square_error", "Couldn't read Square's payments. Try again in a moment.");
+  const claimed = await claimedPaymentIds(db, sq.payments.map((p) => p.id));
+  const location = Deno.env.get("SQUARE_LOCATION_ID") ?? "";
+  return { ok: true, payments: unclaimedCardPayments(sq.payments, new Set(claimed.keys()), location) };
+}
+
+async function card(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
+  const dep = await myPlacement(db, me, body.deployment_id);
+  const takerId = me.member_id ?? await adminAgentId(db, me, dep.partner_id);
+  openCheck(dep);
+  if (dep.status === "release_authorized") {
+    throw new HttpError(409, "already_released", `The boot on ${dep.plate_text} is already released (${dep.release_reason}).`);
+  }
+  if (dep.paid_at) throw new HttpError(409, "already_paid", "This boot is already paid. Check Square before charging again.");
+  const c = cardBody(body);
+  if (!await checkUpload(db, `${dep.partner_id}/${dep.id}`, c.signaturePath, "msig")) {
+    throw new HttpError(400, "motorist_signature_required", "Have the motorist sign first (or the signature didn't finish uploading).");
+  }
+  const sq = squareApi();
+  let paymentId = c.paymentId;
+  let orderId: string | null = null;
+  if (!paymentId && c.transactionId) {
+    const o = await sq.get(`/v2/orders/${encodeURIComponent(c.transactionId)}`);
+    orderId = o?.order ? c.transactionId : null;
+    paymentId = o?.order ? paymentIdFromOrder(o.order) : null;
+  }
+  const got = paymentId ? await sq.get(`/v2/payments/${encodeURIComponent(paymentId)}`) : null;
+  const p = (got?.payment as SquarePayment | undefined) ?? null;
+  const claimedBy = p ? (await claimedPaymentIds(db, [p.id])).get(p.id) ?? null : null;
+  const { amountCents } = checkCardPayment(p, { location: sq.location, claimedBy, deploymentId: dep.id });
+  const pay = p as SquarePayment;
+  const at = new Date();
+  const text = agentCardReleaseText({ name: c.name, amountCents, plate: dep.plate_text, bootNumber: dep.boot_number, agent: me.name, at });
+  const { data: partner } = await db.from("enforcement_partners").select("revenue_share").eq("id", dep.partner_id).maybeSingle();
+  // numeric arrives as a string; null means the default, as in boot_mark_paid's COALESCE(revenue_share, 0.25).
+  const rate = partner?.revenue_share == null ? 0.25 : Number(partner.revenue_share);
+  const lotlogicShare = Math.round(amountCents * rate);
+  const lat = num(body.lat), lon = num(body.lon), acc = num(body.accuracy_m);
+  const { data: done, error } = await db.from("boot_deployments").update({
+    status: "release_authorized", release_reason: "paid", released_at: at.toISOString(), released_by: takerId,
+    paid_at: at.toISOString(), paid_amount_cents: amountCents, square_payment_id: pay.id,
+    square_order_id: pay.order_id ?? orderId ?? dep.square_order_id ?? null,
+    lotlogic_share_cents: lotlogicShare, partner_share_cents: amountCents - lotlogicShare,
+    motorist_release_name: c.name, motorist_release_signature_path: c.signaturePath, motorist_release_text: text,
+    motorist_release_at: at.toISOString(), motorist_release_via: "agent",
+  }).eq("id", dep.id).in("status", ["locking", "active"]).is("paid_at", null).select("id").maybeSingle();
+  if (error) throw error;
+  if (!done) throw new HttpError(409, "changed", "This placement changed while you were on it (it may have just been paid). Reload.");
+  await db.from("boot_events").insert({
+    boot_id: dep.boot_id, deployment_id: dep.id, source: "server", transport: "web", action: "paid_card_agent", actor_member_id: takerId,
+    lat, lon, gps_accuracy_m: acc,
+    details: {
+      amount_cents: amountCents, fee_cents: dep.fee_cents, square_payment_id: pay.id, square_order_id: pay.order_id ?? null,
+      card: pay.card_details?.card ?? null, motorist_name: c.name, signature_path: c.signaturePath, release_text: text,
+      name: me.name, role: me.role, ...by(me),
+    },
+  });
+  const last4 = pay.card_details?.card?.last_4;
+  return {
+    ok: true, amount_cents: amountCents, release_text: text,
+    message: `Card payment of $${(amountCents / 100).toFixed(2)}${last4 ? ` (card ending ${last4})` : ""} recorded and released. Take the boot off with its key, then mark it removed.`,
+  };
+}
 
 // ---------------------------------------------------------------- the amount the pay QR charges
 // The agent shows the motorist a QR of the pay page for this one boot (boot-release ?d=<id>); the motorist pays there on
@@ -757,15 +856,16 @@ async function setFee(db: SupabaseClient, me: Me, body: Record<string, unknown>)
   }).eq("id", dep.id).in("status", ["locking", "active"]).is("paid_at", null).select("id").maybeSingle();
   if (error) throw error;
   if (!done) throw new HttpError(409, "changed", "This placement changed while you were on it (it may have just been paid). Reload.");
-  // The old Checkout Session would still charge the old amount: expire it in Stripe (best effort; if the motorist pays
-  // it anyway, boot-pay's webhook takes it when it covers the new amount and logs it when it doesn't).
-  if (isStripeSession(dep.square_order_id)) {
-    try { await stripeClient().checkout.sessions.expire(dep.square_order_id); }
-    catch (e) { console.warn("boot fee: old checkout session not expired", dep.id, e); }
+  // The old link would still charge the old amount: switch it off in Square (best effort; the payments log flags a stray).
+  if (dep.square_payment_link_id) {
+    try {
+      const sq = squareApi();
+      await sq.del(`/v2/online-checkout/payment-links/${encodeURIComponent(dep.square_payment_link_id)}`);
+    } catch (e) { console.warn("boot fee: old payment link not deleted", dep.id, e); }
   }
   await db.from("boot_events").insert({
     boot_id: dep.boot_id, deployment_id: dep.id, source: "server", transport: "web", action: "fee_changed", actor_member_id: me.member_id,
-    details: { from_cents: dep.fee_cents, to_cents: amount, dropped_session: isStripeSession(dep.square_order_id) ? dep.square_order_id : null, name: me.name, role: me.role, ...by(me) },
+    details: { from_cents: dep.fee_cents, to_cents: amount, dropped_link: dep.square_payment_link_id ?? null, name: me.name, role: me.role, ...by(me) },
   });
   return { ok: true, fee_cents: amount, message: `The pay QR now charges $${(amount / 100).toFixed(2)}.` };
 }
@@ -1048,27 +1148,27 @@ async function propertyPoints(db: SupabaseClient): Promise<PropertyPoint[]> {
   return (data ?? []) as PropertyPoint[];
 }
 
-/**
- * The payments log's card side, from Stripe (Square until 2026-12-27): succeeded PaymentIntents since `sinceIso`, in the
- * shape the log already joins on (payments.ts SquarePayment). id = the PaymentIntent, which boot_mark_paid stored in
- * square_payment_id; note = "boot_deployment:<id>" from its metadata; the fee from the charge's balance transaction.
- */
-async function listStripePayments(sinceIso: string): Promise<{ ok: boolean; error?: string; payments: SquarePayment[] }> {
-  if (!Deno.env.get("STRIPE_SECRET_KEY")) return { ok: false, error: "stripe_not_configured", payments: [] };
+async function listSquarePayments(sinceIso: string): Promise<{ ok: boolean; error?: string; payments: SquarePayment[] }> {
+  const token = Deno.env.get("SQUARE_ACCESS_TOKEN");
+  const location = Deno.env.get("SQUARE_LOCATION_ID");
+  if (!token || !location) return { ok: false, error: "square_not_configured", payments: [] };
+  const base = (Deno.env.get("SQUARE_ENV") ?? "sandbox") === "production" ? "https://connect.squareup.com" : "https://connect.squareupsandbox.com";
   const out: SquarePayment[] = [];
-  try {
-    const stripe = stripeClient();
-    const list = stripe.paymentIntents.list({
-      created: { gte: Math.floor(Date.parse(sinceIso) / 1000) }, limit: 100, expand: ["data.latest_charge.balance_transaction"],
-    });
-    for await (const pi of list) {
-      if (pi.status !== "succeeded") continue; // abandoned checkouts leave PaymentIntents that never took money
-      if (out.length >= 1000) break;
-      out.push(stripeAsPayment(pi));
+  let cursor: string | undefined;
+  for (let page = 0; page < 10; page++) {
+    const qs = new URLSearchParams({ location_id: location, begin_time: sinceIso, sort_order: "DESC", limit: "100" });
+    if (cursor) qs.set("cursor", cursor);
+    let r: Response;
+    try {
+      r = await fetch(`${base}/v2/payments?${qs}`, { headers: { Authorization: `Bearer ${token}`, "Square-Version": "2025-01-23" } });
+    } catch {
+      return { ok: false, error: "square_unreachable", payments: out };
     }
-  } catch (e) {
-    console.error("stripe payments list", e);
-    return { ok: false, error: "stripe_unreachable", payments: out };
+    const j = await r.json().catch(() => null) as { payments?: SquarePayment[]; cursor?: string } | null;
+    if (!r.ok) return { ok: false, error: `square_${r.status}`, payments: out };
+    out.push(...(j?.payments ?? []));
+    cursor = j?.cursor;
+    if (!cursor) break;
   }
   return { ok: true, payments: out };
 }
@@ -1084,7 +1184,7 @@ async function payments(db: SupabaseClient, me: Me, url: URL) {
     propertyPoints(db),
     db.from("enforcement_partners").select("id, company_name"),
     db.from("boot_refunds").select("deployment_id, square_refund_id, amount_cents, status, reason, created_at"),
-    listStripePayments(since),
+    listSquarePayments(since),
     db.from("partner_members").select("id, name"),
   ]);
   if (deps.error) throw deps.error;
@@ -1138,7 +1238,7 @@ async function payments(db: SupabaseClient, me: Me, url: URL) {
         refunded_cents: p.refunded_money?.amount ?? 0, card_brand: p.card_details?.card?.card_brand ?? null,
         card_last4: p.card_details?.card?.last_4 ?? null, receipt_url: p.receipt_url ?? null, receipt_number: p.receipt_number ?? null,
         buyer_email: p.buyer_email_address ?? null, source: p.source_type ?? null, note: p.note ?? null,
-        dashboard_url: stripeDashboardUrl(p.id),
+        dashboard_url: squareDashboardUrl(p.id),
       },
       placement: d ? placement(d) : null,
     });

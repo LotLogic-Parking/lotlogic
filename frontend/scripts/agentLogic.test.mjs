@@ -55,6 +55,7 @@ test('placementActions: pay QR, charge card, take cash, waive or emergency relea
   assert.deepEqual(placementActions({ status: 'active' }), [
     { act: 'qr', label: 'Show pay QR', kind: 'primary' },
     { act: 'tow', label: 'Dispatch tow', kind: 'primary' },
+    { act: 'card', label: 'Charge card', kind: 'secondary' },
     { act: 'cash', label: 'Take cash', kind: 'secondary' },
     { act: 'waive', label: 'Release without payment', kind: 'secondary' },
     { act: 'emergency', label: 'Emergency release', kind: 'danger-ghost' },
@@ -78,7 +79,7 @@ test('placementActions: pay QR, charge card, take cash, waive or emergency relea
 test('placementNotices: waiting for payment; released by card, cash, waiver or emergency', () => {
   assert.deepEqual(placementNotices({ status: 'active', fee_cents: 25000 }), [{
     tone: 'on', title: 'Waiting for payment',
-    text: '$250.00 fee. The motorist pays on their phone by scanning your pay QR (Show pay QR), or pays you in cash (Take cash).',
+    text: '$250.00 fee. The motorist pays on their phone by scanning your pay QR (Show pay QR), or pays you: by card on Square (Charge card) or in cash (Take cash).',
   }]);
   const released = (dep) => placementNotices({ status: 'release_authorized', ...dep })[0];
   const cash = released({ release_reason: 'cash', paid_at: '2026-11-16T20:05:00Z', paid_amount_cents: 25000, cash_received_by: 'Sam Lee', property: 'Mayfield' });

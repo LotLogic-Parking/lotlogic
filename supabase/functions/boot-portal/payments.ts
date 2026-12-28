@@ -80,35 +80,8 @@ export function deploymentIdFromNote(note: unknown): string | null {
   return m ? m[1].toLowerCase() : null;
 }
 
-// ── Stripe (since 2026-12-27) ─────────────────────────────────
-
-/** The payment in the Stripe Dashboard (test-mode payments under /test). */
-export function stripeDashboardUrl(paymentId: string | null | undefined, live = !(Deno.env.get("STRIPE_SECRET_KEY") ?? "").includes("_test_")): string | null {
-  return paymentId ? `https://dashboard.stripe.com/${live ? "" : "test/"}payments/${encodeURIComponent(paymentId)}` : null;
-}
-
-// deno-lint-ignore no-explicit-any
-type StripePi = Record<string, any>;
-
-/** A succeeded Stripe PaymentIntent (latest_charge.balance_transaction expanded) in the log's payment shape. */
-export function stripeAsPayment(pi: StripePi): SquarePayment {
-  const ch = typeof pi.latest_charge === "object" && pi.latest_charge ? pi.latest_charge : {};
-  const bt = typeof ch.balance_transaction === "object" && ch.balance_transaction ? ch.balance_transaction : null;
-  const card = ch.payment_method_details?.card ?? null;
-  const dep = pi.metadata?.boot_deployment_id;
-  return {
-    id: pi.id,
-    created_at: new Date(Number(pi.created) * 1000).toISOString(),
-    status: pi.status === "succeeded" ? "COMPLETED" : String(pi.status ?? "").toUpperCase(),
-    note: dep ? `boot_deployment:${dep}` : (pi.description ?? undefined),
-    receipt_url: ch.receipt_url ?? undefined,
-    amount_money: { amount: Number(pi.amount_received ?? pi.amount ?? 0), currency: String(pi.currency ?? "usd").toUpperCase() },
-    refunded_money: { amount: Number(ch.amount_refunded ?? 0) },
-    processing_fee: bt ? [{ amount_money: { amount: Number(bt.fee ?? 0) } }] : undefined,
-    card_details: card ? { card: { card_brand: card.brand ? String(card.brand).toUpperCase() : undefined, last_4: card.last4 } } : undefined,
-    buyer_email_address: pi.receipt_email ?? ch.billing_details?.email ?? undefined,
-    source_type: "CARD",
-  };
+export function squareDashboardUrl(paymentId: string | null | undefined): string | null {
+  return paymentId ? `https://squareup.com/dashboard/sales/transactions/${encodeURIComponent(paymentId)}` : null;
 }
 
 type Dep = Record<string, unknown> & { id: string };
