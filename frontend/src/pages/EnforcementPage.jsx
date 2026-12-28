@@ -1161,6 +1161,12 @@ function AgentsPanel() {
 // Owner, 2026-12-24: "organize the enforcement panel so everything is under tabs ... needs to be simplified".
 // Admins: Boots · Requests · Payments · Agents. Agents: Boots · Requests · Properties. No pay sticker (owner, 2026-12-24).
 const ENF_TAB_KEY = 'lotlogic_enf_tab';
+/** A driver's own lots for Boot a car; every property when none is assigned. */
+export function myLots(properties) {
+  const all = properties || [];
+  const mine = all.filter(p => p.assigned === true);
+  return mine.length ? mine : all;
+}
 const ADMIN_TABS = [{ id: 'boots', label: 'Boots' }, { id: 'requests', label: 'Requests' }, { id: 'payments', label: 'Payments' }, { id: 'agents', label: 'Agents' }];
 const AGENT_TABS = [{ id: 'boots', label: 'Boots' }, { id: 'requests', label: 'Requests' }, { id: 'properties', label: 'Properties' }];
 
@@ -1189,7 +1195,9 @@ function EnfTabs({ tabs, value, onChange }) {
   );
 }
 
-export default function EnforcementPage({ agent = false }) {
+// `bootsOnly`: a LotLogic driver's Boots tab (owner, 2026-12-27: "cameras and boots ... nothing else"): his boots,
+// Boot a car on his lots, and a Sign out (he has no Account tab).
+export default function EnforcementPage({ agent = false, bootsOnly = false, onLogout = null }) {
   const [placements, setPlacements] = React.useState(null);
   const [me, setMe] = React.useState(null);
   const [properties, setProperties] = React.useState(null);
@@ -1199,7 +1207,7 @@ export default function EnforcementPage({ agent = false }) {
   const [open, setOpen] = React.useState(null);
   const [placing, setPlacing] = React.useState(false);
   const [asOf, setAsOf] = React.useState(null);
-  const tabs = agent ? AGENT_TABS : ADMIN_TABS;
+  const tabs = bootsOnly ? [{ id: 'boots', label: 'Boots' }] : agent ? AGENT_TABS : ADMIN_TABS;
   const [tab, setTabState] = React.useState(() => {
     let t = null;
     try { t = localStorage.getItem(ENF_TAB_KEY); } catch { /* none kept */ }
@@ -1233,7 +1241,7 @@ export default function EnforcementPage({ agent = false }) {
   if (placing) {
     return (
       <section className="ls ls--blue enf" aria-label="Enforcement" data-testid="enforcement-page">
-        <PlaceFlow properties={properties || []} pausesUnknown={pausesUnknown} me={me}
+        <PlaceFlow properties={bootsOnly ? myLots(properties) : (properties || [])} pausesUnknown={pausesUnknown} me={me}
           onChanged={load} onExit={(id) => { setPlacing(false); setOpen(id); load(); window.scrollTo(0, 0); }} />
       </section>
     );
@@ -1244,14 +1252,14 @@ export default function EnforcementPage({ agent = false }) {
   return (
     <section className="ls ls--blue enf" aria-label="Enforcement" data-testid="enforcement-page">
       <div className="ls-head">
-        <h2 className="pq-title">Enforcement</h2>
+        <h2 className="pq-title">{bootsOnly ? 'Boots' : 'Enforcement'}</h2>
         <div className="ls-asof">
           <span>{asOf ? `Updated ${ago(asOf)}` : ''}</span>
           <span aria-hidden="true"> · </span>
           <button type="button" className="ls-refresh" onClick={load}>Refresh</button>
         </div>
       </div>
-      <EnfTabs tabs={tabs.map(t => (t.id === 'boots' && counts.onCars ? { ...t, count: counts.onCars } : t))} value={tab} onChange={setTab} />
+      {!bootsOnly && <EnfTabs tabs={tabs.map(t => (t.id === 'boots' && counts.onCars ? { ...t, count: counts.onCars } : t))} value={tab} onChange={setTab} />}
 
       {err && <div className="pq-banner" role="status">{err}</div>}
       {square.note && (
@@ -1311,6 +1319,11 @@ export default function EnforcementPage({ agent = false }) {
         {tab === 'payments' && !agent && <PaymentsLog />}
         {tab === 'agents' && !agent && <AgentsPanel />}
       </div>
+      {bootsOnly && onLogout && (
+        <p style={{ marginTop: 24, textAlign: 'center' }}>
+          <button type="button" className="ls-refresh" data-testid="bootman-sign-out" onClick={onLogout}>Sign out</button>
+        </p>
+      )}
     </section>
   );
 }

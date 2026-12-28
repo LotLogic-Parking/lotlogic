@@ -45,7 +45,7 @@
 //                                   to its boot placement, plus cash taken by agents, with the placement GPS matched
 //                                   to the nearest property (payments.ts); ?days= narrows it to the last n days
 //   GET  /boot-portal/camera-pass  LotLogic admins and agents: a 15-minute pass for the PTZ camera runner (cameras.ts)
-//   GET  /boot-portal/strip-malls  LotLogic admins and agents: every strip mall, for its live cameras
+//   GET  /boot-portal/strip-malls  LotLogic admins and agents: every strip mall, for its live cameras (a LotLogic driver: his assigned lots)
 //   GET  /boot-portal/do-not-tow?property_id=  LotLogic admins: a strip mall's do-not-tow list (do_not_tow.ts)
 //   POST /boot-portal/do-not-tow-add     {property_id, plate_text, note?}  LotLogic admins
 //   POST /boot-portal/do-not-tow-remove  {property_id, id}                 LotLogic admins
@@ -292,6 +292,13 @@ async function towCompanyPropertyIds(db: SupabaseClient, me: Me): Promise<string
   return (data ?? []).map((p) => p.id);
 }
 
+/** A LotLogic driver's assigned lots (partner_member_properties): his Cameras tab and his camera pass. */
+async function assignedPropertyIds(db: SupabaseClient, me: Me): Promise<string[]> {
+  const { data, error } = await db.from("partner_member_properties").select("property_id").eq("member_id", me.member_id);
+  if (error) throw error;
+  return (data ?? []).map((r) => r.property_id);
+}
+
 async function cameraPassFor(db: SupabaseClient, me: Me) {
   const env = { url: Deno.env.get("CAMERA_RUNNER_URL"), secret: Deno.env.get("CAMERA_RUNNER_SECRET") };
   if (!me.lotlogic && !isLotLogicAgent(me)) {
@@ -305,7 +312,10 @@ async function cameraPassFor(db: SupabaseClient, me: Me) {
     if (!pass) throw new HttpError(503, "cameras_not_set_up", "The cameras aren't connected yet.");
     return { ok: true, ...pass };
   }
-  const pass = await cameraPass(me.member_id ? `member:${me.member_id}` : `admin:${me.email}`, env);
+  // A LotLogic driver: his assigned lots only (owner, 2026-12-27: Jeremiah "needs to see the cameras from 3720 and 5015").
+  const props = ownBootsOnly(me) ? await assignedPropertyIds(db, me) : undefined;
+  if (props && !props.length) throw new HttpError(403, "not_allowed", "No properties are assigned to you yet.");
+  const pass = await cameraPass(me.member_id ? `member:${me.member_id}` : `admin:${me.email}`, env, Date.now(), props);
   if (!pass) throw new HttpError(503, "cameras_not_set_up", "The cameras aren't connected yet.");
   return { ok: true, ...pass };
 }
@@ -337,6 +347,14 @@ async function listStripMalls(db: SupabaseClient, me: Me) {
     const ids = await towCompanyPropertyIds(db, me);
     if (!ids.length) return { ok: true, properties: [] };
     const { data, error } = await db.from("properties").select("id, name, address").in("id", ids).order("name");
+    if (error) throw error;
+    return { ok: true, properties: data ?? [] };
+  }
+  if (ownBootsOnly(me)) {
+    // A LotLogic driver: the lots assigned to him (his Cameras tab).
+    const ids = await assignedPropertyIds(db, me);
+    if (!ids.length) return { ok: true, properties: [] };
+    const { data, error } = await db.from("properties").select("id, name, address").in("id", ids).is("archived_at", null).order("name");
     if (error) throw error;
     return { ok: true, properties: data ?? [] };
   }

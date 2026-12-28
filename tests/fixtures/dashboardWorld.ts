@@ -571,7 +571,7 @@ export function createWorld(who: Who, opts: { now?: Date } = {}): World {
   if (who === 'agent') {
     // A LotLogic boot agent: a driver on the "LotLogic" company's team (tests/e2e/agent.spec.ts).
     session = {
-      id: PARTNERS.lotlogic.id, email: AGENT.email, member_id: AGENT.member_id, member_role: 'driver', member_name: AGENT.name,
+      id: PARTNERS.lotlogic.id, email: AGENT.email, member_id: AGENT.member_id, member_role: 'dispatcher', member_name: AGENT.name,
       company_name: 'LotLogic', business_name: 'LotLogic', is_admin: false, is_platform_admin: false, _role: 'partner',
       _token: jwt({ sub: AGENT.member_id, member_id: AGENT.member_id }), _expires_in: 604800,
       email_verified: false, signup_source: undefined, created_at: undefined, email_verify_sent_at: null, member_admin_name: 'Gabe',
@@ -579,7 +579,7 @@ export function createWorld(who: Who, opts: { now?: Date } = {}): World {
     authMe = {
       type: 'partner', id: PARTNERS.lotlogic.id, email: AGENT.email, display_name: 'LotLogic', company_name: 'LotLogic', phone: PARTNERS.lotlogic.phone,
       signup_slug: null, is_admin: false, is_platform_admin: false, pending_joins: 0, pending_properties: 0, lots: [], properties: [],
-      member: { id: AGENT.member_id, name: AGENT.name, role: 'driver', properties: [{ id: P.mayfield.id, name: P.mayfield.name }], admin_names: ['Gabe'] },
+      member: { id: AGENT.member_id, name: AGENT.name, role: 'dispatcher', properties: [{ id: P.mayfield.id, name: P.mayfield.name }], admin_names: ['Gabe'] },
     };
   } else if (who === 'partner') {
     // The tow company (N Style Towing LLC), signed in as its admin, as LoginPage stores a partner
@@ -785,7 +785,7 @@ function buildBootPortal(now: Date, who: Who): World['boots'] {
   const M = PROPERTIES.mayfield;
   const me = admin
     ? { member_id: null, partner_id: null, role: 'admin', name: 'Gabe', email: OWNERS.admin.email, company: 'LotLogic', lotlogic: true }
-    : { member_id: AGENT.member_id, partner_id: PARTNERS.lotlogic.id, role: 'driver', name: AGENT.name, email: AGENT.email, company: 'LotLogic' };
+    : { member_id: AGENT.member_id, partner_id: PARTNERS.lotlogic.id, role: 'dispatcher', name: AGENT.name, email: AGENT.email, company: 'LotLogic' };
   // GET /placements: open placements and those closed in the last 24 h, newest first (boot-portal listPlacements).
   const row = (n: number, o: Row) => ({
     id: uid(8, n), status: 'active', plate_text: null, plate_state: 'NC', boot_number: null, property_id: M.id, property: M.name,

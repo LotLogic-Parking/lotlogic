@@ -417,6 +417,9 @@ export function App() {
   // LotLogic is no property's tow company, so Lookup and Requests would be
   // empty for them; the properties they cover are listed in the tab instead.
   const agentMode = !viewAs && isLotLogicAgent(owner);
+  // A LotLogic driver (a bootman): Cameras · Boots, nothing else (owner, 2026-12-27: Jeremiah "needs to see the
+  // cameras from 3720 and 5015 and he needs to see his boots two tabs for him, cameras and boots ... nothing else").
+  const bootman = agentMode && owner?.member_role === 'driver';
   // A platform admin, signed in as themselves (isPlatformAdmin is false in
   // View as Partner): Properties · Money · Admin (+ Enforcement) · Account,
   // the Properties tab is the portfolio table, and Money is Earnings + Billing
@@ -447,6 +450,7 @@ export function App() {
   const problemsAllowed = problemsEnabled;
   const problemsTab = problemsAllowed ? [{ id: 'problems', label: 'Parking problems' }] : [];
   const navTabs = (() => {
+    if (bootman) return [{ id: 'towcameras', label: 'Cameras' }, { id: 'enforcement', label: 'Boots' }];
     if (agentMode) return [{ id: 'enforcement', label: 'Enforcement' }, ...problemsTab, { id: 'account', label: 'Account' }];
     if (towOnly) return navTabsFor('partner', properties, { towOnly: true });
     const base = navTabsFor(isOwner ? 'owner' : 'partner', properties, { partnerRequestsReady, memberRole: truck ? 'driver' : null, managerOnly: isOwner && !isPlatformAdmin && !(properties || []).some(isClassicOffice), platformAdmin: adminTable });
@@ -1282,7 +1286,7 @@ export function App() {
           {tab === 'analytics' && isOwner && <AnalyticsPage lots={lots} violations={violations} partners={partners} isOwner={isOwner} onNavigate={setTab} showOverview={!adminTable} />}
           {tab === 'invoices' && isOwner && showMoney && <InvoicesPage lots={lots} partners={partners} user={owner} isOwner={isOwner} isPlatformAdmin={isPlatformAdmin} />}
           {tab === 'admin' && isPlatformAdmin && <AdminConsolePage user={owner} />}
-          {tab === 'enforcement' && enforcementAllowed && <EnforcementPage agent={agentMode} />}
+          {tab === 'enforcement' && enforcementAllowed && <EnforcementPage agent={agentMode} bootsOnly={bootman} onLogout={logout} />}
           {tab === 'requests' && isOperator && <PartnerRequestsPage
             pendingJoins={pendingJoins}
             propertyNames={propertyNames}
@@ -1291,7 +1295,7 @@ export function App() {
           />}
           {tab === 'problems' && problemsAllowed && <ServiceRequestsPage onCountChange={setProblemsBadge} />}
           {tab === 'boottows' && isOperator && !truck && <BootTowsPage />}
-          {tab === 'towcameras' && towOnly && <TowCamerasPage />}
+          {tab === 'towcameras' && (towOnly || bootman) && <TowCamerasPage agent={bootman} />}
           {tab === 'lookup' && isOperator && <PlateLookupPage user={effectiveUser} plate={deepLink.plate} property={deepLink.property} noPropertyNote={noPropertyNote} />}
           {tab === 'activity' && isOperator && !truck && <OperatorActivityPage violations={effectiveViolations} lots={effectiveLots} />}
           {tab === 'account' && <AccountPage user={effectiveUser} isImpersonating={!!viewAs} onLogout={logout} autoRefresh={autoRefresh} setAutoRefresh={setAutoRefresh} refreshInterval={refreshInterval} setRefreshInterval={setRefreshInterval} showFees={showMoney} isPlatformAdmin={isPlatformAdmin} properties={isOwner ? properties : []} onPropertyAdded={refreshProperties} office={officeMode} theme={theme} onToggleTheme={toggleTheme} />}
