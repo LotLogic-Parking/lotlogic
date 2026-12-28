@@ -130,7 +130,10 @@ export function App() {
   useEffect(() => {
     if (!owner?._token) return;
     apiFetch('/auth/me').then(me => {
-      if (!me || !me.email) return;
+      // A partner's /auth/me carries the COMPANY's email, and LotLogic's company row has none: requiring an email
+      // dropped the whole answer, so a LotLogic agent never got `company_name` and was shown a tow company's
+      // driver screen (Jeremiah, 2026-12-28: "Its still not scoped correctly"). Any typed answer is used.
+      if (!me || !(me.email || me.type)) return;
       // The property list with its `features` flags. Absent on a backend that
       // has not deployed the portal shape yet — leave the state alone then, so
       // the nav keeps every tab rather than collapsing on a missing key.

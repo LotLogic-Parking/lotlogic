@@ -180,11 +180,15 @@ const json = (body: unknown, status = 200) => ({ status, contentType: 'applicati
 /** Signed in to /app: as LotLogic's agent Dana (a dispatcher; `bootman`: a driver), or as Gabe (an admin). */
 async function signIn(page: Page, as: 'agent' | 'admin' | 'bootman' = 'agent') {
   const role = as === 'bootman' ? 'driver' : 'dispatcher';
-  const session = as !== 'admin'
+  // The bootman is signed in exactly as /auth/login leaves a team member: no company name yet (it comes from
+  // /auth/me, whose email is LotLogic's company email, which is empty in production).
+  const session = as === 'bootman'
+    ? { _token: JWT, _role: 'partner', id: 'll', email: 'dana@example.com', member_id: 'm1', member_role: role, display_name: 'Dana Reyes', _ts: Date.now() }
+    : as !== 'admin'
     ? { _token: JWT, _role: 'partner', id: 'll', email: 'dana@example.com', member_id: 'm1', member_role: role, member_name: 'Dana Reyes', company_name: 'LotLogic', business_name: 'LotLogic', _ts: Date.now() }
     : { _token: JWT, _role: 'owner', id: 'o1', email: 'gabriel@lotlogicparking.com', name: 'Gabe', is_platform_admin: true, is_admin: true, email_verified: true, _ts: Date.now() };
   const authMe = as !== 'admin'
-    ? { type: 'partner', id: 'll', email: 'dana@example.com', company_name: 'LotLogic', display_name: 'LotLogic', is_admin: false, is_platform_admin: false, lots: [], properties: [],
+    ? { type: 'partner', id: 'll', email: as === 'bootman' ? null : 'dana@example.com', company_name: 'LotLogic', display_name: 'LotLogic', is_admin: false, is_platform_admin: false, lots: [], properties: [],
       member: { id: 'm1', name: 'Dana Reyes', role, properties: [], admin_names: [] } }
     : { type: 'owner', id: 'o1', email: 'gabriel@lotlogicparking.com', name: 'Gabe', is_admin: true, is_platform_admin: true, email_verified: true, lots: [], properties: [] };
   await page.addInitScript(([s, tab]) => {
