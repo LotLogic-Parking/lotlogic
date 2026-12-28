@@ -87,6 +87,11 @@ function world() {
       return ok({ me, placements: placements.slice().sort((a, b) => b.applied_at.localeCompare(a.applied_at)).map(row) });
     }
     if (route === 'properties') return ok({ properties: w.properties });
+    if (route === 'fee') {
+      const p = placements.find((x) => x.id === body.deployment_id)!;
+      p.fee_cents = body.amount_cents;
+      return ok({ fee_cents: p.fee_cents, message: `The pay QR now charges $${(p.fee_cents / 100).toFixed(2)}.` });
+    }
     if (route === 'strip-malls') return ok({ properties: w.properties.filter((p: any) => p.assigned !== false) });
     if (route === 'camera-pass') return no(503, 'cameras_not_set_up', "The cameras aren't connected yet.");
     if (route === 'agents') return w.admin ? ok({ agents: [], properties: w.properties }) : no(403, 'not_allowed', 'Managing agents is for LotLogic admins.');
@@ -243,6 +248,16 @@ test.describe('Enforcement tab for a LotLogic agent @desktop-only', () => {
     await expect(page.getByTestId('placement-row')).toHaveCount(4);
     await expect(page.getByTestId('boot-a-car')).toBeVisible();
     await expect(page.getByTestId('bootman-sign-out')).toBeVisible();
+    // He can change what the pay QR charges on his own boot (owner, 2026-12-28: "he needs to be able to change the amount").
+    await openRow(page, 'KMD4821');
+    await row(page, 'KMD4821').getByRole('button', { name: 'Show pay QR' }).click();
+    const qr = page.getByTestId('pay-qr');
+    await qr.getByRole('textbox').fill('150');
+    await qr.getByRole('button', { name: 'Update amount' }).click();
+    await expect(qr).toContainText('The pay QR now charges $150.00.');
+    await expect(qr).toContainText('Scan to pay $150');
+    expect(w.calls.find((c) => c.route === 'fee')?.body).toEqual({ deployment_id: 'd2', amount_cents: 15000 });
+    await qr.getByRole('button', { name: 'Close' }).click();
     await nav(page).filter({ hasText: 'Cameras' }).click();
     await expect(page.getByTestId('tow-cameras-page')).toContainText('Live camera feeds at your properties.');
     await expect(page.getByTestId('tow-cam-property')).toHaveText([/Mayfield Memorial Apartments/]);
