@@ -296,8 +296,8 @@ test.describe('Enforcement tab for a LotLogic agent @desktop-only', () => {
   test('a placement: each notice and the actions it offers', async ({ page }) => {
     const { install } = world(); await install(page); await signIn(page);
     const cases: Array<[string, string, string, string[], string]> = [
-      ['KMD4821', 'Waiting for payment', '$250.00 fee. The motorist pays on their phone by scanning your pay QR (Show pay QR), or pays you in cash (Take cash).',
-        ['Show pay QR', 'Dispatch tow', 'Take cash', 'Release without payment', 'Emergency release'], '03-placement-waiting-for-payment'],
+      ['KMD4821', 'Waiting for payment', '$250.00 fee. The motorist pays on their phone by scanning your pay QR (Show pay QR), or pays you: by card on Square (Charge card) or in cash (Take cash).',
+        ['Show pay QR', 'Dispatch tow', 'Charge card', 'Take cash', 'Release without payment', 'Emergency release'], '03-placement-waiting-for-payment'],
       ['MWE6012', 'Paid $250.00 at', `Take the boot off with its key at ${MAYFIELD}, then mark it removed.`, ['Mark removed'], '04-placement-paid'],
       ['TXL9034', 'Fee waived', `Take the boot off with its key at ${MAYFIELD}, then mark it removed.`, ['Mark removed'], '05-placement-waived'],
       ['ZRT5512', '', '', [], '07-placement-taken-off'],
@@ -511,7 +511,7 @@ test.describe('Enforcement tab for a LotLogic agent @desktop-only', () => {
     await expect(d.getByTestId('notice').first()).toContainText('Tow dispatched at');
     await expect(d.getByTestId('notice').first()).toContainText('Texted to N Style Towing LLC by Dana Reyes. Waiting for them to text back to confirm.');
     await expect(d.getByTestId('tow-call')).toHaveText("N Style Towing LLC's line: (704) 555-0100");
-    await expect(d.getByTestId('placement-actions').getByRole('button')).toHaveText(['Show pay QR', 'Take cash', 'Release without payment', 'Emergency release']);
+    await expect(d.getByTestId('placement-actions').getByRole('button')).toHaveText(['Show pay QR', 'Charge card', 'Take cash', 'Release without payment', 'Emergency release']);
     expect(w.calls.filter((c) => c.route === 'tow')).toHaveLength(2);
     expect(w.calls.filter((c) => c.route === 'tow').at(-1)!.body).toMatchObject({ deployment_id: 'd2' });
     await shot(page, '25-tow-dispatched');

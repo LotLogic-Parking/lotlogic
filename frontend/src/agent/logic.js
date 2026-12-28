@@ -142,7 +142,7 @@ export function placementNotices(p) {
   if (d) {
     const n = [{
       tone: 'on', title: 'Waiting for payment',
-      text: `${money(d.fee_cents)} fee. The motorist pays on their phone by scanning your pay QR (Show pay QR), or pays you in cash (Take cash).`,
+      text: `${money(d.fee_cents)} fee. The motorist pays on their phone by scanning your pay QR (Show pay QR), or pays you: by card on Square (Charge card) or in cash (Take cash).`,
     }];
     if (d.tow) n.unshift(towNotice(d.tow));
     return n;
@@ -162,6 +162,7 @@ export function placementActions(p) {
     { act: 'qr', label: 'Show pay QR', kind: 'primary' },
     // Dispatch tow (owner, 2026-12-24): any agent; gone once a tow is dispatched for this boot.
     ...(d.tow ? [] : [{ act: 'tow', label: 'Dispatch tow', kind: 'primary' }]),
+    { act: 'card', label: 'Charge card', kind: 'secondary' },
     { act: 'cash', label: 'Take cash', kind: 'secondary' },
     { act: 'waive', label: 'Release without payment', kind: 'secondary' },
     { act: 'emergency', label: 'Emergency release', kind: 'danger-ghost' },

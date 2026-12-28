@@ -5,30 +5,30 @@
 // 2026-12-24): every ?d= read and every checkout carries `plate`, checked against the placement.
 //   GET  /boot-pay?plate=ABC1234                  the placement on that plate: the one on the car now, else one taken off
 //                                                 in the last 6 h. -> what the pay page shows, with `id`
-//   GET  /boot-pay?d=<placement id>&plate=ABC1234 the same, by id: the page polls with it and Stripe sends the payer back
+//   GET  /boot-pay?d=<placement id>&plate=ABC1234 the same, by id: the page polls with it and Square sends the payer back
 //                                                 with it. The plate must match the placement's (404 plate_mismatch).
-//   POST /boot-pay  {d, plate, action:"checkout", agree:true, phone?, email?}   -> {checkout_url} (Stripe Checkout).
+//   POST /boot-pay  {d, plate, action:"checkout", agree:true, phone?, email?}   -> {checkout_url} (Square payment link).
 //                                                 agree = the motorist ticked the Terms and Services (_shared/release.ts
 //                                                 cardTermsText); refused without it. No name or signature.
-//   POST /boot-pay/stripe-webhook                 Stripe checkout.session.* and refund.* events (signature checked)
+//   POST /boot-pay/square-webhook                 Square payment.* and refund.* webhooks (signature checked)
 //   POST /boot-pay  {d, action:"dev_pay"}         test-only fake payment; refused on production
 // Paying moves the placement to release_authorized; the page then says an agent is on the way. A motorist who paid the
 // agent in cash sees it released (release_reason "cash"); checkout is refused once it is released.
-// Processing: the webhook is the main path. If a webhook is late or lost, the page's status poll asks Stripe for the
-// Checkout Session directly (at most every 15 s per placement), so a paid motorist is never stuck waiting on a webhook.
-// Refunds are issued in the Stripe Dashboard; the refund.* events record them.
-// Square was the processor until 2026-12-27 ("pivoting to stripe because square is done"); see _shared/stripe.ts for
-// the Square-named columns that now hold Stripe ids.
+// Processing: the webhook is the main path. If a webhook is late or lost, the page's status poll asks Square for the
+// order directly (at most every 15 s per placement), so a paid motorist is never stuck waiting on a webhook.
+// Refunds are issued in the Square dashboard; the refund.* webhooks record them.
 //
 // Edge secrets:
-//   STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET (_shared/stripe.ts)
-//   BOOT_PAY_PAGE_URL   where Stripe sends the payer back: https://boot-release.vercel.app
-import { admin, CORS, HttpError, json } from "../_shared/boot.ts";
-import { INTEGRATION_ID, isStripeSession, refundStatus, Stripe, stripeClient } from "../_shared/stripe.ts";
+//   SQUARE_ACCESS_TOKEN, SQUARE_LOCATION_ID, SQUARE_ENV (production|sandbox, default sandbox)
+//   SQUARE_WEBHOOK_SIGNATURE_KEY
+//   SQUARE_WEBHOOK_URL  the exact notification URL registered in Square (default: <SUPABASE_URL>/functions/v1/boot-pay/square-webhook)
+//   BOOT_PAY_PAGE_URL   where Square sends the payer back: https://boot-release.vercel.app
+import { admin, CORS, hmac, HttpError, json } from "../_shared/boot.ts";
 import { cardTermsText } from "../_shared/release.ts";
 import type { SupabaseClient } from "npm:@supabase/supabase-js@2.45.4";
 
 const PROD_REF = "nzdkoouoaedbbccraoti";
+const SQUARE_VERSION = "2025-01-23";
 const isProd = () => (Deno.env.get("SUPABASE_URL") ?? "").includes(PROD_REF);
 
 Deno.serve(async (req) => {
@@ -36,7 +36,7 @@ Deno.serve(async (req) => {
   const db = admin();
   const url = new URL(req.url);
   try {
-    if (url.pathname.endsWith("/stripe-webhook")) return await stripeWebhook(db, req);
+    if (url.pathname.endsWith("/square-webhook")) return await squareWebhook(db, req);
     if (req.method === "GET") return json(await view(db, await findPlacement(db, { d: url.searchParams.get("d"), plate: url.searchParams.get("plate") })));
     if (req.method !== "POST") throw new HttpError(405, "method_not_allowed");
     const body = await req.json().catch(() => ({}));
@@ -143,23 +143,57 @@ async function recordAgreement(db: SupabaseClient, dep: Record<string, any>, req
   });
 }
 
-function markPaid(db: SupabaseClient, sessionId: string, paymentIntent: string, amountCents: number) {
-  return db.rpc("boot_mark_paid", { p_order_id: sessionId, p_payment_id: paymentIntent, p_amount_cents: amountCents, p_fee_cents: null });
+function squareBase() {
+  return (Deno.env.get("SQUARE_ENV") ?? "sandbox") === "production"
+    ? "https://connect.squareup.com" : "https://connect.squareupsandbox.com";
 }
 
-const piId = (pi: string | Stripe.PaymentIntent | null) => (typeof pi === "string" ? pi : pi?.id ?? "");
+async function square(path: string, init: { method?: string; body?: unknown } = {}) {
+  const token = Deno.env.get("SQUARE_ACCESS_TOKEN");
+  if (!token) throw new HttpError(503, "payments_not_configured");
+  const res = await fetch(`${squareBase()}${path}`, {
+    method: init.method ?? "GET",
+    headers: { Authorization: `Bearer ${token}`, "Square-Version": SQUARE_VERSION, "Content-Type": "application/json" },
+    body: init.body ? JSON.stringify(init.body) : undefined,
+  });
+  const out = await res.json().catch(() => ({}));
+  if (!res.ok) console.error("square", init.method ?? "GET", path, res.status, JSON.stringify(out.errors ?? out));
+  return { ok: res.ok, status: res.status, out };
+}
 
-/** Fallback when a webhook is late: ask Stripe whether this placement's Checkout Session has been paid. */
+/** Square's processing fee in cents, once Square has computed it (it can arrive on a later payment.updated). */
+function processingFee(payment: any): number | null {
+  const fees = payment?.processing_fee;
+  if (!Array.isArray(fees) || !fees.length) return null;
+  return fees.reduce((n: number, f: any) => n + Number(f?.amount_money?.amount ?? 0), 0);
+}
+
+async function markPaid(db: SupabaseClient, payment: any) {
+  return db.rpc("boot_mark_paid", {
+    p_order_id: payment.order_id, p_payment_id: payment.id,
+    p_amount_cents: Number(payment.amount_money?.amount ?? 0), p_fee_cents: processingFee(payment),
+  });
+}
+
+/** Fallback when a webhook is late: ask Square whether this placement's order has been paid. */
 async function syncPayment(db: SupabaseClient, dep: Record<string, any>) {
   if (dep.last_payment_check_at && Date.now() - new Date(dep.last_payment_check_at).getTime() < 15_000) return null;
-  if (!Deno.env.get("STRIPE_SECRET_KEY") || !isStripeSession(dep.square_order_id)) return null;
+  if (!Deno.env.get("SQUARE_ACCESS_TOKEN") || String(dep.square_order_id).startsWith("dev-")) return null;
   await db.from("boot_deployments").update({ last_payment_check_at: new Date().toISOString() }).eq("id", dep.id);
-  const session = await stripeClient().checkout.sessions.retrieve(dep.square_order_id);
-  if (session.payment_status !== "paid") return null;
-  const { data, error } = await markPaid(db, session.id, piId(session.payment_intent), session.amount_total ?? 0);
-  if (error) { console.error("boot_mark_paid (sync)", error); return null; }
-  console.log("payment found by sync, not webhook", dep.id);
-  return data;
+  const o = await square(`/v2/orders/${encodeURIComponent(dep.square_order_id)}`);
+  const tenders: any[] = o.out?.order?.tenders ?? [];
+  for (const t of tenders) {
+    if (!t.payment_id) continue;
+    const p = await square(`/v2/payments/${encodeURIComponent(t.payment_id)}`);
+    const payment = p.out?.payment;
+    if (payment?.status === "COMPLETED" && payment.order_id === dep.square_order_id) {
+      const { data, error } = await markPaid(db, payment);
+      if (error) { console.error("boot_mark_paid (sync)", error); return null; }
+      console.log("payment found by sync, not webhook", dep.id);
+      return data;
+    }
+  }
+  return null;
 }
 
 async function checkout(db: SupabaseClient, body: Record<string, unknown>, req: Request) {
@@ -168,103 +202,96 @@ async function checkout(db: SupabaseClient, body: Record<string, unknown>, req: 
   if (dep.paid_at) throw new HttpError(409, "already_paid");
   if (body.agree !== true) throw new HttpError(409, "terms_required", "Tick the box to agree to the Terms and Services.");
   await recordAgreement(db, dep, req);
-  const stripe = stripeClient();
-  // The open session for this amount, if there is one (a motorist who backs out and taps Pay again gets the same one).
-  if (isStripeSession(dep.square_order_id) && dep.square_checkout_url) {
-    const prior = await stripe.checkout.sessions.retrieve(dep.square_order_id).catch(() => null);
-    if (prior?.status === "open" && prior.amount_total === dep.fee_cents) return { ok: true, checkout_url: prior.url };
-  }
+  if (dep.square_checkout_url) return { ok: true, checkout_url: dep.square_checkout_url };
 
+  const location = Deno.env.get("SQUARE_LOCATION_ID");
+  if (!Deno.env.get("SQUARE_ACCESS_TOKEN") || !location) throw new HttpError(503, "payments_not_configured");
   const phone = typeof body.phone === "string" ? body.phone.replace(/[^\d+]/g, "").slice(0, 16) : null;
   const email = typeof body.email === "string" && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(body.email) ? body.email.slice(0, 120) : null;
-  const pageUrl = (Deno.env.get("BOOT_PAY_PAGE_URL") ?? "https://boot-release.vercel.app").replace(/\/+$/, "");
-  const meta = { boot_deployment_id: dep.id, plate: maskPlate(dep.plate_text) };
-  let session: Stripe.Checkout.Session;
-  try {
-    session = await stripe.checkout.sessions.create({
-      mode: "payment",
-      line_items: [{
-        quantity: 1,
-        price_data: { currency: String(dep.currency ?? "usd").toLowerCase(), unit_amount: dep.fee_cents, product_data: { name: `Boot release (${maskPlate(dep.plate_text)})` } },
-      }],
-      success_url: `${pageUrl}/?d=${dep.id}&paid=1`,
-      cancel_url: `${pageUrl}/?d=${dep.id}`,
-      client_reference_id: dep.id,
-      customer_email: email ?? undefined,
-      metadata: meta,
-      payment_intent_data: { metadata: meta, description: `LotLogic boot release ${maskPlate(dep.plate_text)}` },
-      integration_identifier: INTEGRATION_ID,
-    } as Stripe.Checkout.SessionCreateParams, {
-      // The amount is in the key: an agent who changes it (boot-portal POST /fee) gets a new session, not the old one.
-      idempotencyKey: `boot-${dep.id}-${dep.fee_cents}-${Math.floor(Date.now() / 3_600_000)}`,
-    });
-  } catch (e) {
-    console.error("stripe checkout", e);
-    throw new HttpError(502, "payment_provider_error", "The payment page didn't open. Try again in a moment.");
-  }
+  const pageUrl = Deno.env.get("BOOT_PAY_PAGE_URL");
+
+  const res = await square("/v2/online-checkout/payment-links", {
+    method: "POST",
+    body: {
+      // The amount is in the key: an agent who changes it (boot-portal POST /fee) gets a new link, not the old one back.
+      idempotency_key: `boot-${dep.id}-${dep.fee_cents}`,
+      quick_pay: {
+        name: `Boot release (${maskPlate(dep.plate_text)})`,
+        price_money: { amount: dep.fee_cents, currency: dep.currency },
+        location_id: location,
+      },
+      checkout_options: {
+        redirect_url: pageUrl ? `${pageUrl}?d=${dep.id}&paid=1` : undefined,
+        accepted_payment_methods: { apple_pay: true, google_pay: true },
+        allow_tipping: false,
+        ask_for_shipping_address: false,
+      },
+      pre_populated_data: { buyer_phone_number: phone ?? undefined, buyer_email: email ?? undefined },
+      payment_note: `boot_deployment:${dep.id}`,
+    },
+  });
+  if (!res.ok || !res.out.payment_link) throw new HttpError(502, "payment_provider_error");
+  const link = res.out.payment_link;
   await db.from("boot_deployments").update({
-    square_order_id: session.id, square_checkout_url: session.url, square_payment_link_id: null, payer_phone: phone, payer_email: email,
+    square_payment_link_id: link.id, square_order_id: link.order_id, square_checkout_url: link.url,
+    payer_phone: phone, payer_email: email,
   }).eq("id", dep.id);
   await db.from("boot_events").insert({
     boot_id: dep.boot_id, deployment_id: dep.id, source: "web", transport: "web", action: "checkout_started",
-    details: { stripe_checkout_session: session.id },
+    details: { square_order_id: link.order_id },
   });
-  return { ok: true, checkout_url: session.url };
+  return { ok: true, checkout_url: link.url };
 }
 
-async function stripeWebhook(db: SupabaseClient, req: Request) {
+async function squareWebhook(db: SupabaseClient, req: Request) {
   const raw = await req.text();
-  const secret = Deno.env.get("STRIPE_WEBHOOK_SECRET");
-  if (!secret) return json({ ok: false, error: "webhook_not_configured" }, 503);
-  let evt: Stripe.Event;
-  try {
-    evt = await stripeClient().webhooks.constructEventAsync(raw, req.headers.get("stripe-signature") ?? "", secret, undefined,
-      Stripe.createSubtleCryptoProvider());
-  } catch {
-    return json({ ok: false, error: "bad_signature" }, 400);
-  }
+  const key = Deno.env.get("SQUARE_WEBHOOK_SIGNATURE_KEY");
+  const notifUrl = Deno.env.get("SQUARE_WEBHOOK_URL") ?? `${Deno.env.get("SUPABASE_URL")}/functions/v1/boot-pay/square-webhook`;
+  if (!key) return json({ ok: false, error: "webhook_not_configured" }, 503);
+  const given = req.headers.get("x-square-hmacsha256-signature") ?? "";
+  const expect = btoa(String.fromCharCode(...await hmac(new TextEncoder().encode(key), new TextEncoder().encode(notifUrl + raw))));
+  if (!timingSafe(given, expect)) return json({ ok: false, error: "bad_signature" }, 401);
 
-  if (evt.type === "checkout.session.completed" || evt.type === "checkout.session.async_payment_succeeded") {
-    const session = evt.data.object as Stripe.Checkout.Session;
-    if (session.payment_status !== "paid") return json({ ok: true, ignored: session.payment_status });
-    const depId = session.metadata?.boot_deployment_id ?? session.client_reference_id;
-    if (!depId) return json({ ok: true, ignored: "not_a_boot_session" });
-    // Normally the session is the placement's current one. If the agent changed the amount after the motorist opened
-    // the page, the placement no longer points at it: point it back so boot_mark_paid finds it (it refuses less than
-    // the fee).
-    const { data: dep } = await db.from("boot_deployments").select("id, square_order_id, paid_at").eq("id", depId).maybeSingle();
-    if (!dep) return json({ ok: true, ignored: "unknown_placement" });
-    if (dep.square_order_id !== session.id && !dep.paid_at) {
-      await db.from("boot_deployments").update({ square_order_id: session.id }).eq("id", dep.id).is("paid_at", null);
-    }
-    const { error } = await markPaid(db, session.id, piId(session.payment_intent), session.amount_total ?? 0);
-    if (error) {
-      // e.g. paid an older, lower amount: logged for a refund or follow-up; a retry would not change it.
-      console.error("boot_mark_paid", depId, session.id, error);
-      return json({ ok: true, error: "mark_paid_failed" });
-    }
+  const evt = JSON.parse(raw);
+  const type: string = evt?.type ?? "";
+  const obj = evt?.data?.object ?? {};
+
+  if (type.startsWith("payment.")) {
+    const payment = obj.payment;
+    if (!payment?.order_id || payment.status !== "COMPLETED") return json({ ok: true, ignored: payment?.status ?? true });
+    const { data: dep } = await db.from("boot_deployments").select("id").eq("square_order_id", payment.order_id).maybeSingle();
+    if (!dep) return json({ ok: true, ignored: "not_a_boot_order" });   // e.g. a plaza payment on the same Square account
+    const { error } = await markPaid(db, payment);
+    if (error) { console.error("boot_mark_paid", error); return json({ ok: false, error: "mark_paid_failed" }, 500); }
     return json({ ok: true });
   }
 
-  if (evt.type.startsWith("refund.")) {
-    const r = evt.data.object as Stripe.Refund;
-    const pi = piId(r.payment_intent as string | Stripe.PaymentIntent | null);
-    if (!r.id || !pi) return json({ ok: true, ignored: true });
+  if (type.startsWith("refund.")) {
+    const r = obj.refund;
+    if (!r?.id || !r?.payment_id) return json({ ok: true, ignored: true });
     const { data, error } = await db.rpc("boot_record_refund", {
-      p_refund_id: r.id, p_payment_id: pi, p_amount_cents: r.amount ?? 0, p_status: refundStatus(r.status), p_reason: r.reason ?? null,
+      p_refund_id: r.id, p_payment_id: r.payment_id, p_amount_cents: Number(r.amount_money?.amount ?? 0),
+      p_status: String(r.status ?? "PENDING"), p_reason: r.reason ?? null,
     });
     if (error) { console.error("boot_record_refund", error); return json({ ok: false, error: "refund_failed" }, 500); }
     return json({ ok: true, ignored: data ? undefined : "not_a_boot_payment" });
   }
 
-  return json({ ok: true, ignored: evt.type });
+  return json({ ok: true, ignored: type });
+}
+
+function timingSafe(a: string, b: string) {
+  if (a.length !== b.length) return false;
+  let d = 0;
+  for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return d === 0;
 }
 
 async function devPay(db: SupabaseClient, body: Record<string, unknown>) {
   if (isProd() || Deno.env.get("BOOT_DEV_PAY") !== "1") throw new HttpError(403, "not_available");
   const dep = await findPlacement(db, body);
   if (!["locking", "active"].includes(dep.status)) throw new HttpError(409, "nothing_to_pay");
-  const order = `dev-${dep.id}`;  // a fake order id (not cs_): syncPayment never asks Stripe about it
+  const order = `dev-${dep.id}`;
   await db.from("boot_deployments").update({ square_order_id: order }).eq("id", dep.id);
   const { error } = await db.rpc("boot_mark_paid", {
     p_order_id: order, p_payment_id: `dev-pay-${dep.id}`, p_amount_cents: dep.fee_cents, p_fee_cents: null,

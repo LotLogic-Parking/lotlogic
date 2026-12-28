@@ -169,7 +169,7 @@ export function placeLine(p) {
 export function paymentFlags(row) {
   const f = [];
   const p = row?.placement;
-  if (row?.not_in_square) f.push({ key: 'nosquare', label: 'Marked paid, not found in Stripe', tone: 'bad' });
+  if (row?.not_in_square) f.push({ key: 'nosquare', label: 'Marked paid, not found in Square', tone: 'bad' });
   if (row?.cash) f.push({ key: 'cash', label: `Cash${p?.cash_received_by ? ` to ${p.cash_received_by}` : ''}`, tone: 'muted' });
   // Paid the agent in cash, and a card checkout started earlier went through too: refund one.
   if (row?.square && p?.release_reason === 'cash' && row.square.status === 'COMPLETED') {
@@ -179,7 +179,7 @@ export function paymentFlags(row) {
   if (p && !p.gps) f.push({ key: 'nogps', label: 'No GPS', tone: 'warn' });
   if (p?.gps && p.geo && !p.geo.at_property) f.push({ key: 'off', label: 'Off property', tone: 'warn' });
   if (p?.property_mismatch) f.push({ key: 'mismatch', label: "GPS differs from the agent's property", tone: 'warn' });
-  if (row?.square && row.square.fee_cents == null) f.push({ key: 'nofee', label: 'Stripe fee not reported yet', tone: 'muted' });
+  if (row?.square && row.square.fee_cents == null) f.push({ key: 'nofee', label: 'Square fee not reported yet', tone: 'muted' });
   if (row?.square?.refunded_cents > 0) f.push({ key: 'refund', label: 'Refunded', tone: 'warn' });
   return f;
 }
