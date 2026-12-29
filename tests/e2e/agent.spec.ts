@@ -449,7 +449,7 @@ test.describe('Enforcement tab for a LotLogic agent @desktop-only', () => {
     // changing the amount (or the name) clears the motorist's signature
     await form.getByLabel('Cash you took').fill('200');
     await expect(form.getByTestId('sig-state')).toHaveText('Not signed');
-    await expect(form.getByTestId('cash-missing')).toHaveText("Still needed: the full fee ($250.00), the motorist's signature");
+    await expect(form.getByTestId('cash-missing')).toHaveText("Still needed: the motorist's signature");
     await expect(form.getByRole('button', { name: 'Record cash and release' })).toBeDisabled();
     await form.getByLabel('Cash you took').fill('250');
     await drawSignature(page);

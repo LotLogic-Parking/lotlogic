@@ -13,7 +13,8 @@ Deno.test("cashBody: refuses short, silly or missing amounts", () => {
   const code = (b: Record<string, unknown>) => {
     try { cashBody(b, 25000); return "ok"; } catch (e) { return (e as HttpError).code; }
   };
-  assertEquals(code({ ...ok, amount_cents: 20000 }), "amount_short");
+  assertEquals(code({ ...ok, amount_cents: 20000 }), "ok"); // less than the fee is allowed (owner, 2026-12-29)
+  assertEquals(code({ ...ok, amount_cents: 15000 }), "ok");
   assertEquals(code({ ...ok, amount_cents: 60000 }), "amount_too_high");
   assertEquals(code({ ...ok, amount_cents: 250.5 }), "amount_required");
   assertEquals(code({ ...ok, amount_cents: undefined }), "amount_required");
