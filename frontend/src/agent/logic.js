@@ -329,7 +329,6 @@ export function cashMissing(c, feeCents) {
   const m = [];
   const cents = dollarsToCents(c?.amount);
   if (cents == null || cents <= 0) m.push('the cash you took');
-  else if (typeof feeCents === 'number' && cents < feeCents) m.push(`the full fee (${money(feeCents)})`);
   if (String(c?.name || '').trim().length < 2) m.push("the motorist's printed name");
   if (!c?.signature) m.push("the motorist's signature");
   return m;

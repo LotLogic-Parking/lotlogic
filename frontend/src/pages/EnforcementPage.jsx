@@ -512,7 +512,7 @@ function CashForm({ dep, me, onDone, onCancel }) {
     <form className="enf-form" onSubmit={submit} data-testid="cash-form">
       <label className="pq-field"><span className="pq-label">Cash you took</span>
         <input value={c.amount} onChange={set('amount')} inputMode="decimal" autoComplete="off" className="enf-mono" />
-        <span className="enf-muted">Fee {money(dep?.fee_cents)}. Take the full fee; anything less is a waiver, which is dispatch's call.</span>
+        <span className="enf-muted">Fee {money(dep?.fee_cents)}. Enter what the motorist actually paid, even if it's less.</span>
       </label>
       <p className="enf-warn">Hand the phone to the motorist to read and sign.</p>
       <p className="enf-attest" data-testid="motorist-release">{text}</p>

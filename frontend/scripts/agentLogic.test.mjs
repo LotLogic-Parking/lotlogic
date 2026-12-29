@@ -216,7 +216,7 @@ test('cash: dollars to cents and what is missing', () => {
   assert.equal(dollarsToCents(''), null);
   assert.deepEqual(cashMissing({ amount: '', name: '', signature: null }, 25000),
     ['the cash you took', "the motorist's printed name", "the motorist's signature"]);
-  assert.deepEqual(cashMissing({ amount: '200', name: 'Jane Doe', signature: PNG }, 25000), ['the full fee ($250.00)']);
+  assert.deepEqual(cashMissing({ amount: '200', name: 'Jane Doe', signature: PNG }, 25000), []); // less than the fee is fine (owner, 2026-12-29)
   assert.deepEqual(cashMissing({ amount: '250.00', name: 'Jane Doe', signature: PNG }, 25000), []);
 });
 
