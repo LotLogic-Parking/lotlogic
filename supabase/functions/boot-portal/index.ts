@@ -94,6 +94,8 @@ const DASHBOARD_API = (Deno.env.get("LOTLOGIC_API_URL") ?? DEFAULT_DASHBOARD_API
 const PR_TOKEN = Deno.env.get("PLATE_RECOGNIZER_TOKEN") ?? "";
 /** Who did it, for the audit details: the admin's email when there is no member id to point at. */
 const by = (me: Me) => (me.lotlogic ? { admin_email: me.email } : {});
+/** The name part of cash_received_by_admin ("Name <email>"). */
+const adminName = (s: string) => s.replace(/\s*<[^>]*>\s*$/, "") || s;
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: CORS });
@@ -442,6 +444,8 @@ async function placementDetail(db: SupabaseClient, me: Me, id: string | null) {
   let cash_received_by_name: string | null = null;
   if (dep.cash_received_by) {
     cash_received_by_name = (await db.from("partner_members").select("name").eq("id", dep.cash_received_by).maybeSingle()).data?.name ?? null;
+  } else if (dep.cash_received_by_admin) {
+    cash_received_by_name = adminName(dep.cash_received_by_admin);
   }
   let property: string | null = null;
   let tow_company: string | null = null;
@@ -690,12 +694,11 @@ async function unlock(db: SupabaseClient, me: Me, body: Record<string, unknown>)
 async function cash(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
   const dep = await myPlacement(db, me, body.deployment_id);
   // The cash is recorded against the agent who holds it (boot_deployments.cash_received_by). A LotLogic admin on a
-  // dashboard session has no partner_members row of their own; their cash goes against the company's agent with
-  // their email (owner 2026-12-18: an admin who boots and takes cash is also an agent of the company).
+  // dashboard session goes against the company's agent with their email when there is one (owner 2026-12-18), and
+  // otherwise by name in cash_received_by_admin (owner 2026-12-30: anyone we give a login to can close a boot out).
   const takerId = me.member_id ?? await adminAgentId(db, me, dep.partner_id);
-  if (!takerId) {
-    throw new HttpError(403, "agent_only", "Cash is recorded against the agent who took it. Add yourself as an agent of the company with your email, or sign in as that agent.");
-  }
+  const adminTaker = takerId ? null : me.lotlogic ? `${me.name || me.email} <${me.email}>` : null;
+  if (!takerId && !adminTaker) throw new HttpError(403, "agent_only", "Sign in as an agent of the company to take cash.");
   openCheck(dep);
   if (dep.status === "release_authorized") {
     throw new HttpError(409, "already_released", `The boot on ${dep.plate_text} is already released (${dep.release_reason}). Don't take cash for it.`);
@@ -716,7 +719,7 @@ async function cash(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
     status: "release_authorized", release_reason: "cash", released_at: at.toISOString(), released_by: takerId,
     paid_at: at.toISOString(), paid_amount_cents: c.amountCents,
     lotlogic_share_cents: lotlogicShare, partner_share_cents: c.amountCents - lotlogicShare,
-    cash_received_by: takerId, cash_lat: lat, cash_lon: lon, cash_accuracy_m: acc,
+    cash_received_by: takerId, cash_received_by_admin: adminTaker, cash_lat: lat, cash_lon: lon, cash_accuracy_m: acc,
     motorist_release_name: c.name, motorist_release_signature_path: c.signaturePath, motorist_release_text: text,
     motorist_release_at: at.toISOString(), motorist_release_via: "agent",
   }).eq("id", dep.id).in("status", ["locking", "active"]).is("paid_at", null).select("id").maybeSingle();
@@ -1211,7 +1214,8 @@ async function payments(db: SupabaseClient, me: Me, url: URL) {
       refunded_amount_cents: d.refunded_amount_cents, refunds: refundsBy.get(d.id as string) ?? [],
       payer_phone: d.payer_phone, payer_email: d.payer_email, partner_paid_out_at: d.partner_paid_out_at,
       square_payment_id: d.square_payment_id, square_order_id: d.square_order_id,
-      cash_received_by: typeof d.cash_received_by === "string" ? memberBy.get(d.cash_received_by) ?? null : null,
+      cash_received_by: typeof d.cash_received_by === "string" ? memberBy.get(d.cash_received_by) ?? null
+        : typeof d.cash_received_by_admin === "string" ? adminName(d.cash_received_by_admin) : null,
       motorist_release_name: d.motorist_release_name ?? null,
     };
   };
