@@ -433,6 +433,22 @@ test.describe('Enforcement tab for a LotLogic agent @desktop-only', () => {
     expect(lock.plate_read).toBeUndefined();
   });
 
+  test('card: an amount below the fee can be signed and sent to Square', async ({ page }) => {
+    const { install } = world(); await install(page); await signIn(page);
+    await openRow(page, 'KMD4821');
+    const d = row(page, 'KMD4821').getByTestId('placement-detail');
+    await d.getByRole('button', { name: 'Charge card' }).click();
+    const form = d.getByTestId('card-form');
+    await expect(form.getByLabel('Amount to charge')).toHaveValue('250.00');
+    await form.getByLabel('Amount to charge').fill('150');
+    await form.getByLabel("Motorist's full name").fill('Jane Doe');
+    await expect(form.getByTestId('card-release')).toContainText('I, Jane Doe, paid $150.00 by card to Dana Reyes of LotLogic on ');
+    await drawSignature(page);
+    await expect(form.getByTestId('sig-state')).toHaveText('Signed');
+    await expect(form.getByTestId('card-missing')).toHaveText('');
+    await expect(form.getByRole('button', { name: 'Charge $150 on Square' })).toBeEnabled();
+  });
+
   test('cash: the motorist reads and signs the release; a short amount is refused; then mark removed', async ({ page }) => {
     const { w, install } = world(); await install(page); await signIn(page);
     await openRow(page, 'KMD4821');
