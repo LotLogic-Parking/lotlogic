@@ -759,6 +759,10 @@ function PlacementDetail({ placementId, admin, onChanged }) {
   const [d, setD] = React.useState(null);
   const [err, setErr] = React.useState('');
   const [mode, setMode] = React.useState(null);
+  const formRef = React.useRef(null);
+  React.useEffect(() => {
+    if (mode) formRef.current?.scrollIntoView?.({ block: 'start', behavior: 'smooth' });
+  }, [mode]);
   const [busy, setBusy] = React.useState(false);
   const [toast, setToast] = React.useState(null);     // {tone, text}
 
@@ -797,13 +801,16 @@ function PlacementDetail({ placementId, admin, onChanged }) {
           ))}
         </div>
       )}
-      {mode === 'tow' && <TowForm dep={dep} onDone={done} onCancel={() => setMode(null)} />}
-      {mode === 'removed' && <RemoveForm dep={dep} onDone={done} onCancel={() => setMode(null)} />}
-      {mode === 'waive' && <WaiveForm dep={dep} onDone={done} onCancel={() => setMode(null)} />}
-      {mode === 'emergency' && <EmergencyForm dep={dep} reasons={d.emergency_reasons} onDone={done} onCancel={() => setMode(null)} />}
-      {mode === 'cash' && <CashForm dep={dep} me={d.me} onDone={done} onCancel={() => setMode(null)} />}
-      {mode === 'qr' && <PayQrPanel dep={dep} onChanged={() => { load(); onChanged(); }} onClose={() => setMode(null)} />}
-      {mode === 'card' && <CardForm dep={dep} me={d.me} onDone={done} onCancel={() => setMode(null)} />}
+      {/* iPhone (owner, 2026-12-30): an opened form starts at the top of the screen, not below the fold. */}
+      <div ref={formRef} className="enf-modeform">
+        {mode === 'tow' && <TowForm dep={dep} onDone={done} onCancel={() => setMode(null)} />}
+        {mode === 'removed' && <RemoveForm dep={dep} onDone={done} onCancel={() => setMode(null)} />}
+        {mode === 'waive' && <WaiveForm dep={dep} onDone={done} onCancel={() => setMode(null)} />}
+        {mode === 'emergency' && <EmergencyForm dep={dep} reasons={d.emergency_reasons} onDone={done} onCancel={() => setMode(null)} />}
+        {mode === 'cash' && <CashForm dep={dep} me={d.me} onDone={done} onCancel={() => setMode(null)} />}
+        {mode === 'qr' && <PayQrPanel dep={dep} onChanged={() => { load(); onChanged(); }} onClose={() => setMode(null)} />}
+        {mode === 'card' && <CardForm dep={dep} me={d.me} onDone={done} onCancel={() => setMode(null)} />}
+      </div>
 
       <section className="enf-dep">
         <h4>{deploymentLabel(dep.status)}</h4>
