@@ -270,6 +270,10 @@ export const decideBootRequest = (id, body) => post(`/boot-approvals/${seg(id)}/
 export const listBootCandidates = (propertyId, hours) =>
   get(`/boot-approvals/candidates${query({ property_id: propertyId, hours })}`);
 
+/** GET /boot-approvals/plate-check?property_id=&plate= → `{plate, property_name, strip_mall, verdict, detail, suggestions?}`: the boot agent's curb check. */
+export const checkBootPlate = (propertyId, plate) =>
+  get(`/boot-approvals/plate-check${query({ property_id: propertyId, plate })}`);
+
 /** POST /boot-approvals `{property_id, plate, session_id?, reason, notes?, photo_keys}` → `201 {request}`. */
 export const createBootRequest = (body) => post('/boot-approvals', body);
 

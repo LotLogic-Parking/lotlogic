@@ -286,6 +286,74 @@ test.describe('Enforcement tab for a LotLogic agent @desktop-only', () => {
     await shot(page, '02-agent-properties');
   });
 
+  // Check a plate: scan it with the phone, and the backend says whether the car is registered at the property
+  // (GET /boot-approvals/plate-check). A covered car never offers the boot; an uncovered one opens Boot a car with
+  // the property, the photo and the read carried over.
+  test('check a plate: a scan reads the plate and answers; a covered car is DO NOT BOOT, an uncovered one goes on to Boot a car', async ({ page }) => {
+    const { w, install } = world(); await install(page); await signIn(page);
+    const checks: string[] = [];
+    const answers: Record<string, object> = {
+      PNX4821: { verdict: 'resident', detail: { unit: '4B', plate: 'PNX4821', vehicle: 'white Honda Civic', pass_kind: 'long-term' } },
+      HJK2207: { verdict: 'not_registered', detail: { plate: 'HJK2207' }, suggestions: [{ plate: 'HJK2287', status: 'active', active_now: true, unit: '2C', valid_until: null }] },
+      HJK2287: { verdict: 'guest', detail: { unit: '2C', plate: 'HJK2287', vehicle: '', hours_left: 6 } },
+    };
+    await page.route((u) => u.href.startsWith(`${API}/boot-approvals/plate-check`), (r: Route) => {
+      const q = new URL(r.request().url()).searchParams;
+      checks.push(`${q.get('property_id')}:${q.get('plate')}`);
+      const a = answers[String(q.get('plate'))] ?? { verdict: 'not_registered', detail: { plate: q.get('plate') } };
+      return r.fulfill({ status: 200, contentType: 'application/json',
+        body: JSON.stringify({ plate: q.get('plate'), property_id: 'p1', property_name: MAYFIELD, strip_mall: false, ...a }) });
+    });
+    await page.getByTestId('check-a-plate').click();
+    const flow = page.getByTestId('plate-check');
+    await expect(flow.getByLabel('Property')).toHaveValue('p1');               // the agent's only property
+    await expect(flow.getByTestId('check-scan')).toHaveAttribute('capture', 'environment');
+    await expect(flow.getByTestId('check-run')).toBeDisabled();
+    await shot(page, '33-check-a-plate');
+
+    // a car with a parking pass
+    w.read = { plate: 'PNX4821', state: 'NC', score: 0.93, make: 'Honda', model: 'Civic', color: 'White' };
+    await flow.getByTestId('check-scan').setInputFiles({ name: 'plate.jpg', ...jpg });
+    const verdict = flow.getByTestId('check-verdict');
+    await expect(verdict).toHaveAttribute('data-verdict', 'resident');
+    await expect(verdict).toContainText('DO NOT BOOT');
+    await expect(verdict).toContainText('Parking pass · Unit 4B');
+    await expect(verdict).toContainText('Car on the parking pass: white Honda Civic');
+    await expect(flow.getByTestId('check-plate')).toHaveValue('PNX4821');
+    await expect(flow.getByTestId('check-scan-note')).toContainText('Read from the photo: White Honda Civic.');
+    await expect(flow.getByTestId('check-boot')).toHaveCount(0);
+    await shot(page, '34-check-do-not-boot');
+
+    // the next car: no parking pass, and a near miss on file is one tap away
+    w.read = { plate: 'HJK2207', state: 'SC', score: 0.9, make: 'Kia', model: 'Soul', color: 'Blue' };
+    await flow.getByTestId('check-scan').setInputFiles({ name: 'plate.jpg', ...jpg });
+    await expect(verdict).toHaveAttribute('data-verdict', 'not_registered');
+    await expect(verdict).toContainText('NO PARKING PASS');
+    await expect(verdict).toContainText(`No parking pass or hold at ${MAYFIELD}`);
+    await expect(flow.getByTestId('check-suggestions')).toContainText('HJK2287 · Parking pass · Unit 2C');
+    await shot(page, '35-check-no-parking-pass');
+    await flow.getByRole('button', { name: 'Check plate HJK2287' }).click();
+    await expect(verdict).toHaveAttribute('data-verdict', 'guest');
+    await expect(flow.getByTestId('check-boot')).toHaveCount(0);
+
+    // editing the plate clears the answer; checking the plate as read offers the boot
+    await flow.getByTestId('check-plate').fill('hjk-2207');
+    await expect(verdict).toHaveCount(0);
+    await flow.getByTestId('check-run').click();
+    await expect(verdict).toContainText('NO PARKING PASS');
+    expect(checks).toEqual(['p1:PNX4821', 'p1:HJK2207', 'p1:HJK2287', 'p1:HJK2207']);
+    await flow.getByTestId('check-boot').click();
+
+    // Boot a car opens with the property, the plate photo and the read already in: only the boot photo is left
+    const form = page.getByTestId('place-form');
+    await expect(form.getByLabel('Property', { exact: true })).toHaveValue('p1');
+    await expect(form.getByLabel('Plate', { exact: true })).toHaveValue('HJK2207');
+    await expect(form.getByLabel('State')).toHaveValue('SC');
+    await expect(form.getByTestId('place-plate-read')).toContainText('Read from the photo: Blue Kia Soul');
+    await expect(form.getByTestId('place-missing')).toHaveText('Still needed: photo of the boot on the car');
+    await shot(page, '36-check-to-boot-a-car');
+  });
+
   test('no live property at all: the agent is told so', async ({ page }) => {
     const { w, install } = world(); w.properties = []; await install(page);
     await signIn(page);
