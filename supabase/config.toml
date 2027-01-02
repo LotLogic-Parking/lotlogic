@@ -74,3 +74,8 @@ verify_jwt = false
 
 [functions.admin-ops]
 verify_jwt = false
+
+# office-cameras: the camera runner POSTs motion pictures with its own HMAC signature (no JWT);
+# the office routes check the dashboard token against the backend themselves.
+[functions.office-cameras]
+verify_jwt = false
