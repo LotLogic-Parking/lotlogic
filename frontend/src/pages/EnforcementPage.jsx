@@ -16,6 +16,7 @@ import { memberPhone } from '../lib/partnerTeam.js';
 import { telHref } from '../lib/permitsQueue.js';
 import { PauseIcon } from './office/PauseBanners.jsx';
 import BootRequestsSection from './enforcement/BootRequestsSection.jsx';
+import PlateCheck from './enforcement/PlateCheck.jsx';
 import { lazyPage } from '../lib/lazyPage.js';
 import { loadCameras } from '../lib/cameras.js';
 
@@ -891,7 +892,7 @@ function PaymentsLog() {
   const since = d?.since ? new Date(d.since).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'America/New_York' }) : '';
   const rows = (d?.rows || [])
     .filter(r => showNoMoney || !isNoMoney(r))
-    .filter(r => filter === 'all' || (filter === 'cash' ? r.cash : !!r.square))
+    .filter(r => filter === 'all' || (filter === 'cash' ? r.cash : !!r.square || !!r.reported_card))
     .sort((a, b) => rowTime(b) - rowTime(a));
   const tile = (id, label, cents, n) => (
     <button type="button" className="ls-tile" onClick={() => setFilter(id)} aria-pressed={filter === id}
@@ -1168,6 +1169,7 @@ export default function EnforcementPage({ agent = false, bootsOnly = false, onLo
             {placements === null && !err && <p className="ls-note">Loading the boots on cars…</p>}
             {placements && (
               <>
+                <PlateCheck properties={bootsOnly ? myLots(properties) : (properties || [])} />
                 <div className="enf-actions">
                   <button type="button" className="pq-btn pq-btn--primary" data-testid="boot-a-car" onClick={() => { setPlacing(true); window.scrollTo(0, 0); }}>Boot a car</button>
                 </div>

@@ -504,3 +504,48 @@ export function lockBody(f, signaturePath, pos = {}) {
 export function emergencyReady(e) {
   return !!e?.reason && String(e?.explanation || '').trim().length >= EMERGENCY_MIN_CHARS;
 }
+
+// ── Check a plate (boot-portal plate-check) ─────────────────────
+// Owner, 2027-01-02: drivers at apartments see at once who is a resident and who is a visitor, and "most importantly
+// are they in violation or no and what is it". "Resident" / "Visitor" are the owner's words for this screen.
+const clockOf = (iso) => {
+  const d = new Date(iso || '');
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleString('en-US', { timeZone: 'America/New_York', weekday: 'short', hour: 'numeric', minute: '2-digit' });
+};
+
+/** The answer a driver reads first: {violation, title, reason}, from a plate-check response. */
+export function plateVerdictView(r) {
+  if (!r?.verdict) return null;
+  const v = r.verdict;
+  const res = (r.residents || []).find(x => x.id === v.resident_id);
+  const vis = (r.visitors || []).find(x => x.id === v.visitor_id);
+  const prop = r.property?.name || 'this property';
+  const unit = (u) => (u ? `Unit ${u}` : 'no unit given');
+  const map = {
+    resident: ['Resident', `${unit(res?.unit)}. Approved parking pass.`],
+    resident_pending: ['Resident', `${unit(res?.unit)}. Registered, waiting for the office to approve. Don't boot.`],
+    visitor: ['Visitor', `Parking pass${vis?.host_unit ? ` from Unit ${vis.host_unit}` : ''} until ${clockOf(vis?.valid_until)}.`],
+    do_not_tow: ['Do not tow', `On ${prop}'s do-not-tow list.`],
+    hold: ['On hold', 'The office put this car on hold. Don\'t boot.'],
+    tow_requested: ['Violation', 'The office asked for this car to be towed.'],
+    visitor_ended: ['Violation', `Visitor parking pass ended ${clockOf(vis?.ended_at)}${vis?.host_unit ? ` (Unit ${vis.host_unit})` : ''}.`],
+    resident_rejected: ['Violation', `Resident registration was not approved${res?.reject_reason ? `: ${res.reject_reason}` : ''}.`],
+    no_pass: ['Violation', `No parking pass at ${prop}.`],
+  };
+  const [title, reason] = map[v.code] || ['Violation', `No parking pass at ${prop}.`];
+  return { violation: !!v.violation, title, reason };
+}
+
+/** The lines under the verdict: what else the driver should know before booting. */
+export function plateCheckNotes(r) {
+  const out = [];
+  if (r?.paused) out.push(`Enforcement is paused here until ${clockOf(r.paused.ends_at)}. Don't boot.`);
+  if (r?.open_boot) out.push(`Already booted${r.open_boot.boot_number ? ` (boot No. ${r.open_boot.boot_number})` : ''}${r.open_boot.property ? ` at ${r.open_boot.property}` : ''}.`);
+  for (const e of r?.elsewhere || []) {
+    out.push(e.kind === 'resident'
+      ? `Also a resident at ${e.property}${e.unit ? ` (Unit ${e.unit})` : ''}. That doesn't cover ${r.property?.name || 'this property'}.`
+      : `Has a visitor parking pass at ${e.property} until ${clockOf(e.valid_until)}. That doesn't cover ${r.property?.name || 'this property'}.`);
+  }
+  return out;
+}

@@ -267,3 +267,19 @@ test('bootOffMissing / bootOffBody: card or cash, an amount above $0, then the r
   const b = bootOffBody({ method: 'card', collected: '150', time: '16:12', tow: 'no', note: '' }, new Date('2027-01-02T21:30:00Z'));
   assert.equal(b.method, 'card'); assert.equal(b.collected_cents, 15000); assert.equal(b.tow_dispatched, false);
 });
+
+test('plateVerdictView: the verdict first, with the reason', async () => {
+  const { plateVerdictView, plateCheckNotes } = await import('../src/agent/logic.js');
+  const base = { property: { name: 'Kingspark Flats' }, residents: [], visitors: [] };
+  assert.deepEqual(plateVerdictView({ ...base, verdict: { violation: true, code: 'no_pass' } }),
+    { violation: true, title: 'Violation', reason: 'No parking pass at Kingspark Flats.' });
+  assert.deepEqual(plateVerdictView({ ...base, residents: [{ id: 'r1', unit: '4916' }], verdict: { violation: false, code: 'resident', resident_id: 'r1' } }),
+    { violation: false, title: 'Resident', reason: 'Unit 4916. Approved parking pass.' });
+  const vis = plateVerdictView({ ...base, visitors: [{ id: 'v1', host_unit: '12', valid_until: '2027-01-03T02:12:00Z' }], verdict: { violation: false, code: 'visitor', visitor_id: 'v1' } });
+  assert.equal(vis.title, 'Visitor');
+  assert.match(vis.reason, /^Parking pass from Unit 12 until Sat 9:12 PM\.$/);
+  assert.match(plateVerdictView({ ...base, visitors: [{ id: 'v1', ended_at: '2027-01-02T20:10:00Z' }], verdict: { violation: true, code: 'visitor_ended', visitor_id: 'v1' } }).reason,
+    /^Visitor parking pass ended Sat 3:10 PM\.$/);
+  assert.deepEqual(plateCheckNotes({ ...base, open_boot: { boot_number: '4', property: 'Kingspark Flats' }, elsewhere: [{ kind: 'resident', property: 'The Volaire', unit: '2' }] }),
+    ['Already booted (boot No. 4) at Kingspark Flats.', "Also a resident at The Volaire (Unit 2). That doesn't cover Kingspark Flats."]);
+});

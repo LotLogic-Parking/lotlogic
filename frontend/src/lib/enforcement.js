@@ -170,6 +170,9 @@ export function paymentFlags(row) {
   const f = [];
   const p = row?.placement;
   if (row?.not_in_square) f.push({ key: 'nosquare', label: 'Marked paid, not found in Square', tone: 'bad' });
+  // Boot off (owner, 2027-01-02): a card the agent ran on the Square app directly and reported; its Square charge is
+  // listed on its own (it carries no boot id), and the Card total already counts it.
+  if (row?.reported_card) f.push({ key: 'reported', label: 'Card, reported by the agent', tone: 'muted' });
   if (row?.cash) f.push({ key: 'cash', label: `Cash${p?.cash_received_by ? ` to ${p.cash_received_by}` : ''}`, tone: 'muted' });
   // Paid the agent in cash, and a card checkout started earlier went through too: refund one.
   if (row?.square && p?.release_reason === 'cash' && row.square.status === 'COMPLETED') {

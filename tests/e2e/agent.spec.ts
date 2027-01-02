@@ -87,6 +87,13 @@ function world() {
       return ok({ me, placements: placements.slice().sort((a, b) => b.applied_at.localeCompare(a.applied_at)).map(row) });
     }
     if (route === 'properties') return ok({ properties: w.properties });
+    if (route === 'plate-check') {
+      const plate = q.get('plate');
+      const property = { id: q.get('property_id'), name: MAYFIELD };
+      if (plate === 'RES100') return ok({ plate, property, verdict: { violation: false, code: 'resident', resident_id: 'r1' }, paused: null, open_boot: null, elsewhere: [], visitors: [],
+        residents: [{ id: 'r1', live: 'approved', status: 'approved', unit: '4916', name: 'Maria Lopez', vehicle: 'Black Honda Civic', plate: 'RES100', phone: '+17045550111' }] });
+      return ok({ plate, property, verdict: { violation: true, code: 'no_pass' }, paused: null, open_boot: null, elsewhere: [], residents: [], visitors: [] });
+    }
     if (route === 'strip-malls') return ok({ properties: w.properties.filter((p: any) => p.assigned !== false) });
     if (route === 'camera-pass') return no(503, 'cameras_not_set_up', "The cameras aren't connected yet.");
     if (route === 'agents') return w.admin ? ok({ agents: [], properties: w.properties }) : no(403, 'not_allowed', 'Managing agents is for LotLogic admins.');
@@ -439,6 +446,24 @@ test.describe('Enforcement tab for a LotLogic agent @desktop-only', () => {
     const lock = w.calls.filter((c) => c.route === 'lock').at(-1)!.body;
     expect(lock.plate_text).toBe('TST900');
     expect(lock.plate_read).toBeUndefined();
+  });
+
+  test('check a plate: a resident is not a violation; no parking pass is', async ({ page }) => {
+    const { w, install } = world(); await install(page); await signIn(page);
+    const pc = page.getByTestId('plate-check');
+    await pc.getByLabel('Plate', { exact: true }).fill('res100');
+    await pc.getByRole('button', { name: 'Check' }).click();
+    const v = pc.getByTestId('plate-check-verdict');
+    await expect(v).toContainText('Resident: not a violation');
+    await expect(v).toContainText('Unit 4916. Approved parking pass.');
+    await expect(pc.getByTestId('plate-check-pass')).toContainText('Maria Lopez');
+    await expect(pc.getByTestId('plate-check-pass')).toContainText('Black Honda Civic');
+    expect(w.calls.filter((c) => c.route === 'plate-check')).toHaveLength(1);
+    await pc.getByLabel('Plate', { exact: true }).fill('ZZZ999');
+    await pc.getByRole('button', { name: 'Check' }).click();
+    await expect(v).toContainText('Violation');
+    await expect(v).toContainText('No parking pass at ' + MAYFIELD + '.');
+    await shot(page, '40-plate-check');
   });
 
   test('boot off: card or cash and what they paid, no motorist signature; one step takes it off', async ({ page }) => {

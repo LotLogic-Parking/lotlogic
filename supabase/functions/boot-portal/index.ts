@@ -70,6 +70,7 @@ import { attestation, bootNumber, OPEN, openCheck, removeCheck } from "./keyed.t
 import { cashBody } from "./cash.ts";
 import { bootOffBody, bootOffLine, removalBody, removalLine } from "./removal.ts";
 import { ETA_TOKEN_TTL_MS, etaMinutes, newEtaToken, sendSms, towCancelText, towRef, towState, towText, validLatLon, usPhone } from "./tow.ts";
+import { plateCheck } from "./plate_check.ts";
 import { cardBody, checkCardPayment, feeAmount, paymentIdFromOrder, unclaimedCardPayments } from "./card.ts";
 import { adminEmails, adminFromAuthMe, DEFAULT_DASHBOARD_API, looksLikeJwt, memberFromAuthMe } from "./admin.ts";
 import { addAgent, isLotLogicAgent, listAgents, removeAgent, resendAgent, supabaseStore, type TeamCall } from "./agents.ts";
@@ -119,6 +120,13 @@ Deno.serve(async (req) => {
       if (route === "do-not-tow") return json(await listDoNotTow(db, me, url.searchParams.get("property_id")));
       if (route === "card-recent") return json(await cardRecent(db, me));
       if (route === "strip-malls") return json(await listStripMalls(db, me));
+      if (route === "plate-check") {
+        const [props, pauses] = await Promise.all([listProperties(db, me), readPauses(db, new Date())]);
+        return json(await plateCheck(db, {
+          plate: url.searchParams.get("plate"), propertyId: url.searchParams.get("property_id"), now: new Date(),
+          myProperties: props.properties, pauses: pauses.ok ? pauses.active : null,
+        }));
+      }
     }
     if (req.method === "POST") {
       const body = await req.json().catch(() => ({}));
