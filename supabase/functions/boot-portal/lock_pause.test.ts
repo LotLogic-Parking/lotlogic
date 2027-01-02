@@ -267,7 +267,9 @@ Deno.test("routes: unlock (waive), cash, removed and emergency call the function
   }
   const checking = [...fns].filter(([, body]) => PAUSE_CALL.test(body)).map(([name]) => name);
   assertEquals(checking, ["lock"]);
-  // Outside the functions, the router reads pauses only to annotate GET /properties.
+  // Outside the functions, the router reads pauses only to annotate GET /properties, and for GET /plate-check to say
+  // "paused" next to the verdict (it refuses nothing; owner, 2027-01-02).
   const router = SRC.slice(SRC.indexOf("Deno.serve("), SRC.indexOf("\n});\n", SRC.indexOf("Deno.serve(")));
-  assertEquals(router.split("\n").filter((l) => PAUSE_CALL.test(l)).map((l) => l.trim().split(")")[0]), ['if (route === "properties"']);
+  assertEquals(router.split("\n").filter((l) => PAUSE_CALL.test(l)).map((l) => l.trim().split(")")[0]),
+    ['if (route === "properties"', 'const [props, pauses] = await Promise.all([listProperties(db, me']);
 });

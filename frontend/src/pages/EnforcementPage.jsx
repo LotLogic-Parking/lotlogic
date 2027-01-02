@@ -16,6 +16,7 @@ import { memberPhone } from '../lib/partnerTeam.js';
 import { telHref } from '../lib/permitsQueue.js';
 import { PauseIcon } from './office/PauseBanners.jsx';
 import BootRequestsSection from './enforcement/BootRequestsSection.jsx';
+import PlateCheck from './enforcement/PlateCheck.jsx';
 import { lazyPage } from '../lib/lazyPage.js';
 import { loadCameras } from '../lib/cameras.js';
 
@@ -1281,6 +1282,7 @@ export default function EnforcementPage({ agent = false, bootsOnly = false, onLo
             {placements === null && !err && <p className="ls-note">Loading the boots on cars…</p>}
             {placements && (
               <>
+                <PlateCheck properties={bootsOnly ? myLots(properties) : (properties || [])} />
                 <div className="enf-actions">
                   <button type="button" className="pq-btn pq-btn--primary" data-testid="boot-a-car" onClick={() => { setPlacing(true); window.scrollTo(0, 0); }}>Boot a car</button>
                 </div>
