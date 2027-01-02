@@ -17,6 +17,8 @@ import { ApartmentPermits } from '../ApartmentPermits.jsx';
 import { Tag } from '../permits/parts.jsx';
 import { FindBar } from './FindBar.jsx';
 import { GivePassSheet } from './passes/PassSheets.jsx';
+import { OfficeCameraSheet } from './OfficeCameraSheet.jsx';
+import { officeCameras } from '../../lib/cameras.js';
 
 // ── Today: the leasing office's home screen ───────────────────
 //
@@ -151,6 +153,9 @@ export default function OfficeToday({
   // null | {req, decision}
   const [decide, setDecide] = useState(null);
   const [bootNote, setBootNote] = useState('');
+  // The property's own pan/tilt cameras (e.g. "Dumpster"): a button each, next to Pause enforcement.
+  const [ptzCams, setPtzCams] = useState([]);
+  const [camSheet, setCamSheet] = useState(null);
   const [openViewer, viewer] = usePhotoViewer();
   // The pause sheets render into the app root, as ApartmentPermits' do: the
   // page wrappers keep an entrance-animation transform, which would anchor a
@@ -202,6 +207,13 @@ export default function OfficeToday({
     day?.loadBoots?.();
   }, [day]);
   const onDecisionGone = useCallback((note) => { setDecide(null); setBootNote(note || ''); day?.loadBoots?.(); }, [day]);
+
+  useEffect(() => {
+    let live = true;
+    setPtzCams([]);
+    officeCameras(propertyId).then(c => { if (live) setPtzCams(c); });
+    return () => { live = false; };
+  }, [propertyId]);
 
   // The go-live date (the summary's, else the property's): once per property.
   useEffect(() => {
@@ -286,6 +298,11 @@ export default function OfficeToday({
             Pause enforcement
           </button>
         )}
+        {ptzCams.map(cam => (
+          <button key={cam.id} type="button" className="pq-btn ot-action" aria-haspopup="dialog" data-testid="ot-camera" onClick={() => setCamSheet(cam)}>
+            {cam.name}
+          </button>
+        ))}
       </div>
 
       {open > 0 && (
@@ -319,6 +336,9 @@ export default function OfficeToday({
       )}
       {pauseSheet?.kind === 'stop' && overlay(
         <PauseStopSheet property={property} banner={pauseSheet.banner} onClose={() => setPauseSheet(null)} onDone={onPauseDone} />,
+      )}
+      {camSheet && overlay(
+        <OfficeCameraSheet property={property} title={camSheet.name} onClose={() => setCamSheet(null)} />,
       )}
       {give && overlay(
         <GivePassSheet

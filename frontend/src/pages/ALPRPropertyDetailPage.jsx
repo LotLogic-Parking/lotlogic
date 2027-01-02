@@ -60,6 +60,8 @@ const PassesTab = lazyPage(() => import('./lot/PassesTab.jsx'));
 const BootRequestsSection = lazyPage(() => import('./enforcement/BootRequestsSection.jsx'));
 // LotLogic's screen only, for its camera admins: the property's PTZ live view (More → Live cameras).
 const LiveCameras = lazyPage(() => import('./LiveCameras.jsx'));
+// The property's dumpster-camera motion recordings, under its live cameras (CameraMotion.jsx).
+const CameraMotion = lazyPage(() => import('./CameraMotion.jsx').then(m => ({ default: m.CameraMotion })));
 
 // Swipeable fullscreen carousel for the matched-vehicle snapshots on
 // No Registration Evidence Package cards. On phones the inline 2-up grid
@@ -1569,6 +1571,7 @@ export function ALPRPropertyDetailPage({
         <ErrorBoundary label="live cameras">
           <React.Suspense fallback={<SkeletonCards />}>
             <LiveCameras propertyId={propertyId} />
+            <CameraMotion propertyId={propertyId} />
           </React.Suspense>
         </ErrorBoundary>
       ) : null;
