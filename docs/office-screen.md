@@ -2,7 +2,7 @@
 
 **Read this before changing what a property manager sees in `/app`.** It says
 who the office screen is for, which code decides it, and why it looks the way
-it does. Last changed 2026-11-30 (office dashboard redesign and boot requests). The same write-up, with comments,
+it does. Last changed 2027-01-02 (a strip mall's office gets Cameras | Boots). The same write-up, with comments,
 is at <https://claude.ai/artifact/TcavLLM82kDvUqWJfpe7qm>.
 
 ## Who sees it
@@ -30,6 +30,31 @@ never get the office screen: they get the simplified property page (header, one 
 list, three tabs). Platform admins got that page for a few hours on 2026-11-30 and now get LotLogic's
 screen above (Gabe: "I want the office redesign for our side as well"). The full role table is in
 [`property-page.md`](./property-page.md). The office's own screen did not change with either.
+
+## A strip mall's office: Cameras | Boots (2027-01-02)
+
+A strip mall (`properties.is_strip_mall`, set by a LotLogic admin in Admin → Properties) takes no parking
+passes, so its office does not get Today | On Property. It gets `src/pages/office/StripMallPage.jsx`
+(owner, 2027-01-02: "a management page for strip mall owners where they can see their cameras and the
+recordings of the cameras that record, they should also be able to see boots placed on those properties").
+`ALPRPropertiesPage` opens it when the login is an office (`officeMode`) and `/auth/me` says the property is a
+strip mall (`stripMallOffice`, `src/lib/stripMall.js`). LotLogic's admins and the tow company keep their own
+property pages.
+
+- **Cameras**: the live view and pan/tilt of each of the property's cameras (`LiveCameras` on a pass that
+  opens only this property's cameras), then **Recordings** (`CameraMotion`): the one-minute clips of the
+  cameras the runner records (today the ones named Dumpster), by day, 60 at a time with "Show earlier
+  recordings", each saying which camera it came from when more than one records. Kept 30 days.
+- **Boots**: every boot LotLogic placed on the lot, newest first, by day: the plate, the vehicle, when it
+  was booted, the boot number if the agent typed one, the agent's two photos, and whether it is *On the car*,
+  *Cleared to come off* (released, waiting for the agent) or *Removed* with its time. The switch counts the
+  boots still on cars. Cancelled placements are not shown. **No fee, no amount, and not how a boot was
+  released**: the function never reads a money column (`supabase/functions/office-cameras/boots.ts`).
+- Everything comes from the `office-cameras` edge function (`GET cameras | pass | motion | boots`), which
+  checks the caller against the backend's `/auth/me`: an active member of that property's office, any role, or
+  a LotLogic admin. It is **deployed by hand** (`supabase functions deploy office-cameras`).
+- A strip mall's owner gets a login the way any office does: a LotLogic admin invites them to the
+  property's team (Account → the property's Team, `POST /properties/{id}/members/invite`).
 
 ## What the office gets
 

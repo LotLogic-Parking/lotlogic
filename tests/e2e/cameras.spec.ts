@@ -64,6 +64,8 @@ function markStripMall(world: World, on = true) {
   for (const p of world.allProperties) if (p.id === MAYFIELD.id) p.is_strip_mall = on;
   for (const r of (world.tables.properties ?? []) as Array<Record<string, unknown>>) if (r.id === MAYFIELD.id) r.is_strip_mall = on;
   for (const r of world.boots.properties) if (r.id === MAYFIELD.id) r.is_strip_mall = on;
+  // /auth/me says it too (services/auth_me.py), and the property page lays that row over the table's.
+  for (const r of (world.authMe.properties ?? []) as Array<Record<string, unknown>>) if (r.id === MAYFIELD.id) r.is_strip_mall = on;
 }
 
 /** Signs in as `who` with the cameras connected (or not), fakes the runner, opens `path`. Mayfield is a strip mall unless `mall: false`. */

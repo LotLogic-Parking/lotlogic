@@ -31,15 +31,16 @@ export async function officePass(sub: string, propertyIds: string[], env: { url?
 
 /**
  * The property in `/auth/me` this account may open cameras at, or null. A property office account (owner) whose
- * properties list it, any role, or a LotLogic platform admin.
+ * properties list it as an active member, any role, or a LotLogic platform admin.
  */
 export function officeProperty(me: unknown, propertyId: unknown): { id: string; name: string | null } | null {
   if (typeof propertyId !== "string" || !UUID.test(propertyId) || !me || typeof me !== "object") return null;
   const m = me as Record<string, unknown>;
   const props = Array.isArray(m.properties) ? m.properties as Array<Record<string, unknown>> : [];
   const p = props.find((x) => x && String(x.id).toLowerCase() === propertyId.toLowerCase());
-  if (p && (m.type === "owner" || m.is_platform_admin === true)) return { id: propertyId.toLowerCase(), name: (p.name as string) ?? null };
-  if (m.is_platform_admin === true) return { id: propertyId.toLowerCase(), name: null };
+  if (m.is_platform_admin === true) return { id: propertyId.toLowerCase(), name: (p?.name as string) ?? null };
+  // /auth/me also lists a property the account has only asked to join (member_status "pending"): not in yet.
+  if (p && m.type === "owner" && (p.member_status ?? "active") === "active") return { id: propertyId.toLowerCase(), name: (p.name as string) ?? null };
   return null;
 }
 

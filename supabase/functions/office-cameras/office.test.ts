@@ -28,6 +28,8 @@ Deno.test("only an office whose /auth/me lists the property, or a platform admin
   const office = { type: "owner", is_platform_admin: false, properties: [{ id: P, name: "Norman Lofts", role: "admin" }] };
   assertEquals(officeProperty(office, P), { id: P, name: "Norman Lofts" });
   assertEquals(officeProperty({ ...office, properties: [{ id: P, role: "viewer" }] }, P)?.id, P);
+  assertEquals(officeProperty({ ...office, properties: [{ id: P, role: "viewer", member_status: "active" }] }, P)?.id, P);
+  assertEquals(officeProperty({ ...office, properties: [{ id: P, role: "viewer", member_status: "pending" }] }, P), null); // asked to join, not in
   assertEquals(officeProperty(office, OTHER), null);
   assertEquals(officeProperty(office, "not-a-uuid"), null);
   assertEquals(officeProperty({ type: "partner", properties: [{ id: P }] }, P), null); // a tow company: no

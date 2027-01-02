@@ -13,10 +13,13 @@ import { RegisteredDrill } from './RegisteredDrill.jsx';
 import { lazyPage } from '../lib/lazyPage.js';
 import { listRequests } from '../lib/requestsApi.js';
 import { towPartnerName } from '../lib/towPartner.js';
+import { stripMallOffice } from '../lib/stripMall.js';
 
 // Heavy — lazy-loaded so opening the Lots list doesn't pull in the full
 // property-detail bundle (which itself pulls in TruckParkingLog).
 const ALPRPropertyDetailPage = lazyPage(() => import('./ALPRPropertyDetailPage.jsx'));
+// A strip mall's own office: its cameras and boots, in place of the parking-pass screens (lib/stripMall.js).
+const StripMallPage = lazyPage(() => import('./office/StripMallPage.jsx'));
 
 // `initialSelectedId` / `initialSection` / `request` / `upload` / `firstrun` /
 // `verify` are the deep link App.jsx read out of `/app?…` — the portal's email
@@ -220,6 +223,10 @@ export function ALPRPropertiesPage({
     refetchProperties();
   }
 
+  const selected = selectedId ? properties.find(p => p.id === selectedId) : null;
+  if (stripMallOffice(selected, { office })) return <ErrorBoundary label="this property"><React.Suspense fallback={<SkeletonCards />}>
+    <StripMallPage property={selected} onBack={singleProperty ? null : () => setSelectedId(null)} />
+  </React.Suspense></ErrorBoundary>;
   if (selectedId) return <ErrorBoundary label="this property"><React.Suspense fallback={<SkeletonCards />}><ALPRPropertyDetailPage
     propertyId={selectedId}
     onBack={singleProperty ? null : () => setSelectedId(null)}

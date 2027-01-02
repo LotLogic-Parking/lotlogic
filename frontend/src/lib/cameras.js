@@ -124,10 +124,10 @@ export const getPass = () => portal('camera-pass');
 
 export const OFFICE_CAMERAS_URL = `${SUPABASE_URL}/functions/v1/office-cameras`;
 
-async function office(route, propertyId) {
+async function office(route, propertyId, params) {
   let res;
   try {
-    res = await fetch(`${OFFICE_CAMERAS_URL}/${route}?property_id=${encodeURIComponent(propertyId)}`, {
+    res = await fetch(`${OFFICE_CAMERAS_URL}/${route}?${new URLSearchParams({ property_id: propertyId, ...params })}`, {
       headers: { Authorization: `Bearer ${getSessionToken() || ''}` },
     });
   } catch {
@@ -141,8 +141,10 @@ async function office(route, propertyId) {
 /** A 15-minute runner pass that opens only this property's cameras. */
 export const getOfficePass = (propertyId) => office('pass', propertyId);
 
-/** This property's latest motion pictures, newest first: [{at, camera_id, url}]. */
-export const listMotion = (propertyId) => office('motion', propertyId).then(r => r.events || []);
+/** This property's motion recordings, newest first, a page at a time: {events: [{at, camera_id, url, clip_url}], more}.
+ *  `offset` is how many events to skip. */
+export const listMotion = (propertyId, offset = 0) => office('motion', propertyId, offset ? { offset } : undefined)
+  .then(r => ({ events: r.events || [], more: r.more === true }));
 
 /** The office's cameras that pan and tilt, or [] when there are none or they can't be reached. */
 export async function officeCameras(propertyId) {

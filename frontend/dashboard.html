@@ -4072,6 +4072,24 @@
     .ocs-player { margin: 10px 0; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: #000; }
     .ocs-player video { display: block; width: 100%; aspect-ratio: 16 / 9; background: #000; }
     .ocs-player-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; background: var(--bg-card); font-size: 13px; font-weight: 700; color: var(--text-primary); }
+    .ocs-more { margin-top: 12px; }
+    /* A strip mall's own page: Cameras | Boots (src/pages/office/StripMallPage.jsx). */
+    .smp { display: flex; flex-direction: column; gap: 14px; align-items: stretch; }
+    .smp > .pq-btn, .smp > .pq-segments { align-self: flex-start; }
+    .smp-head { background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px; padding: 16px; }
+    .smp-name { margin: 0; font-size: 18px; font-weight: 800; color: var(--text-primary); }
+    .smp-address { margin: 2px 0 0; font-size: 13px; color: var(--text-muted); }
+    .smp-headline { margin: 8px 0 4px; font-size: 15px; font-weight: 700; color: var(--text-primary); }
+    .smp-boots { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px; }
+    .smp-boot { display: flex; gap: 12px; padding: 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-card); }
+    .smp-boot-photos { display: flex; flex-direction: column; gap: 6px; flex: 0 0 112px; }
+    .smp-boot-photos img { display: block; width: 112px; aspect-ratio: 4 / 3; object-fit: cover; border-radius: 6px; background: #000; }
+    .smp-boot-body { min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+    .smp-boot-plate { font-size: 17px; font-weight: 800; letter-spacing: .02em; color: var(--text-primary); }
+    .smp-boot-line { font-size: 13px; color: var(--text-secondary); }
+    .smp-chip { margin-top: 4px; padding: 3px 9px; border-radius: 20px; border: 1px solid var(--border); font-size: 12px; font-weight: 700; color: var(--text-secondary); }
+    .smp-chip--on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+    .smp-chip--wait { border-color: var(--accent); color: var(--text-primary); }
     .ot-action[aria-expanded="true"] {
       background: linear-gradient(var(--accent-tint), var(--accent-tint)), var(--bg-card);
       border-color: var(--accent); color: var(--accent-text);

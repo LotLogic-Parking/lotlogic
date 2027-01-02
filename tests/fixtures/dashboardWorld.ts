@@ -504,6 +504,7 @@ export function authMeProperty(p: PropertySeed, role: 'admin' | 'manager' | 'vie
     property_type: p.property_type, verification_status: 'verified', archived_at: null, role, member_status: 'active',
     partner_id: partner.id, tow_company_id: partner.id, partner_name: partner.company_name, partner_phone: partner.phone,
     features: { passes: true, qr: !!p.qr_code_id, cameras: p.cameras }, hold_rules: null, go_live_date: p.go_live_date,
+    is_strip_mall: !!p.is_strip_mall,
   };
 }
 
@@ -1354,7 +1355,7 @@ const API_ROUTES: ApiRoute[] = [
     if ('go_live_date' in (body ?? {})) p.go_live_date = body.go_live_date;
     if ('units' in (body ?? {})) p.units = body.units;
     if ('is_strip_mall' in (body ?? {})) p.is_strip_mall = body.is_strip_mall;
-    for (const me of world.authMe.properties ?? []) if (me.id === p.id) me.go_live_date = p.go_live_date;
+    for (const me of world.authMe.properties ?? []) if (me.id === p.id) { me.go_live_date = p.go_live_date; me.is_strip_mall = !!p.is_strip_mall; }
     for (const row of world.tables.properties ?? []) if (row.id === p.id) { row.go_live_date = p.go_live_date; row.units = p.units; row.is_strip_mall = !!p.is_strip_mall; }
     return ok({ id: p.id, go_live_date: p.go_live_date, units: p.units, is_strip_mall: !!p.is_strip_mall });
   }],
@@ -1845,7 +1846,8 @@ export async function mockBackend(page: Page, world: World, opts: { fonts?: Font
       } else if (url.origin === SUPABASE_ORIGIN && url.pathname.startsWith('/functions/v1/office-cameras')) {
         // A property office's own PTZ cameras (Today's camera button): none in the sample world.
         const r = url.pathname.split('/').pop();
-        reply = r === 'cameras' ? { json: { ok: true, cameras: [] } } : r === 'motion' ? { json: { ok: true, events: [] } }
+        reply = r === 'cameras' ? { json: { ok: true, cameras: [] } } : r === 'motion' ? { json: { ok: true, events: [], more: false } }
+          : r === 'boots' ? { json: { ok: true, boots: [] } }
           : { status: 503, json: { ok: false, error: 'cameras_not_set_up', message: "The cameras aren't connected yet." } };
         handledBy = `office-cameras.${r}`;
       } else if (url.origin === SUPABASE_ORIGIN && url.pathname.startsWith('/functions/v1/boot-portal')) {
