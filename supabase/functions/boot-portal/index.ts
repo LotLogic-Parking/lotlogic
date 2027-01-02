@@ -79,7 +79,7 @@ import { refuseIfPaused } from "./lock_pause.ts";
 import { cameraPass } from "./cameras.ts";
 import { dntNote, dntPlate, refuseIfDoNotTow, type DntReads } from "./do_not_tow.ts";
 import { readPauses } from "../_shared/pause.ts";
-import { NO_READ, readPlate } from "./plate_read.ts";
+import { NO_READ, readPlate, readPlateAndBox, scanFrame } from "./plate_read.ts";
 
 const SESSION_H = 12;
 // bcrypt of a random string: compared against when the email is unknown, so timing doesn't reveal accounts.
@@ -128,6 +128,7 @@ Deno.serve(async (req) => {
       }
       if (route === "photo-url") return json(await photoUrl(db, me, body));
       if (route === "read-plate") return json(await readPlatePhoto(db, me, body));
+      if (route === "scan-plate") return json(await scanPlate(db, me, body));
       if (route === "lock") return json(await lock(db, me, body));
       if (route === "unlock") return json(await unlock(db, me, body));
       if (route === "cash") return json(await cash(db, me, body));
@@ -579,6 +580,24 @@ async function readPlatePhoto(db: SupabaseClient, me: Me, body: Record<string, u
   } catch (e) {
     console.error("read-plate", e);
     return { ok: true, read: NO_READ };
+  }
+}
+
+// The live scanner (Check a plate): one frame of the phone's camera, read at once and kept nowhere. The screen sends a
+// frame at a time until a plate is read, then uploads that frame as the plate photo (photo-url kind "plate"). Each call
+// is one Plate Recognizer lookup, so the screen stops after a set number of frames (lib/plateScan.js). LotLogic's
+// admins and agents only, as for the plate check itself.
+async function scanPlate(_db: SupabaseClient, me: Me, body: Record<string, unknown>) {
+  if (!me.lotlogic && !isLotLogicAgent(me)) throw new HttpError(403, "not_allowed", "The scanner is for LotLogic admins and agents.");
+  const bytes = scanFrame(body.image);
+  if (!bytes) throw new HttpError(400, "frame_required", "That camera frame couldn't be read. Try again.");
+  if (!PR_TOKEN) return { ok: true, read: NO_READ, box: null };
+  try {
+    const { read, box } = await readPlateAndBox(new Blob([bytes], { type: "image/jpeg" }), { token: PR_TOKEN, timeoutMs: 8000 });
+    return { ok: true, read, box };
+  } catch (e) {
+    console.error("scan-plate", e);
+    return { ok: true, read: NO_READ, box: null };
   }
 }
 

@@ -33,9 +33,14 @@ vehicle, the property and the fee. (Written when one sticker went on every boot;
 ## Check a plate before booting
 
 On the Boots tab, **Check a plate** (`frontend/src/pages/enforcement/PlateCheckFlow.jsx`, rules in
-`frontend/src/lib/plateCheck.js`): the agent picks the property and taps **Scan the plate**, which opens the phone's
-camera. The photo is uploaded as the placement's plate photo and read by boot-portal `read-plate`; the plate can also be
-typed or corrected. The backend then answers for that plate at that property (`GET /boot-approvals/plate-check`,
+`frontend/src/lib/plateCheck.js`): the agent picks the property and points the phone at the plate. The **live scanner**
+(`enforcement/LiveScanner.jsx`, rules in `lib/plateScan.js`) shows the camera in the page and sends one small frame at a
+time to boot-portal `scan-plate` (Plate Recognizer; nothing is stored) until a plate is read: a read of 0.8 or more locks
+at once, a weaker one when the next frame agrees. The picture then freezes with the plate boxed, and that frame is
+uploaded as the placement's plate photo. **Each frame is one Plate Recognizer lookup**, so the scanner sends at most one
+about every second and pauses after 20 frames until the agent taps Keep scanning. Where the live camera cannot run
+(blocked, or inside the iPhone/Android app's web view until the app asks for the camera) the agent takes a photo
+instead, read by boot-portal `read-plate`; the plate can also be typed or corrected. The backend then answers for that plate at that property (`GET /boot-approvals/plate-check`,
 lotlogic-backend `services/boot_plate_check.py`): the same verdict the tow company's Lookup gives, without the holder's
 name or phone. A parking pass, a request waiting on the office, a hold, a pause or a strip mall's do-not-tow list reads
 **DO NOT BOOT** (green); an ended pass or none reads red and offers **Boot this car**, which opens Boot a car with the

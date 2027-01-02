@@ -1,18 +1,22 @@
 import React from 'react';
 import { portal, shrinkPhoto, uploadPlacementFile } from '../../lib/enforcement.js';
 import { checkBootPlate } from '../../lib/requestsApi.js';
+import LiveScanner from './LiveScanner.jsx';
+import { canScanLive } from '../../lib/plateScan.js';
 import { bootStart, canCheck, checkErrorText, checkPlate, checkPresentation, checkSuggestions, PLATE_MAX, scanNote } from '../../lib/plateCheck.js';
 
 // ── Check a plate: scan it, and see whether the car is registered ──
 //
-// Before a boot goes on, the agent picks the property, taps Scan plate and
-// photographs the plate with the phone. The photo goes up as the placement's
-// plate photo (boot-portal photo-url kind "plate"), boot-portal read-plate
-// reads it (Plate Recognizer), and the backend answers for that plate at that
+// Before a boot goes on, the agent picks the property and points the phone at
+// the plate: the live scanner (LiveScanner.jsx) reads the camera a frame at a
+// time and locks on the plate, and the backend answers for that plate at that
 // property (`GET /boot-approvals/plate-check`): a parking pass, a hold, a
-// pause, a strip mall's do-not-tow list, or nothing. The plate can be typed or
-// corrected instead; a changed plate clears the answer, so the card is always
-// about the plate on screen. "Boot this car" opens Boot a car with the
+// pause, a strip mall's do-not-tow list, or nothing. The frame that read the
+// plate goes up as the placement's plate photo (boot-portal photo-url kind
+// "plate"). Where the live camera cannot run (blocked, or a browser without
+// it) the agent takes a photo instead, read by boot-portal read-plate. The
+// plate can always be typed or corrected; a changed plate clears the answer,
+// so the card is always about the plate on screen. "Boot this car" opens Boot a car with the
 // property, the photo and the read carried over. Pure half: lib/plateCheck.js.
 
 const LAST_PROPERTY = 'lotlogic_boot_property'; // shared with Boot a car (EnforcementPage.jsx)
@@ -29,7 +33,10 @@ function readLast() {
 export default function PlateCheckFlow({ properties, onExit, onBoot }) {
   const [propertyId, setPropertyId] = React.useState('');
   const [plate, setPlate] = React.useState('');
-  const [shot, setShot] = React.useState(null);       // {path, preview, read}: the plate photo, once scanned
+  const [shot, setShot] = React.useState(null);       // {path, preview, read, saving}: the plate photo, once scanned
+  const [mode, setMode] = React.useState(() => (canScanLive() ? 'live' : 'photo')); // the live scanner, or a photo
+  const [scanOn, setScanOn] = React.useState(true);   // the live scanner is looking for a plate
+  const [cameraNote, setCameraNote] = React.useState('');
   const [scanning, setScanning] = React.useState(''); // '' | 'uploading' | 'reading'
   const [busy, setBusy] = React.useState(false);
   const [result, setResult] = React.useState(null);
@@ -82,6 +89,27 @@ export default function PlateCheckFlow({ properties, onExit, onBoot }) {
     }
   };
 
+  const dropShot = () => setShot(prev => {
+    if (prev?.preview) { try { URL.revokeObjectURL(prev.preview); } catch { /* already gone */ } }
+    return null;
+  });
+  // The live scanner locked on a plate: check it, and keep the frame as the plate photo.
+  const onLiveRead = ({ read, blob }) => {
+    setScanOn(false);
+    const preview = URL.createObjectURL(blob);
+    setShot(prev => {
+      if (prev?.preview) { try { URL.revokeObjectURL(prev.preview); } catch { /* already gone */ } }
+      return { path: null, preview, read, saving: true };
+    });
+    setPlate(checkPlate(read.plate));
+    run(read.plate);
+    uploadPlacementFile(blob, 'plate').catch(() => null)
+      .then(path => setShot(cur => (cur?.preview === preview ? { ...cur, path, saving: false } : cur)));
+  };
+  const scanNext = () => { clearAnswer(); dropShot(); setPlate(''); setScanOn(true); };
+  const toPhoto = (note = '') => { setCameraNote(note); setMode('photo'); };
+  const toLive = () => { clearAnswer(); dropShot(); setPlate(''); setCameraNote(''); setScanOn(true); setMode('live'); };
+
   const pres = result ? checkPresentation(result) : null;
   const suggestions = checkSuggestions(result);
   const working = !!scanning || busy;
@@ -101,6 +129,20 @@ export default function PlateCheckFlow({ properties, onExit, onBoot }) {
         )
         : <p className="enf-warn">No properties are live yet.</p>}
 
+      {mode === 'live' && propertyId && (
+        <>
+          <LiveScanner live={scanOn} lockedPlate={checkPlate(plate)} onRead={onLiveRead} onUnavailable={toPhoto} />
+          <div className="enf-actions" style={{ justifyContent: 'center' }}>
+            {!scanOn && <button type="button" className="pq-btn" data-testid="scan-next" onClick={scanNext}>Scan next car</button>}
+            <button type="button" className="ls-refresh" data-testid="scan-use-photo" onClick={() => toPhoto('')}>Use a photo instead</button>
+          </div>
+        </>
+      )}
+      {mode === 'photo' && cameraNote && <p className="enf-warn" role="status" data-testid="scan-camera-note">{cameraNote}</p>}
+      {mode === 'photo' && canScanLive() && !cameraNote && (
+        <div className="enf-actions"><button type="button" className="ls-refresh" data-testid="scan-use-live" onClick={toLive}>Use the live scanner</button></div>
+      )}
+      {mode === 'photo' && (
       <label className={`pq-field enf-shot${shot ? ' is-filled' : ''}`}>
         <span className="pq-label">Scan the plate</span>
         {shot
@@ -110,6 +152,7 @@ export default function PlateCheckFlow({ properties, onExit, onBoot }) {
         <input type="file" accept="image/*" capture="environment" data-testid="check-scan" disabled={!propertyId || working}
           aria-label="Scan the plate with the camera" onChange={e => { scan(e.target.files?.[0]); e.target.value = ''; }} />
       </label>
+      )}
       {!propertyId && properties.length > 0 && <p className="enf-muted">Pick the property first.</p>}
 
       <p className="enf-muted" role="status" data-testid="check-scan-note">
@@ -157,9 +200,9 @@ export default function PlateCheckFlow({ properties, onExit, onBoot }) {
           )}
           {pres.canBoot && (
             <div className="enf-actions">
-              <button type="button" className="pq-btn pq-btn--primary" data-testid="check-boot"
+              <button type="button" className="pq-btn pq-btn--primary" data-testid="check-boot" disabled={!!shot?.saving}
                 onClick={() => onBoot(bootStart({ propertyId, plate: result.plate, shot }))}>
-                Boot this car
+                {shot?.saving ? 'Saving the photo…' : 'Boot this car'}
               </button>
             </div>
           )}
