@@ -68,7 +68,7 @@ import { admin, bytesToHex, CORS, HttpError, json, PHOTO_BUCKET } from "../_shar
 import { agentCardReleaseText, cashReleaseText } from "../_shared/release.ts";
 import { attestation, bootNumber, OPEN, openCheck, removeCheck } from "./keyed.ts";
 import { cashBody } from "./cash.ts";
-import { removalBody, removalLine } from "./removal.ts";
+import { bootOffBody, bootOffLine, removalBody, removalLine } from "./removal.ts";
 import { ETA_TOKEN_TTL_MS, etaMinutes, newEtaToken, sendSms, towCancelText, towRef, towState, towText, validLatLon, usPhone } from "./tow.ts";
 import { cardBody, checkCardPayment, feeAmount, paymentIdFromOrder, unclaimedCardPayments } from "./card.ts";
 import { adminEmails, adminFromAuthMe, DEFAULT_DASHBOARD_API, looksLikeJwt, memberFromAuthMe } from "./admin.ts";
@@ -135,6 +135,7 @@ Deno.serve(async (req) => {
       if (route === "fee") return json(await setFee(db, me, body));
       if (route === "emergency") return json(await emergency(db, me, body, req));
       if (route === "removed") return json(await removed(db, me, body));
+      if (route === "boot-off") return json(await bootOff(db, me, body));
       if (route === "tow") return json(await dispatchTow(db, me, body));
       if (route === "tow-confirm") return json(await confirmTow(db, me, body));
       if (route === "agent-add") return json(await addAgent(supabaseStore(db), teamCall(dashToken), me, body));
@@ -953,6 +954,50 @@ async function removed(db: SupabaseClient, me: Me, body: Record<string, unknown>
   return { ok: true, message: "Marked removed." };
 }
 
+// ---------------------------------------------------------------- Boot off (owner, 2027-01-02)
+// One step on a boot still on the car and unpaid: how the motorist paid (card on LotLogic's Square app, or cash), how
+// much, and the removal note. Released and taken off together; the motorist signs nothing. A card has no Square id
+// here (paid_reported 'card'): the payments log lists it as reported by the agent. Shares are split as cash() splits.
+async function bootOff(db: SupabaseClient, me: Me, body: Record<string, unknown>) {
+  const dep = await myPlacement(db, me, body.deployment_id);
+  openCheck(dep);
+  if (dep.status === "release_authorized" || dep.paid_at) {
+    throw new HttpError(409, "already_paid", `The boot on ${dep.plate_text} is already paid or released. Use Mark removed.`);
+  }
+  const { data: towEv } = await db.from("boot_events").select("details").eq("deployment_id", dep.id).eq("action", "tow_dispatched").limit(1);
+  const b = bootOffBody(body, Date.now(), !!towEv?.length);
+  const takerId = me.member_id ?? await adminAgentId(db, me, dep.partner_id);
+  const adminTaker = takerId ? null : me.lotlogic ? `${me.name || me.email} <${me.email}>` : null;
+  if (!takerId && !adminTaker) throw new HttpError(403, "agent_only", "Sign in as an agent of the company to take a boot off.");
+  const { data: partner } = await db.from("enforcement_partners").select("revenue_share").eq("id", dep.partner_id).maybeSingle();
+  const rate = partner?.revenue_share == null ? 0.25 : Number(partner.revenue_share);
+  const lotlogicShare = Math.round(b.collectedCents * rate);
+  const lat = num(body.lat), lon = num(body.lon), acc = num(body.accuracy_m);
+  const now = new Date().toISOString();
+  const cash = b.method === "cash";
+  const { data: done, error } = await db.from("boot_deployments").update({
+    status: "unlocked", release_reason: cash ? "cash" : "paid", released_at: now, released_by: takerId,
+    paid_at: now, paid_amount_cents: b.collectedCents, paid_reported: b.method,
+    lotlogic_share_cents: lotlogicShare, partner_share_cents: b.collectedCents - lotlogicShare,
+    ...(cash ? { cash_received_by: takerId, cash_received_by_admin: adminTaker, cash_lat: lat, cash_lon: lon, cash_accuracy_m: acc } : {}),
+    unlocked_at: now, unlock_transport: "manual", notes: [dep.notes, bootOffLine(b)].filter(Boolean).join("\n"),
+  }).eq("id", dep.id).in("status", ["locking", "active"]).is("paid_at", null).select("id").maybeSingle();
+  if (error) throw error;
+  if (!done) throw new HttpError(409, "changed", "This placement changed while you were on it (it may have just been paid). Reload.");
+  const who = { name: me.name, role: me.role, ...by(me) };
+  await db.from("boot_events").insert([
+    { boot_id: dep.boot_id, deployment_id: dep.id, source: "server", transport: "web", action: cash ? "paid_cash" : "paid_card_reported",
+      actor_member_id: takerId, lat, lon, gps_accuracy_m: acc,
+      details: { amount_cents: b.collectedCents, fee_cents: dep.fee_cents, method: b.method, reported: true, ...who } },
+    { boot_id: dep.boot_id, deployment_id: dep.id, source: "server", transport: "web", action: "removed", actor_member_id: me.member_id,
+      lat, lon, gps_accuracy_m: acc,
+      details: { ...who, removed_at: b.removedAt, collected_cents: b.collectedCents, tow_dispatched: b.towDispatched, towed: b.towed, note: b.note || null } },
+  ]);
+  const paid = `$${(b.collectedCents / 100).toFixed(2)} ${b.method}`;
+  if (b.towed === false) return { ok: true, message: `Boot off. ${paid} recorded. ${await cancelTow(db, me, dep)}` };
+  return { ok: true, message: `Boot off. ${paid} recorded.` };
+}
+
 /** The boot came off a car marked for tow that was not towed: text the tow company to cancel. Never blocks the removal;
  * a failure tells the agent to call. */
 // deno-lint-ignore no-explicit-any
@@ -1253,7 +1298,8 @@ async function payments(db: SupabaseClient, me: Me, url: URL) {
   for (const d of paidNotInSquare) {
     if (typeof d.paid_at !== "string" || d.paid_at < since) continue;
     const isCash = d.release_reason === "cash";
-    rows.push({ kind: "boot", square: null, placement: placement(d), cash: isCash, not_in_square: !isCash && square.ok });
+    const reportedCard = !isCash && d.paid_reported === "card";
+    rows.push({ kind: "boot", square: null, placement: placement(d), cash: isCash, reported_card: reportedCard, not_in_square: !isCash && !reportedCard && square.ok });
   }
   return { ok: true, days, since, square_ok: square.ok, square_error: square.error ?? null, rows };
 }

@@ -1,5 +1,5 @@
 import { assertEquals, assertThrows } from "https://deno.land/std@0.224.0/assert/mod.ts";
-import { removalBody, removalLine } from "./removal.ts";
+import { bootOffBody, bootOffLine, removalBody, removalLine } from "./removal.ts";
 
 const NOW = Date.parse("2026-12-24T23:00:00Z");
 const ok = { removed_at: "2026-12-24T22:40:00Z", collected_cents: 15000, tow_dispatched: false, note: "  paid $150, could not pay more " };
@@ -35,4 +35,15 @@ Deno.test("removalBody: after a tow was dispatched, the agent says whether the c
   const e = assertThrows(() => removalBody({ ...ok }, NOW, true)) as unknown as { code: string };
   assertEquals(e.code, "towed_required");
   assertEquals(removalLine(r), "Removed 12/24, 5:40 PM · collected $150.00 · tow dispatched: yes · towed: no · paid $150, could not pay more");
+});
+
+Deno.test("boot off: card or cash and an amount above $0, with the removal note", () => {
+  const now = Date.parse("2027-01-02T18:00:00Z");
+  const ok = { method: "card", collected_cents: 15000, removed_at: "2027-01-02T17:55:00Z", tow_dispatched: false };
+  assertEquals(bootOffBody(ok, now).method, "card");
+  assertEquals(bootOffBody({ ...ok, method: "cash" }, now).collectedCents, 15000);
+  assertThrows(() => bootOffBody({ ...ok, method: "venmo" }, now), Error, "card or cash");
+  assertThrows(() => bootOffBody({ ...ok, collected_cents: 0 }, now), Error, "how much they paid");
+  assertThrows(() => bootOffBody({ ...ok, tow_dispatched: undefined }, now), Error, "tow");
+  assertEquals(bootOffLine(bootOffBody(ok, now)).startsWith("Paid card (reported by the agent) · Removed "), true);
 });
