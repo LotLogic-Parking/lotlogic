@@ -744,11 +744,15 @@ export function App() {
     if (!owner) return;
     const el = document.querySelector('.page-content');
     if (!el) return;
-    function onTouchStart(e) { if (el.scrollTop <= 0) touchStartY.current = e.touches[0].clientY; else touchStartY.current = 0; }
+    // The window scrolls, not .page-content (whose scrollTop is always 0), so "at the top" is window.scrollY. A drag
+    // that starts on a signature pad, a field or a form is signing or typing, never a refresh (iPhone, 2026-12-30).
+    const atTop = () => (window.scrollY || document.documentElement.scrollTop || 0) <= 0;
+    const ignored = (t) => !!(t && t.closest && t.closest('canvas, input, textarea, select, form, .enf-form'));
+    function onTouchStart(e) { touchStartY.current = atTop() && !ignored(e.target) ? e.touches[0].clientY : 0; }
     function onTouchMove(e) {
       if (!touchStartY.current) return;
       pullDistance.current = e.touches[0].clientY - touchStartY.current;
-      if (pullDistance.current > 60 && el.scrollTop <= 0) setShowPTR(true);
+      if (pullDistance.current > 60 && atTop()) setShowPTR(true);
     }
     function onTouchEnd() {
       if (showPTR || pullDistance.current > 80) handlePullRefresh();
