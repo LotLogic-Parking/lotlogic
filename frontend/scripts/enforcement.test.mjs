@@ -157,3 +157,8 @@ test('moneySplit: completed card payments (any, less refunds), cash, and both; d
   assert.equal(isNoMoney(rows[2]), true);
   assert.equal(isNoMoney(rows[4]), false);
 });
+
+test('paymentFlags: a card reported at Boot off says so, and is not "not found in Square"', () => {
+  const flags = paymentFlags({ kind: 'boot', square: null, cash: false, reported_card: true, not_in_square: false, placement: { gps: { lat: 1, lon: 1 }, geo: { at_property: true } } });
+  assert.deepEqual(flags.map((f) => f.label), ['Card, reported by the agent']);
+});

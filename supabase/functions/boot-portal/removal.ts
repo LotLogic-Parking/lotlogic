@@ -39,3 +39,25 @@ export function removalLine(r: Removal): string {
   return `Removed ${t} · collected $${(r.collectedCents / 100).toFixed(2)} · tow dispatched: ${r.towDispatched ? "yes" : "no"}` +
     (r.towed === null ? "" : ` · towed: ${r.towed ? "yes" : "no"}`) + (r.note ? ` · ${r.note}` : "");
 }
+
+// ---------------------------------------------------------------- Boot off (owner, 2027-01-02)
+// "we dont need them to sign afterwards, and i want it to be simpler for reporting collected, cash or card after only":
+// on a boot still on the car and unpaid, the agent says how the motorist paid (card, run on LotLogic's Square app
+// directly, or cash) and how much, with the removal note, and the boot is released and taken off in one step.
+export type PayMethod = "card" | "cash";
+export interface BootOff extends Removal { method: PayMethod }
+
+export function bootOffBody(body: Record<string, unknown>, now = Date.now(), towWasDispatched = false): BootOff {
+  const method = body.method;
+  if (method !== "card" && method !== "cash") throw new HttpError(400, "method_required", "Say how they paid: card or cash.");
+  const c = body.collected_cents;
+  if (typeof c !== "number" || !Number.isInteger(c) || c <= 0) {
+    throw new HttpError(400, "collected_required", "Enter how much they paid.");
+  }
+  return { ...removalBody(body, now, towWasDispatched), method };
+}
+
+/** The placement's notes line: how they paid, then the removal. */
+export function bootOffLine(b: BootOff): string {
+  return `Paid ${b.method} (reported by the agent) · ${removalLine(b)}`;
+}

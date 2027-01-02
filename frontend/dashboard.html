@@ -3693,6 +3693,11 @@
     }
     .enf-place-foot .enf-actions { justify-content: flex-end; }
     .enf-notes { white-space: pre-line; margin-top: 8px; }
+    /* Boot off (owner, 2027-01-02): Card / Cash as two big buttons. */
+    .enf-paychoice { display: flex; gap: 10px; }
+    .enf-paypick { flex: 1; display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 56px; border: 2px solid var(--border); border-radius: 12px; background: var(--ll-surface, #fff); font-size: 18px; font-weight: 800; cursor: pointer; }
+    .enf-paypick.is-on { border-color: var(--ll-blue, #2563EB); background: #EFF6FF; color: var(--ll-blue, #2563EB); }
+    .enf-form .enf-paypick input { width: 20px; height: 20px; min-height: 0; margin: 0; flex: none; }
     /* A driver's Apartments tab (owner, 2027-01-02): view only. */
     .ap { display: flex; flex-direction: column; gap: 12px; }
     .ap-title { margin: 0; font-size: 20px; font-weight: 800; }

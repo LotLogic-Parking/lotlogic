@@ -51,12 +51,11 @@ test('PAY_PAGE: the motorist pay page the pay QR opens', () => {
 });
 
 // ── one placement (GET /placement?id=) ─────────────────────────────────────
-test('placementActions: pay QR, charge card, take cash, waive or emergency release; then mark removed; nothing once off the car', () => {
+test('placementActions: boot off, pay QR, waive or emergency release; then mark removed; nothing once off the car', () => {
   assert.deepEqual(placementActions({ status: 'active' }), [
+    { act: 'bootoff', label: 'Boot off', kind: 'primary' },
     { act: 'qr', label: 'Show pay QR', kind: 'primary' },
     { act: 'tow', label: 'Dispatch tow', kind: 'primary' },
-    { act: 'card', label: 'Charge card', kind: 'secondary' },
-    { act: 'cash', label: 'Take cash', kind: 'secondary' },
     { act: 'waive', label: 'Release without payment', kind: 'secondary' },
     { act: 'emergency', label: 'Emergency release', kind: 'danger-ghost' },
   ]);
@@ -79,7 +78,7 @@ test('placementActions: pay QR, charge card, take cash, waive or emergency relea
 test('placementNotices: waiting for payment; released by card, cash, waiver or emergency', () => {
   assert.deepEqual(placementNotices({ status: 'active', fee_cents: 25000 }), [{
     tone: 'on', title: 'Waiting for payment',
-    text: '$250.00 fee. The motorist pays on their phone by scanning your pay QR (Show pay QR), or pays you: by card on Square (Charge card) or in cash (Take cash).',
+    text: '$250.00 fee. The motorist pays on their phone by scanning your pay QR (Show pay QR), or pays you by card on the Square app or in cash; then tap Boot off.',
   }]);
   const released = (dep) => placementNotices({ status: 'release_authorized', ...dep })[0];
   const cash = released({ release_reason: 'cash', paid_at: '2026-11-16T20:05:00Z', paid_amount_cents: 25000, cash_received_by: 'Sam Lee', property: 'Mayfield' });
@@ -258,6 +257,15 @@ test('removal note after a tow was dispatched: was the car towed? replaces the t
   assert.deepEqual(removalBody({ time: '21:10', collected: '250', towDispatched: true, towed: 'no', note: '' }, now), {
     removed_at: new Date(2026, 11, 24, 21, 10).toISOString(), collected_cents: 25000, note: '', towed: false,
   });
+});
+
+test('bootOffMissing / bootOffBody: card or cash, an amount above $0, then the removal note', async () => {
+  const { bootOffMissing, bootOffBody } = await import('../src/agent/logic.js');
+  assert.deepEqual(bootOffMissing({ method: '', collected: '', time: '16:12', tow: '' }),
+    ['how they paid (card or cash)', 'how much they paid', 'whether a tow was dispatched']);
+  assert.deepEqual(bootOffMissing({ method: 'cash', collected: '150', time: '16:12', tow: 'no' }), []);
+  const b = bootOffBody({ method: 'card', collected: '150', time: '16:12', tow: 'no', note: '' }, new Date('2027-01-02T21:30:00Z'));
+  assert.equal(b.method, 'card'); assert.equal(b.collected_cents, 15000); assert.equal(b.tow_dispatched, false);
 });
 
 test('plateVerdictView: the verdict first, with the reason', async () => {

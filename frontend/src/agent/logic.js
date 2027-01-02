@@ -142,7 +142,7 @@ export function placementNotices(p) {
   if (d) {
     const n = [{
       tone: 'on', title: 'Waiting for payment',
-      text: `${money(d.fee_cents)} fee. The motorist pays on their phone by scanning your pay QR (Show pay QR), or pays you: by card on Square (Charge card) or in cash (Take cash).`,
+      text: `${money(d.fee_cents)} fee. The motorist pays on their phone by scanning your pay QR (Show pay QR), or pays you by card on the Square app or in cash; then tap Boot off.`,
     }];
     if (d.tow) n.unshift(towNotice(d.tow));
     return n;
@@ -159,11 +159,11 @@ export function placementActions(p) {
   if (!d) return [];
   if (d.status === 'release_authorized') return [{ act: 'removed', label: 'Mark removed', kind: 'primary' }];
   return [
+    // Boot off (owner, 2027-01-02): card or cash and the amount, reported after; no motorist signature.
+    { act: 'bootoff', label: 'Boot off', kind: 'primary' },
     { act: 'qr', label: 'Show pay QR', kind: 'primary' },
     // Dispatch tow (owner, 2026-12-24): any agent; gone once a tow is dispatched for this boot.
     ...(d.tow ? [] : [{ act: 'tow', label: 'Dispatch tow', kind: 'primary' }]),
-    { act: 'card', label: 'Charge card', kind: 'secondary' },
-    { act: 'cash', label: 'Take cash', kind: 'secondary' },
     { act: 'waive', label: 'Release without payment', kind: 'secondary' },
     { act: 'emergency', label: 'Emergency release', kind: 'danger-ghost' },
   ];
@@ -359,6 +359,20 @@ export function removalMissing(f) {
   if (f?.towDispatched) { if (f?.towed !== 'yes' && f?.towed !== 'no') m.push('whether the car was towed'); }
   else if (f?.tow !== 'yes' && f?.tow !== 'no') m.push('whether a tow was dispatched');
   return m;
+}
+
+/** What still stops Boot off, in words: how they paid, an amount above $0, then the removal note. */
+export function bootOffMissing(f) {
+  const m = [];
+  if (f?.method !== 'card' && f?.method !== 'cash') m.push('how they paid (card or cash)');
+  const c = dollarsToCents(f?.collected);
+  if (c == null || c <= 0) m.push('how much they paid');
+  return [...m, ...removalMissing({ ...f, collected: c == null || c <= 0 ? '0' : f.collected })];
+}
+
+/** The POST /boot-off body. */
+export function bootOffBody(f, now = new Date()) {
+  return { ...removalBody(f, now), method: f.method };
 }
 
 /** The POST /removed body for a complete note. */

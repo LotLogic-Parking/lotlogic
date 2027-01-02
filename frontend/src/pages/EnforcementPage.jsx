@@ -9,7 +9,7 @@ import {
   cashReleaseText, cleanBootNumber, readSquareReturn, SQUARE_PENDING_KEY, SQUARE_PENDING_MAX_MS, SQUARE_RETURN_KEY, squareChargeUrl,
   dollarsToCents, editPlacement, lockBody, newPlacement, normPlate, onCar, payPageFor, PLACEMENT_PHOTO, PLATE_PHOTO,
   placementActions, placementCounts, placementMissing, placementNotices, placementStatus, signMissing, signPlacement,
-  sortPlacements, vehicleLine, hhmmNow, removalBody, removalMissing,
+  sortPlacements, vehicleLine, hhmmNow, removalBody, removalMissing, bootOffBody, bootOffMissing,
 } from '../agent/logic.js';
 import { fmtETStamp } from '../lib/holdTime.js';
 import { memberPhone } from '../lib/partnerTeam.js';
@@ -430,12 +430,14 @@ function TowForm({ dep, onDone, onCancel }) {
 
 // Marking a boot removed (owner, 2026-12-24): the agent notes when it came off, how much was collected and whether a
 // tow was dispatched (all required), plus anything else in the notes. boot-portal POST /removed checks them too.
-function RemoveForm({ dep, onDone, onCancel }) {
-  const paid = dep?.paid_amount_cents;
-  const [f, setF] = React.useState({ time: hhmmNow(), collected: paid ? (paid / 100).toFixed(2) : '', tow: '', towDispatched: !!dep?.tow, towed: '', note: '' });
+// `pay` (owner, 2027-01-02): Boot off on a boot still unpaid: how they paid (card on the Square app, or cash) and how much,
+// with the removal note, in one step (POST /boot-off). No motorist signature. Without it: Mark removed on a paid boot.
+function RemoveForm({ dep, onDone, onCancel, pay = false }) {
+  const paid = pay ? dep?.fee_cents : dep?.paid_amount_cents;
+  const [f, setF] = React.useState({ method: '', time: hhmmNow(), collected: paid ? (paid / 100).toFixed(2) : '', tow: '', towDispatched: !!dep?.tow, towed: '', note: '' });
   const [busy, setBusy] = React.useState(false);
   const [err, setErr] = React.useState('');
-  const missing = removalMissing(f);
+  const missing = pay ? bootOffMissing(f) : removalMissing(f);
   const set = (k) => (e) => { setErr(''); setF(p => ({ ...p, [k]: e.target.value })); };
   const submit = async (e) => {
     e.preventDefault();
@@ -443,19 +445,43 @@ function RemoveForm({ dep, onDone, onCancel }) {
     setBusy(true); setErr('');
     try {
       const pos = await getPosition();
-      onDone(await portal('removed', { method: 'POST', body: { deployment_id: dep.id, ...removalBody(f), ...pos } }));
-    } catch (x) { setErr(x.message || 'Could not mark it removed.'); } finally { setBusy(false); }
+      onDone(pay
+        ? await portal('boot-off', { method: 'POST', body: { deployment_id: dep.id, ...bootOffBody(f), ...pos } })
+        : await portal('removed', { method: 'POST', body: { deployment_id: dep.id, ...removalBody(f), ...pos } }));
+    } catch (x) { setErr(x.message || (pay ? 'Could not record it.' : 'Could not mark it removed.')); } finally { setBusy(false); }
   };
   return (
-    <form className="enf-form" onSubmit={submit} noValidate data-testid="remove-form">
+    <form className="enf-form" onSubmit={submit} noValidate data-testid={pay ? 'bootoff-form' : 'remove-form'}>
+      {pay && (
+        <fieldset className="pq-field" style={{ border: 0, padding: 0, margin: 0 }}>
+          <legend className="pq-label">How did they pay?</legend>
+          <div className="enf-paychoice" role="radiogroup">
+            {[['card', 'Card'], ['cash', 'Cash']].map(([v, l]) => (
+              <label key={v} className={`enf-paypick${f.method === v ? ' is-on' : ''}`}>
+                <input type="radio" name="method" value={v} checked={f.method === v} onChange={set('method')} /> {l}
+              </label>
+            ))}
+          </div>
+          {f.method === 'card' && <span className="enf-muted">Run the card in the Square app first, then record it here.</span>}
+        </fieldset>
+      )}
+      {pay && (
+        <label className="pq-field"><span className="pq-label">Amount they paid ($)</span>
+          <input value={f.collected} onChange={set('collected')} inputMode="decimal" autoComplete="off" className="enf-mono"
+            placeholder="0.00" required data-testid="bootoff-amount" />
+          <span className="enf-muted">Fee {money(dep?.fee_cents)}. Enter what they actually paid, even if it's less.</span>
+        </label>
+      )}
       <label className="pq-field"><span className="pq-label">Time the boot came off</span>
         <input type="time" value={f.time} onChange={set('time')} required data-testid="remove-time" />
       </label>
+      {!pay && (
       <label className="pq-field"><span className="pq-label">Amount collected ($)</span>
         <input value={f.collected} onChange={set('collected')} inputMode="decimal" autoComplete="off" className="enf-mono"
           placeholder="0.00" required data-testid="remove-collected" />
         <span className="enf-muted">Everything you took for this boot, card and cash. $0 if nothing.</span>
       </label>
+      )}
       {f.towDispatched ? (
       <fieldset className="pq-field enf-tow" style={{ border: 0, padding: 0, margin: 0 }}>
         <legend className="pq-label">Was the car towed?</legend>
@@ -478,59 +504,13 @@ function RemoveForm({ dep, onDone, onCancel }) {
       </label>
       {err && <p className="enf-err" role="alert" data-testid="remove-error">{err}</p>}
       <div className="enf-actions">
-        <button className="pq-btn pq-btn--primary" disabled={busy}>{busy ? 'Saving…' : 'Mark removed'}</button>
+        <button className="pq-btn pq-btn--primary" disabled={busy}>{busy ? 'Saving…' : pay ? 'Boot off' : 'Mark removed'}</button>
         <button type="button" className="pq-btn pq-btn--quiet" onClick={onCancel} disabled={busy}>Cancel</button>
       </div>
     </form>
   );
 }
 
-// The motorist paid the agent in cash. They read the release, print their name and sign on the agent's phone; the
-// agent says how much they took. boot-portal POST /cash records it all (with where and when) and releases the boot.
-function CashForm({ dep, me, onDone, onCancel }) {
-  const [c, setC] = React.useState({ amount: dep?.fee_cents ? (dep.fee_cents / 100).toFixed(2) : '', name: '', signature: null });
-  const [busy, setBusy] = React.useState(false);
-  const [err, setErr] = React.useState('');
-  const cents = dollarsToCents(c.amount);
-  const missing = cashMissing(c, dep?.fee_cents);
-  const text = cashReleaseText({
-    name: c.name.trim(), amountCents: cents ?? 0, plate: dep?.plate_text, bootNumber: dep?.boot_number, agent: me?.name,
-  });
-  // The release names the motorist and the amount, so changing either clears the signature.
-  const set = (k) => (e) => setC(p => ({ ...p, [k]: e.target.value, signature: null }));
-  const submit = async (e) => {
-    e.preventDefault();
-    if (missing.length || busy) return;
-    setBusy(true); setErr('');
-    try {
-      const [signature_path, pos] = await Promise.all([uploadPlacementFile(dataUrlToBlob(c.signature), 'motorist', dep.id), getPosition()]);
-      const r = await portal('cash', {
-        method: 'POST', body: { deployment_id: dep.id, amount_cents: cents, motorist_name: c.name.trim(), signature_path, ...pos },
-      });
-      onDone(r);
-    } catch (x) { setErr(x.message || 'Could not record the cash.'); } finally { setBusy(false); }
-  };
-  return (
-    <form className="enf-form" onSubmit={submit} data-testid="cash-form">
-      <label className="pq-field"><span className="pq-label">Cash you took</span>
-        <input value={c.amount} onChange={set('amount')} inputMode="decimal" autoComplete="off" className="enf-mono" />
-        <span className="enf-muted">Fee {money(dep?.fee_cents)}. Enter what the motorist actually paid, even if it's less.</span>
-      </label>
-      <p className="enf-warn">Hand the phone to the motorist to read and sign.</p>
-      <p className="enf-attest" data-testid="motorist-release">{text}</p>
-      <label className="pq-field"><span className="pq-label">Motorist's full name</span>
-        <input value={c.name} onChange={set('name')} autoComplete="off" />
-      </label>
-      <SignaturePad value={c.signature} onSign={(png) => setC(p => ({ ...p, signature: png }))} hint="Motorist signs here" />
-      {err && <p className="enf-err" role="alert">{err}</p>}
-      <p className="enf-muted" data-testid="cash-missing">{missing.length ? `Still needed: ${missing.join(', ')}` : ''}</p>
-      <div className="enf-actions">
-        <button className="pq-btn pq-btn--primary" disabled={busy || missing.length > 0}>{busy ? 'Saving…' : 'Record cash and release'}</button>
-        <button type="button" className="pq-btn pq-btn--quiet" onClick={onCancel} disabled={busy}>Cancel</button>
-      </div>
-    </form>
-  );
-}
 
 // ── charge the card on Square (Tap to Pay) ─────────────────────
 // The motorist reads the release and signs on the agent's phone, then the agent taps Charge: the phone opens
@@ -548,98 +528,6 @@ function readPending() {
 }
 const clearPending = () => { try { localStorage.removeItem(SQUARE_PENDING_KEY); } catch { /* nothing kept */ } };
 
-function CardForm({ dep, me, onDone, onCancel }) {
-  // A charge already sent to Square for this boot keeps its signed release: the agent only picks the payment.
-  const pending = React.useMemo(() => { const p = readPending(); return p?.deployment_id === dep.id ? p : null; }, [dep.id]);
-  const [c, setC] = React.useState({ amount: dep?.fee_cents ? (dep.fee_cents / 100).toFixed(2) : '', name: '', signature: null });
-  const [busy, setBusy] = React.useState(false);
-  const [err, setErr] = React.useState('');
-  const [picking, setPicking] = React.useState(!!pending);
-  const [recent, setRecent] = React.useState(null);
-  const cents = dollarsToCents(c.amount);
-  const missing = cardMissing(c);
-  const text = agentCardReleaseText({
-    name: c.name.trim(), amountCents: cents ?? 0, plate: dep?.plate_text, bootNumber: dep?.boot_number, agent: me?.name,
-  });
-  const set = (k) => (e) => setC(p => ({ ...p, [k]: e.target.value, signature: null }));
-  const signed = async () => pending
-    ? { name: pending.name, signature_path: pending.signature_path }
-    : { name: c.name.trim(), signature_path: await uploadPlacementFile(dataUrlToBlob(c.signature), 'motorist', dep.id) };
-
-  const charge = async (e) => {
-    e.preventDefault();
-    if (missing.length || busy) return;
-    setBusy(true); setErr('');
-    try {
-      const s = await signed();
-      localStorage.setItem(SQUARE_PENDING_KEY, JSON.stringify({ deployment_id: dep.id, plate: dep.plate_text, amount_cents: cents, ...s, at: Date.now() }));
-      window.location.href = squareChargeUrl({
-        amountCents: cents, note: `Boot ${dep.plate_text} boot_deployment:${dep.id}`, state: dep.id, android: isAndroid(),
-      });
-      // The page stays here if Square isn't installed: say so instead of spinning.
-      setTimeout(() => { setBusy(false); setErr("If Square didn't open, install Square Point of Sale and sign in to LotLogic's account."); }, 4000);
-    } catch (x) { setErr(x.message || 'Could not start the charge.'); setBusy(false); }
-  };
-  const loadRecent = React.useCallback(async () => {
-    setRecent(null); setErr('');
-    try { setRecent((await portal('card-recent')).payments || []); } catch (x) { setRecent([]); setErr(x.message || "Couldn't read Square's payments."); }
-  }, []);
-  React.useEffect(() => { if (picking) loadRecent(); }, [picking, loadRecent]);
-  const pick = async (pay) => {
-    if (busy) return;
-    if (!pending && missing.filter(m => m !== 'the amount to charge').length) { setErr('Have the motorist print their name and sign first.'); return; }
-    setBusy(true); setErr('');
-    try {
-      const [s, pos] = await Promise.all([signed(), getPosition()]);
-      const r = await portal('card', { method: 'POST', body: { deployment_id: dep.id, payment_id: pay.id, motorist_name: s.name, signature_path: s.signature_path, ...pos } });
-      clearPending();
-      onDone(r);
-    } catch (x) { setErr(x.message || 'Could not record the payment.'); } finally { setBusy(false); }
-  };
-
-  return (
-    <form className="enf-form" onSubmit={charge} data-testid="card-form">
-      {!pending && (
-        <>
-          <label className="pq-field"><span className="pq-label">Amount to charge</span>
-            <input value={c.amount} onChange={set('amount')} inputMode="decimal" autoComplete="off" className="enf-mono" />
-            <span className="enf-muted">Fee {money(dep?.fee_cents)}. Change it if you agreed a different amount.</span>
-          </label>
-          <p className="enf-warn">Hand the phone to the motorist to read and sign.</p>
-          <p className="enf-attest" data-testid="card-release">{text}</p>
-          <label className="pq-field"><span className="pq-label">Motorist's full name</span>
-            <input value={c.name} onChange={set('name')} autoComplete="off" />
-          </label>
-          <SignaturePad value={c.signature} onSign={(png) => setC(p => ({ ...p, signature: png }))} hint="Motorist signs here" />
-        </>
-      )}
-      {pending && <p className="enf-muted" data-testid="card-pending">Signed by {pending.name}. {money(pending.amount_cents)} was sent to Square. Pick the payment below.</p>}
-      {err && <p className="enf-err" role="alert">{err}</p>}
-      {!pending && <p className="enf-muted" data-testid="card-missing">{missing.length ? `Still needed: ${missing.join(', ')}` : ''}</p>}
-      <div className="enf-actions">
-        {!pending && <button className="pq-btn pq-btn--primary" disabled={busy || missing.length > 0}>{busy ? 'Opening Square…' : `Charge ${cents ? money(cents) : ''} on Square`}</button>}
-        <button type="button" className="pq-btn" onClick={() => setPicking(v => !v)} disabled={busy}>{picking ? 'Hide Square payments' : 'Already charged in Square?'}</button>
-        <button type="button" className="pq-btn pq-btn--quiet" onClick={onCancel} disabled={busy}>Cancel</button>
-      </div>
-      {picking && (
-        <div className="enf-picklist" data-testid="card-recent">
-          <p className="ls-note">Card payments on LotLogic's Square in the last 3 hours that no boot has yet. Tap the one for this car.</p>
-          {recent === null && <p className="ls-note">Loading Square payments…</p>}
-          {recent?.length === 0 && <p className="ls-note">None yet. Square can take a few seconds: <button type="button" className="ls-refresh" onClick={loadRecent}>Refresh</button></p>}
-          {recent?.map(pay => (
-            <button key={pay.id} type="button" className="pq-btn enf-pick" disabled={busy} onClick={() => pick(pay)} data-testid="card-recent-row"
-              style={{ display: 'flex', width: '100%', justifyContent: 'space-between', margin: '6px 0' }}>
-              <strong>{money(pay.amount_cents)}</strong>
-              <span>{pay.card_brand ? `${pay.card_brand} ${pay.card_last4 || ''}` : 'Card'}</span>
-              <span className="enf-muted">{stamp(pay.created_at)}</span>
-            </button>
-          ))}
-          {recent?.length > 0 && <button type="button" className="ls-refresh" onClick={loadRecent}>Refresh</button>}
-        </div>
-      )}
-    </form>
-  );
-}
 
 // ── the pay QR: the motorist pays on their own phone ─────────────
 // A QR of the pay page opened at this one boot (boot-release ?d=<id>): the motorist scans it, types their plate (it must
@@ -807,11 +695,10 @@ function PlacementDetail({ placementId, admin, onChanged }) {
       <div ref={formRef} className="enf-modeform">
         {mode === 'tow' && <TowForm dep={dep} onDone={done} onCancel={() => setMode(null)} />}
         {mode === 'removed' && <RemoveForm dep={dep} onDone={done} onCancel={() => setMode(null)} />}
+        {mode === 'bootoff' && <RemoveForm pay dep={dep} onDone={done} onCancel={() => setMode(null)} />}
         {mode === 'waive' && <WaiveForm dep={dep} onDone={done} onCancel={() => setMode(null)} />}
         {mode === 'emergency' && <EmergencyForm dep={dep} reasons={d.emergency_reasons} onDone={done} onCancel={() => setMode(null)} />}
-        {mode === 'cash' && <CashForm dep={dep} me={d.me} onDone={done} onCancel={() => setMode(null)} />}
         {mode === 'qr' && <PayQrPanel dep={dep} onChanged={() => { load(); onChanged(); }} onClose={() => setMode(null)} />}
-        {mode === 'card' && <CardForm dep={dep} me={d.me} onDone={done} onCancel={() => setMode(null)} />}
       </div>
 
       <section className="enf-dep">
@@ -1006,7 +893,7 @@ function PaymentsLog() {
   const since = d?.since ? new Date(d.since).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'America/New_York' }) : '';
   const rows = (d?.rows || [])
     .filter(r => showNoMoney || !isNoMoney(r))
-    .filter(r => filter === 'all' || (filter === 'cash' ? r.cash : !!r.square))
+    .filter(r => filter === 'all' || (filter === 'cash' ? r.cash : !!r.square || !!r.reported_card))
     .sort((a, b) => rowTime(b) - rowTime(a));
   const tile = (id, label, cents, n) => (
     <button type="button" className="ls-tile" onClick={() => setFilter(id)} aria-pressed={filter === id}

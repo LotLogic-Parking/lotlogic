@@ -141,6 +141,14 @@ function world() {
         motorist_signature_url: IMG, motorist_release_text: `I, ${body.motorist_name}, paid $250.00 in cash to Dana Reyes of LotLogic (Release draft-2026-12-14.2)` });
       return ok({ release_text: 'x', message: 'Cash recorded and released. Take the boot off with its key, then mark it removed.' });
     }
+    if (route === 'boot-off') {
+      if (p.status !== 'active') return no(409, 'already_paid', `The boot on ${p.plate_text} is already paid or released. Use Mark removed.`);
+      if (body.method !== 'card' && body.method !== 'cash') return no(400, 'method_required', 'Say how they paid: card or cash.');
+      if (!(body.collected_cents > 0)) return no(400, 'collected_required', 'Enter how much they paid.');
+      Object.assign(p, { status: 'unlocked', release_reason: body.method === 'cash' ? 'cash' : 'paid', paid_at: now(), paid_amount_cents: body.collected_cents,
+        released_at: now(), unlocked_at: now(), ...(body.method === 'cash' ? { cash_received_by: ME.name } : {}) });
+      return ok({ message: `Boot off. $${(body.collected_cents / 100).toFixed(2)} ${body.method} recorded.` });
+    }
     if (route === 'removed') {
       if (!isOpen(p)) return no(409, 'not_on_car', 'That boot is not on a car.');
       if (p.status !== 'release_authorized') return no(402, 'not_released', `The boot on ${p.plate_text} hasn't been paid.`);
@@ -312,8 +320,8 @@ test.describe('Enforcement tab for a LotLogic agent @desktop-only', () => {
   test('a placement: each notice and the actions it offers', async ({ page }) => {
     const { install } = world(); await install(page); await signIn(page);
     const cases: Array<[string, string, string, string[], string]> = [
-      ['KMD4821', 'Waiting for payment', '$250.00 fee. The motorist pays on their phone by scanning your pay QR (Show pay QR), or pays you: by card on Square (Charge card) or in cash (Take cash).',
-        ['Show pay QR', 'Dispatch tow', 'Charge card', 'Take cash', 'Release without payment', 'Emergency release'], '03-placement-waiting-for-payment'],
+      ['KMD4821', 'Waiting for payment', '$250.00 fee. The motorist pays on their phone by scanning your pay QR (Show pay QR), or pays you by card on the Square app or in cash; then tap Boot off.',
+        ['Boot off', 'Show pay QR', 'Dispatch tow', 'Release without payment', 'Emergency release'], '03-placement-waiting-for-payment'],
       ['MWE6012', 'Paid $250.00 at', `Take the boot off with its key at ${MAYFIELD}, then mark it removed.`, ['Mark removed'], '04-placement-paid'],
       ['TXL9034', 'Fee waived', `Take the boot off with its key at ${MAYFIELD}, then mark it removed.`, ['Mark removed'], '05-placement-waived'],
       ['ZRT5512', '', '', [], '07-placement-taken-off'],
@@ -489,59 +497,50 @@ test.describe('Enforcement tab for a LotLogic agent @desktop-only', () => {
     await shot(page, '40-plate-check');
   });
 
-  test('card: an amount below the fee can be signed and sent to Square', async ({ page }) => {
-    const { install } = world(); await install(page); await signIn(page);
-    await openRow(page, 'KMD4821');
-    const d = row(page, 'KMD4821').getByTestId('placement-detail');
-    await d.getByRole('button', { name: 'Charge card' }).click();
-    const form = d.getByTestId('card-form');
-    await expect(form.getByLabel('Amount to charge')).toHaveValue('250.00');
-    await form.getByLabel('Amount to charge').fill('150');
-    await form.getByLabel("Motorist's full name").fill('Jane Doe');
-    await expect(form.getByTestId('card-release')).toContainText('I, Jane Doe, paid $150.00 by card to Dana Reyes of LotLogic on ');
-    await drawSignature(page);
-    await expect(form.getByTestId('sig-state')).toHaveText('Signed');
-    await expect(form.getByTestId('card-missing')).toHaveText('');
-    await expect(form.getByRole('button', { name: 'Charge $150 on Square' })).toBeEnabled();
-  });
-
-  test('cash: the motorist reads and signs the release; a short amount is refused; then mark removed', async ({ page }) => {
+  test('boot off: card or cash and what they paid, no motorist signature; one step takes it off', async ({ page }) => {
     const { w, install } = world(); await install(page); await signIn(page);
     await openRow(page, 'KMD4821');
     const d = row(page, 'KMD4821').getByTestId('placement-detail');
-    await d.getByRole('button', { name: 'Take cash' }).click();
-    const form = d.getByTestId('cash-form');
-    await expect(form.getByLabel('Cash you took')).toHaveValue('250.00');
-    await form.getByLabel("Motorist's full name").fill('Jane Doe');
-    const release = form.getByTestId('motorist-release');
-    await expect(release).toContainText('I, Jane Doe, paid $250.00 in cash to Dana Reyes of LotLogic on ');
-    await expect(release).toContainText('to have boot No. 2 removed from the vehicle with plate KMD4821. I confirm the boot was removed in my presence and that I have inspected the vehicle and its wheel. I release LotLogic, its agents and the property from any claim of damage arising from the boot or its removal. (Release draft-2026-12-14.2)');
-    await drawSignature(page);
-    await expect(form.getByTestId('sig-state')).toHaveText('Signed');
-    // changing the amount (or the name) clears the motorist's signature
-    await form.getByLabel('Cash you took').fill('200');
-    await expect(form.getByTestId('sig-state')).toHaveText('Not signed');
-    await expect(form.getByTestId('cash-missing')).toHaveText("Still needed: the motorist's signature");
-    await expect(form.getByRole('button', { name: 'Record cash and release' })).toBeDisabled();
-    await form.getByLabel('Cash you took').fill('250');
-    await drawSignature(page);
-    await expect(form.getByTestId('cash-missing')).toHaveText('');
-    await shot(page, '20-cash-signed');
-    await form.getByRole('button', { name: 'Record cash and release' }).click();
-    await expect(d.getByTestId('notice')).toContainText(/Paid \$250\.00 cash at \d{1,2}:\d{2} [AP]M to Dana Reyes/);
-    await expect(d.getByTestId('notice')).toContainText(`Take the boot off with its key at ${MAYFIELD}, then mark it removed.`);
-    expect(w.calls.filter((c) => c.route === 'cash').at(-1)!.body).toMatchObject({
-      deployment_id: 'd2', amount_cents: 25000, motorist_name: 'Jane Doe', signature_path: 'boot-photos/ll/d2/msig-1.png',
-    });
-    expect(w.calls.filter((c) => c.route === 'photo-url').at(-1)!.body).toMatchObject({ kind: 'motorist', deployment_id: 'd2' });
-    const rel = d.getByTestId('motorist-release-record');
-    await expect(rel).toContainText("Signed on the agent's phone");
-    await expect(rel.getByAltText('Release signed by Jane Doe')).toBeVisible();
-    await expect(d.getByTestId('placement-actions').getByRole('button')).toHaveText(['Mark removed']);
-    await expect(row(page, 'KMD4821')).toContainText('Released, take it off');
-    await shot(page, '21-cash-released');
+    await d.getByRole('button', { name: 'Boot off' }).click();
+    const form = d.getByTestId('bootoff-form');
+    await expect(form.getByLabel('Amount they paid ($)')).toHaveValue('250.00');   // the fee, to change
+    await expect(form.getByTestId('sig-pad')).toHaveCount(0);                      // nobody signs
+    await form.getByRole('button', { name: 'Boot off' }).click();
+    await expect(d.getByTestId('remove-error')).toHaveText('Still needed: how they paid (card or cash), whether a tow was dispatched.');
+    expect(w.calls.filter((c) => c.route === 'boot-off')).toHaveLength(0);
+    await form.getByRole('radio', { name: 'Card' }).check();
+    await expect(form).toContainText('Run the card in the Square app first, then record it here.');
+    await form.getByLabel('Amount they paid ($)').fill('150');
+    await form.getByRole('radio', { name: 'No' }).check();
+    await shot(page, '20-boot-off');
+    await form.getByRole('button', { name: 'Boot off' }).click();
+    await expect(d.getByTestId('toast')).toHaveText('Boot off. $150.00 card recorded.');
+    await expect(d.getByTestId('placement-actions')).toHaveCount(0);
+    const sent = w.calls.filter((c) => c.route === 'boot-off').at(-1)!.body;
+    expect(sent).toMatchObject({ deployment_id: 'd2', method: 'card', collected_cents: 15000, tow_dispatched: false });
+    expect(Date.parse(sent.removed_at)).toBeLessThanOrEqual(Date.now() + 5 * 60 * 1000);
+    await expect(row(page, 'KMD4821')).toContainText('Removed');
+    await shot(page, '21-boot-off-done');
+  });
 
-    // off the car: the time, the amount collected and whether a tow was dispatched are required; the note is not
+  test('boot off with cash', async ({ page }) => {
+    const { w, install } = world(); await install(page); await signIn(page);
+    await openRow(page, 'KMD4821');
+    const d = row(page, 'KMD4821').getByTestId('placement-detail');
+    await d.getByRole('button', { name: 'Boot off' }).click();
+    const form = d.getByTestId('bootoff-form');
+    await form.getByRole('radio', { name: 'Cash' }).check();
+    await form.getByRole('radio', { name: 'No' }).check();
+    await form.getByRole('button', { name: 'Boot off' }).click();
+    await expect(d.getByTestId('toast')).toHaveText('Boot off. $250.00 cash recorded.');
+    expect(w.calls.filter((c) => c.route === 'boot-off').at(-1)!.body).toMatchObject({ deployment_id: 'd2', method: 'cash', collected_cents: 25000 });
+  });
+
+  test('mark removed: a boot paid on the pay QR still takes the removal note', async ({ page }) => {
+    const { w, install } = world(); await install(page); await signIn(page);
+    await openRow(page, 'MWE6012');
+    const d = row(page, 'MWE6012').getByTestId('placement-detail');
+    await expect(d.getByTestId('placement-actions').getByRole('button')).toHaveText(['Mark removed']);
     await d.getByRole('button', { name: 'Mark removed' }).click();
     const rf = d.getByTestId('remove-form');
     await expect(rf.getByLabel('Time the boot came off')).not.toHaveValue('');           // now, to correct if needed
@@ -551,17 +550,14 @@ test.describe('Enforcement tab for a LotLogic agent @desktop-only', () => {
     await expect(d.getByTestId('remove-error')).toHaveText('Still needed: how much was collected ($0 if nothing), whether a tow was dispatched.');
     expect(w.calls.filter((c) => c.route === 'removed')).toHaveLength(0);
     await rf.getByLabel('Time the boot came off').fill('00:01');                       // after now: read as yesterday
-    await rf.getByLabel('Amount collected ($)').fill('150');
+    await rf.getByLabel('Amount collected ($)').fill('250');
     await rf.getByRole('radio', { name: 'No' }).check();
-    await rf.getByLabel('Notes').fill('Could only pay $150, OK by dispatch');
+    await rf.getByLabel('Notes').fill('Paid on the QR');
     await shot(page, '22a-remove-form');
     await rf.getByRole('button', { name: 'Mark removed' }).click();
     await expect(d.getByTestId('toast')).toHaveText('Marked removed.');
     await expect(d.getByTestId('placement-actions')).toHaveCount(0);
-    const sent = w.calls.filter((c) => c.route === 'removed').at(-1)!.body;
-    expect(sent).toMatchObject({ deployment_id: 'd2', collected_cents: 15000, tow_dispatched: false, note: 'Could only pay $150, OK by dispatch' });
-    expect(Date.parse(sent.removed_at)).toBeLessThanOrEqual(Date.now() + 5 * 60 * 1000);
-    await expect(row(page, 'KMD4821')).toContainText('Removed');
+    expect(w.calls.filter((c) => c.route === 'removed').at(-1)!.body).toMatchObject({ deployment_id: 'd3', collected_cents: 25000, tow_dispatched: false, note: 'Paid on the QR' });
     await shot(page, '22-removed');
   });
 
@@ -583,7 +579,7 @@ test.describe('Enforcement tab for a LotLogic agent @desktop-only', () => {
     await expect(d.getByTestId('notice').first()).toContainText('Tow dispatched at');
     await expect(d.getByTestId('notice').first()).toContainText('Texted to N Style Towing LLC by Dana Reyes. Waiting for them to text back to confirm.');
     await expect(d.getByTestId('tow-call')).toHaveText("N Style Towing LLC's line: (704) 555-0100");
-    await expect(d.getByTestId('placement-actions').getByRole('button')).toHaveText(['Show pay QR', 'Charge card', 'Take cash', 'Release without payment', 'Emergency release']);
+    await expect(d.getByTestId('placement-actions').getByRole('button')).toHaveText(['Boot off', 'Show pay QR', 'Release without payment', 'Emergency release']);
     expect(w.calls.filter((c) => c.route === 'tow')).toHaveLength(2);
     expect(w.calls.filter((c) => c.route === 'tow').at(-1)!.body).toMatchObject({ deployment_id: 'd2' });
     await shot(page, '25-tow-dispatched');
