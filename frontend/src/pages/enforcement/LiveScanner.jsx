@@ -31,6 +31,7 @@ export default function LiveScanner({ live, lockedPlate = '', onRead, onUnavaila
   const [weak, setWeak] = React.useState('');
   const [box, setBox] = React.useState(null);
   const [aspect, setAspect] = React.useState(4 / 3);
+  const [camera, setCamera] = React.useState(0); // bumped to open the camera again
 
   // The camera: on for as long as the scanner is on the page.
   React.useEffect(() => {
@@ -40,6 +41,9 @@ export default function LiveScanner({ live, lockedPlate = '', onRead, onUnavaila
       .then(async (stream) => {
         if (gone) { stream.getTracks().forEach(t => t.stop()); return; }
         streamRef.current = stream;
+        // A phone takes the camera away from a home-screen app that was put in the background: open it again.
+        const reopen = () => { if (!gone && !document.hidden) setCamera(n => n + 1); };
+        stream.getVideoTracks().forEach(t => t.addEventListener('ended', reopen));
         const v = videoRef.current;
         v.srcObject = stream;
         try { await v.play(); } catch { /* autoplay refused: the frame loop waits for the picture */ }
@@ -47,8 +51,15 @@ export default function LiveScanner({ live, lockedPlate = '', onRead, onUnavaila
         setState(s => (s === 'starting' ? 'scanning' : s));
       })
       .catch((x) => { if (!gone) cb.current.onUnavailable(cameraErrorText(x)); });
-    return () => { gone = true; streamRef.current?.getTracks().forEach(t => t.stop()); streamRef.current = null; };
-  }, []);
+    const back = () => {
+      if (!document.hidden && streamRef.current?.getVideoTracks().some(t => t.readyState === 'ended')) setCamera(n => n + 1);
+    };
+    document.addEventListener('visibilitychange', back);
+    return () => {
+      gone = true; document.removeEventListener('visibilitychange', back);
+      streamRef.current?.getTracks().forEach(t => t.stop()); streamRef.current = null;
+    };
+  }, [camera]);
 
   // Back to scanning when the parent asks for the next car.
   React.useEffect(() => {

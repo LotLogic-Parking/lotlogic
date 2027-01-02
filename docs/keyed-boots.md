@@ -39,7 +39,7 @@ time to boot-portal `scan-plate` (Plate Recognizer; nothing is stored) until a p
 at once, a weaker one when the next frame agrees. The picture then freezes with the plate boxed, and that frame is
 uploaded as the placement's plate photo. **Each frame is one Plate Recognizer lookup**, so the scanner sends at most one
 about every second and pauses after 20 frames until the agent taps Keep scanning. Where the live camera cannot run
-(blocked, or inside the iPhone/Android app's web view until the app asks for the camera) the agent takes a photo
+(blocked, or a phone that does not give a home-screen web app the camera) the agent takes a photo
 instead, read by boot-portal `read-plate`; the plate can also be typed or corrected. The backend then answers for that plate at that property (`GET /boot-approvals/plate-check`,
 lotlogic-backend `services/boot_plate_check.py`): the same verdict the tow company's Lookup gives, without the holder's
 name or phone. A parking pass, a request waiting on the office, a hold, a pause or a strip mall's do-not-tow list reads
