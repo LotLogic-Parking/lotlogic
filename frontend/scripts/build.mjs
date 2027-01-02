@@ -73,6 +73,7 @@ const result = await build({
     path.join(ROOT, 'src/resident.js'),
     path.join(ROOT, 'src/apt.js'),
     path.join(ROOT, 'src/authorization.js'),
+    path.join(ROOT, 'src/dispatch-alerts.js'),
   ],
   outdir: DIST,
   entryNames: '[name]',
@@ -133,6 +134,7 @@ for (const entry of await readdir(ROOT, { withFileTypes: true })) {
 for (const f of ['dashboard.html', 'index.html', 'visit.html', 'resident.html',
                  'apt.html', 'authorization.html', 'dashboard.js', 'visit.js', 'resident.js', 'apt.js',
                  'authorization.js', 'styles/authorization.css',
+                 'dispatch-alerts.html', 'dispatch-alerts.js', 'styles/dispatch-alerts.css',
                  'error-reporting.js', 'vercel.json', 'styles/register.css',
                  'styles/brand.css']) {
   // vercel.json must reach dist/ for the rewrites to apply to the output dir.

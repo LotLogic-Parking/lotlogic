@@ -71,6 +71,7 @@
 //     reads are paged, so those rows cannot fill the 10-row tick either.
 
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { makeSmsGate, type SmsGate } from "../_shared/sms_consent.ts";
 import { sameVehicle } from "../camera-snapshot/plate_identity.ts";
 import { excludePaused, heldThroughPause, type PauseRead } from "../_shared/pause.ts";
 import { GO_LIVE_TZ, startOfDayET, todayET } from "../_shared/go_live.ts";
@@ -94,6 +95,11 @@ export type BootDeps = {
   /** A dispatch more than this many minutes past due is not sent (BOOT_MAX_LATE_MINUTES_DEFAULT). */
   maxLateMinutes?: number;
   send?: (to: string, body: string, mediaUrls: string[]) => Promise<{ ok: boolean; status: number; error?: string }>;
+  /**
+   * SMS consent gate (_shared/sms_consent.ts). Real Twilio sends always go through one:
+   * this, or makeSmsGate(db) when absent. A number with no opt-in on record is skipped.
+   */
+  smsGate?: SmsGate;
   /** The tick's enforcement-pause read (_shared/pause.ts). Absent = no pause filter. */
   pauses?: PauseRead;
   /**
@@ -196,7 +202,7 @@ export function bootMessage(c: BootContext): string {
   const id = shortId(c.violationId);
   const now = new Date(new Date(c.enteredAt).getTime() + c.minutesHere * 60_000);
   return [
-    `[BOOT] ${c.propertyName}`,
+    `LotLogic: [BOOT] ${c.propertyName}`,
     `Plate ${c.plate}`,
     `In since ${clockETFrom(c.enteredAt, now)} (${c.minutesHere}m). No parking pass.`,
     ...(c.pauseEndedAt ? [`Held by an enforcement pause that ended at ${clockETFrom(c.pauseEndedAt, now)}. It may have left unseen.`] : []),
@@ -212,7 +218,7 @@ export function standDownMessage(c: Omit<BootContext, "minutesHere" | "enteredAt
   const why = c.reason === "registered"
     ? `registered a parking pass at ${clockET(c.at)}`
     : `was seen leaving at ${clockET(c.at)}`;
-  return [`[STAND DOWN] ${c.propertyName}`, `Plate ${c.plate} ${why}. Do not boot.`, `Ref ${id}`].join("\n");
+  return [`LotLogic: [STAND DOWN] ${c.propertyName}`, `Plate ${c.plate} ${why}. Do not boot.`, `Ref ${id}`].join("\n");
 }
 
 /**
@@ -266,11 +272,15 @@ export function makeTwilioSender(t: { accountSid: string; authToken: string; fro
 async function sendToAll(deps: BootDeps, body: string, mediaUrls: string[]): Promise<{ sent: number; error: string | null }> {
   const send = deps.send ?? (deps.twilio ? makeTwilioSender(deps.twilio) : null);
   if (!send) return { sent: 0, error: "no_twilio" };
+  // A real Twilio sender is never used without the consent gate.
+  const gate = deps.smsGate ?? (deps.send ? null : makeSmsGate(deps.db));
   let sent = 0;
   let error: string | null = null;
-  for (const to of deps.phones) {
+  for (const phone of deps.phones) {
     try {
-      const r = await send(to, body, mediaUrls);
+      const allowed = gate ? await gate(phone, body) : { to: phone, body };
+      if (!allowed) { error = error ?? "no_sms_consent"; continue; }
+      const r = await send(allowed.to, allowed.body, mediaUrls);
       if (r.ok) sent++;
       else error = `${r.status} ${r.error ?? ""}`.trim();
     } catch (e) {

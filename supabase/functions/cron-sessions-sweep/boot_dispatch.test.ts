@@ -21,14 +21,14 @@ Deno.test("shortId is the 12-hex reply id the backend webhook matches", () => {
 Deno.test("messages: boot text carries property, plate, time, address and both reply codes; stand-down names the reason", () => {
   const b = bootMessage({ propertyName: "Mayfield Memorial Apartments", address: "4912 Daybreak Dr", plate: "ABC1234",
     enteredAt: "2026-11-11T20:12:00Z", minutesHere: 11, violationId: "3f2a9c1e-8b7d-4e6f-9a0b-1c2d3e4f5a6b" });
-  assertMatch(b, /^\[BOOT\] Mayfield Memorial Apartments\n/);
+  assertMatch(b, /^LotLogic: \[BOOT\] Mayfield Memorial Apartments\n/);
   assertMatch(b, /Plate ABC1234\n/);
   assertMatch(b, /In since 3:12 PM \(11m\)\. No parking pass\./);
   assertMatch(b, /4912 Daybreak Dr/);
   assertMatch(b, /Do not boot before 3:27 PM\. Check it is still there and still unregistered\./);
   assertMatch(b, /Reply DONE-3F2A9C1E8B7D when booted, GONE-3F2A9C1E8B7D if it left\./);
   const s = standDownMessage({ propertyName: "Mayfield", address: null, plate: "ABC1234", violationId: "3f2a9c1e-8b7d-4e6f-9a0b-1c2d3e4f5a6b", reason: "left", at: "2026-11-11T20:30:00Z" });
-  assertMatch(s, /^\[STAND DOWN\] Mayfield\nPlate ABC1234 was seen leaving at 3:30 PM\. Do not boot\.\nRef 3F2A9C1E8B7D$/);
+  assertMatch(s, /^LotLogic: \[STAND DOWN\] Mayfield\nPlate ABC1234 was seen leaving at 3:30 PM\. Do not boot\.\nRef 3F2A9C1E8B7D$/);
   const r = standDownMessage({ propertyName: "Mayfield", address: null, plate: "ABC1234", violationId: "x", reason: "registered", at: "2026-11-11T20:24:00Z" });
   assertMatch(r, /registered a parking pass at 3:24 PM/);
 });

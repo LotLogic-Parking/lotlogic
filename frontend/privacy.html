@@ -31,7 +31,7 @@
   </header>
   <main class="prose">
     <h1>Privacy Policy</h1>
-    <p class="meta">Last updated: April 17, 2026 · LotLogic LLC</p>
+    <p class="meta">Last updated: December 16, 2026 · LotLogic LLC</p>
 
     <h2>1. Scope</h2>
     <p>This policy explains what information LotLogic LLC ("LotLogic," "we," "us") collects when you use our parking enforcement platform, plate registration portals, and SMS dispatch service, and how we handle that information.</p>
@@ -41,23 +41,25 @@
       <li><strong>Account information</strong> for property managers and enforcement partners: name, company, email, phone, and authentication credentials.</li>
       <li><strong>Vehicle and registration data</strong> entered by parking-pass holders: license plate, vehicle type, host unit, validity window, and optional ID photo.</li>
       <li><strong>Automated plate reads</strong> captured by our cameras at contracted properties: plate text, timestamp, confidence score, and image snapshot.</li>
-      <li><strong>SMS recipient numbers</strong> provided by contracted towing partners for dispatch alerts.</li>
+      <li><strong>SMS opt-in information</strong> from enforcement partners who choose to receive text message dispatch alerts: mobile number, and a record of the consent (the disclosure shown, the time, IP address, and browser user agent).</li>
       <li><strong>Service logs</strong>: IP address, request metadata, and error diagnostics needed to operate the service.</li>
     </ul>
 
     <h2>3. How we use information</h2>
     <ul>
       <li>To match detected license plates against registered parking passes and decide whether to dispatch enforcement.</li>
-      <li>To send transactional SMS or MMS alerts to contracted towing partners so they can service verified violations.</li>
+      <li>To send transactional SMS or MMS dispatch alerts to towing partners who have opted in to text messages, so they can service verified violations.</li>
       <li>To provide property managers with dashboards for their contracted property only.</li>
       <li>To diagnose, secure, and improve the service.</li>
     </ul>
 
-    <h2>4. SMS / text message data</h2>
-    <p>Phone numbers used for SMS dispatch are provided directly by contracted enforcement partners under a signed service agreement. <strong>We do not share SMS data or mobile opt-in information with third parties or affiliates for their own marketing purposes.</strong> SMS recipient consent and mobile numbers are used solely to deliver the dispatch alerts described in our terms.</p>
+    <h2 id="sms" style="scroll-margin-top:84px">4. SMS / text message data</h2>
+    <p>Enforcement partners choose whether to receive dispatch alerts by text message, using the optional SMS checkbox on our <a href="/dispatch-alerts.html">Dispatch Alert Preferences</a> page or in their dashboard settings. Opting in is not a condition of any agreement or service; partners who do not opt in receive alerts in the dashboard and by email. Mobile numbers and SMS consent are used solely to deliver the dispatch alerts described in our <a href="/terms.html#sms">SMS Program Terms</a>.</p>
+    <p><strong>No mobile information will be shared with third parties or affiliates for marketing or promotional purposes. Text messaging originator opt-in data and consent will not be shared with any third parties, except service providers (such as Twilio) solely to deliver the messages you requested.</strong></p>
+    <p>We never sell, rent, or transfer mobile numbers or SMS opt-in data. You can opt out at any time by replying STOP to any LotLogic text, or by turning off text alerts in your dashboard settings.</p>
 
     <h2>5. Sharing</h2>
-    <p>We share data only as needed to operate the service: with hosting and infrastructure providers (Supabase, Vercel, Railway), with the SMS carrier (Twilio) for delivery, and with the specific property or enforcement partner the data pertains to. We do not sell personal information. We may disclose information when required by law.</p>
+    <p>We share data only as needed to operate the service: with hosting and infrastructure providers (Supabase, Vercel, Railway), with the SMS carrier (Twilio) for delivery, and with the specific property or enforcement partner the data pertains to. This does not include SMS opt-in data or consent. We do not sell personal information. We may disclose information when required by law.</p>
 
     <h2>6. Retention</h2>
     <p>We retain plate events and violation records for as long as needed to operate the service and to meet legal or contractual obligations with the property owner. Account records are retained while the account is active and deleted on request after termination, except where retention is required by law.</p>
@@ -68,7 +70,7 @@
     <h2>8. Your choices</h2>
     <ul>
       <li><strong>Access or deletion</strong>: contact us to request a copy of or deletion of your data.</li>
-      <li><strong>SMS opt-out</strong>: towing partners can reply <strong>STOP</strong> to any dispatch SMS at any time to be removed.</li>
+      <li><strong>SMS opt-out</strong>: partners can reply <strong>STOP</strong> to any LotLogic text at any time, or turn off text alerts in dashboard settings. Reply <strong>START</strong> or re-enable on the <a href="/dispatch-alerts.html">Dispatch Alert Preferences</a> page to resume.</li>
       <li><strong>Help</strong>: reply <strong>HELP</strong> to an SMS, or email us, for support.</li>
     </ul>
 
@@ -89,7 +91,7 @@
         <div class="cols">
           <div class="col"><b>Properties</b><a href="/pitch-apartments.html">Apartments</a><a href="/#commercial">Commercial</a></div>
           <div class="col"><b>Company</b><a href="/services.html">Services</a><a href="/pitch-tow.html">Enforcement partners</a><a href="/blog/">Blog</a><a href="/#demo">Contact</a><a href="/app">Sign in</a></div>
-          <div class="col"><b>Legal</b><a href="/privacy.html">Privacy</a><a href="/terms.html">Terms</a></div>
+          <div class="col"><b>Legal</b><a href="/privacy.html">Privacy</a><a href="/terms.html">Terms</a><a href="/dispatch-alerts.html">SMS Alerts</a></div>
         </div>
       </div>
       <div class="bottom">© 2026 LotLogic LLC · Parking management &amp; enforcement · Charlotte, NC</div>
