@@ -46,7 +46,7 @@ import {
 } from './shared/aptFlow.js';
 import {
   createDocSlot, mountDocCard, prepareFile, xhrUpload, thumbnailHtml, isSatisfied, isBusy,
-  formatBytes,
+  formatBytes, uploadFilename, uploadTimeoutMs,
 } from './shared/docCard.js';
 
 const S = STRINGS.en;
@@ -105,6 +105,21 @@ const ICONS = {
 };
 
 // ── shared helpers (unchanged for the short-term form) ─────────────────────
+// A phone camera photo is 3-7 MB, and on slow mobile data that missed the
+// 30-second upload limit: 1 in 5 uploads timed out on 2027-01-01 (Railway 499s,
+// the failures all 1.5-7 MB). Shrink a photo to 2000 px JPEG first, as the
+// document cards do; a PDF, or a photo this browser cannot decode (HEIC on
+// Android), goes as chosen.
+async function guestUploadFile(file, kind) {
+  try {
+    const p = await prepareFile(file);
+    if (p.type === 'application/pdf') return file;
+    return new File([p.blob], uploadFilename(kind, p.type), { type: p.type });
+  } catch {
+    return file;
+  }
+}
+
 async function uploadFile(file, kind, timeoutMs = 30000) {
   const recaptchaToken = await getRecaptchaToken('apartment_upload').catch(() => null);
   if (!recaptchaToken) {
@@ -1623,9 +1638,11 @@ async function handleGuestSubmit(e) {
     if (!idFile) throw new Error('Please attach a photo of your ID.');
 
     setProgress('Uploading plate photo…');
-    const platePhotoUrl = await uploadFile(platePhotoFile, 'plate');
+    const platePhoto = await guestUploadFile(platePhotoFile, 'plate');
+    const platePhotoUrl = await uploadFile(platePhoto, 'plate', uploadTimeoutMs(platePhoto.size));
     setProgress('Uploading ID…');
-    const idPhotoUrl = await uploadFile(idFile, 'id');
+    const idPhoto = await guestUploadFile(idFile, 'id');
+    const idPhotoUrl = await uploadFile(idPhoto, 'id', uploadTimeoutMs(idPhoto.size));
 
     setProgress('Submitting…');
     const recaptchaToken = await getRecaptchaToken('pass_register').catch(() => null);
