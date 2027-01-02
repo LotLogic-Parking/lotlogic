@@ -71,6 +71,7 @@ import { cashBody } from "./cash.ts";
 import { removalBody, removalLine } from "./removal.ts";
 import { ETA_TOKEN_TTL_MS, etaMinutes, newEtaToken, sendSms, towCancelText, towRef, towState, towText, validLatLon, usPhone } from "./tow.ts";
 import { plateCheck } from "./plate_check.ts";
+import { propertyView } from "./property_view.ts";
 import { cardBody, checkCardPayment, feeAmount, paymentIdFromOrder, unclaimedCardPayments } from "./card.ts";
 import { adminEmails, adminFromAuthMe, DEFAULT_DASHBOARD_API, looksLikeJwt, memberFromAuthMe } from "./admin.ts";
 import { addAgent, isLotLogicAgent, listAgents, removeAgent, resendAgent, supabaseStore, type TeamCall } from "./agents.ts";
@@ -120,11 +121,17 @@ Deno.serve(async (req) => {
       if (route === "do-not-tow") return json(await listDoNotTow(db, me, url.searchParams.get("property_id")));
       if (route === "card-recent") return json(await cardRecent(db, me));
       if (route === "strip-malls") return json(await listStripMalls(db, me));
-      if (route === "plate-check") {
+      if (route === "plate-check" || route === "property-view") {
         const [props, pauses] = await Promise.all([listProperties(db, me), readPauses(db, new Date())]);
+        // A LotLogic driver sees his own lots only (owner, 2027-01-02: "only seeing the apartments he's at").
+        const mine = ownBootsOnly(me) ? props.properties.filter((p) => (p as { assigned?: boolean }).assigned === true) : props.properties;
+        const active = pauses.ok ? pauses.active : null;
+        if (route === "property-view") {
+          return json(await propertyView(db, { propertyId: url.searchParams.get("property_id"), now: new Date(), myProperties: mine, pauses: active }));
+        }
         return json(await plateCheck(db, {
           plate: url.searchParams.get("plate"), propertyId: url.searchParams.get("property_id"), now: new Date(),
-          myProperties: props.properties, pauses: pauses.ok ? pauses.active : null,
+          myProperties: mine, pauses: active,
         }));
       }
     }

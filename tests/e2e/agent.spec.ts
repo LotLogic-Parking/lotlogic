@@ -87,6 +87,14 @@ function world() {
       return ok({ me, placements: placements.slice().sort((a, b) => b.applied_at.localeCompare(a.applied_at)).map(row) });
     }
     if (route === 'properties') return ok({ properties: w.properties });
+    if (route === 'property-view') {
+      const pr = w.properties.find((p: any) => p.id === q.get('property_id'));
+      if (!pr) return no(404, 'unknown_property', "That property isn't one of yours.");
+      return ok({ property: { id: pr.id, name: pr.name, address: pr.address, paused_until: null },
+        residents: [{ id: 'r1', plate: 'RES100', unit: '4916', name: 'Maria Lopez', vehicle: 'Black Honda Civic', phone: '+17045550111', pending: false }],
+        visitors: [{ id: 'v1', plate: 'VIS200', host_unit: '12', name: 'Sam Lee', vehicle: 'Blue Kia Soul', valid_until: new Date(Date.now() + 3 * 3600e3).toISOString() }],
+        ended_today: [], do_not_tow: [] });
+    }
     if (route === 'plate-check') {
       const plate = q.get('plate');
       const property = { id: q.get('property_id'), name: MAYFIELD };
@@ -245,7 +253,8 @@ test.describe('Enforcement tab for a LotLogic agent @desktop-only', () => {
     await install(page);
     await signIn(page, 'bootman');
     await expect(nav(page)).toHaveText(['Cameras', 'Boots']);
-    await expect(page.getByRole('tablist', { name: 'Enforcement' })).toHaveCount(0);
+    // Boots and, view only, his Apartments (owner, 2027-01-02)
+    await expect(page.getByRole('tablist', { name: 'Enforcement' }).getByRole('tab')).toHaveText([/^Boots/, /^Apartments/]);
     await expect(page.getByTestId('enforcement-page').getByRole('heading', { name: 'Boots' })).toBeVisible();
     await expect(page.getByTestId('placement-row')).toHaveCount(4);
     await expect(page.getByTestId('boot-a-car')).toBeVisible();
@@ -438,6 +447,28 @@ test.describe('Enforcement tab for a LotLogic agent @desktop-only', () => {
     const lock = w.calls.filter((c) => c.route === 'lock').at(-1)!.body;
     expect(lock.plate_text).toBe('TST900');
     expect(lock.plate_read).toBeUndefined();
+  });
+
+  test('a driver sees his apartments and who is registered there, and can change nothing', async ({ page }) => {
+    const { w, install } = world(); w.bootman = true;
+    w.properties = [{ id: 'p1', name: MAYFIELD, address: '4912 Daybreak Dr, Charlotte, NC 28269', assigned: true } as any, { id: 'p9', name: '4 Seasons', address: '', assigned: false } as any];
+    await install(page); await signIn(page, 'bootman');
+    await page.getByTestId('enf-tab-apartments').click();
+    const list = page.getByTestId('apt-list');
+    await expect(list.getByTestId('apt-open')).toHaveCount(1);             // his lot only, not 4 Seasons
+    await expect(list).not.toContainText('4 Seasons');
+    await list.getByTestId('apt-open').click();
+    const d = page.getByTestId('apt-detail');
+    await expect(d.getByTestId('apt-resident')).toContainText('Resident · Unit 4916');
+    await expect(d.getByTestId('apt-resident')).toContainText('Maria Lopez');
+    await expect(d.getByTestId('apt-visitor')).toContainText('Visitor · Parking pass from Unit 12');
+    await d.getByLabel('Search passes').fill('vis2');
+    await expect(d.getByTestId('apt-resident')).toHaveCount(0);
+    await expect(d.getByTestId('apt-visitor')).toHaveCount(1);
+    // view only: no buttons but Back and Refresh
+    await expect(d.getByRole('button')).toHaveText(['‹ My apartments', 'Refresh']);
+    expect(w.calls.filter((c) => c.route === 'property-view').at(-1)!.body).toBeNull();
+    await shot(page, '41-driver-apartment');
   });
 
   test('check a plate: a resident is not a violation; no parking pass is', async ({ page }) => {
