@@ -124,7 +124,9 @@ Deno.serve(async (req) => {
         const [props, pauses] = await Promise.all([listProperties(db, me), readPauses(db, new Date())]);
         return json(await plateCheck(db, {
           plate: url.searchParams.get("plate"), propertyId: url.searchParams.get("property_id"), now: new Date(),
-          myProperties: props.properties, pauses: pauses.ok ? pauses.active : null,
+          // A LotLogic driver checks plates at his own lots only (owner, 2027-01-02: "only seeing the apartments he's at").
+          myProperties: ownBootsOnly(me) ? props.properties.filter((p) => (p as { assigned?: boolean }).assigned === true) : props.properties,
+          pauses: pauses.ok ? pauses.active : null,
         }));
       }
     }
