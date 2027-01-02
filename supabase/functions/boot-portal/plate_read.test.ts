@@ -1,5 +1,5 @@
 import { assertEquals, assertRejects } from "https://deno.land/std@0.224.0/assert/mod.ts";
-import { NO_READ, parsePlateRead, readPlate } from "./plate_read.ts";
+import { NO_READ, parsePlateBox, parsePlateRead, readPlate, readPlateAndBox, SCAN_FRAME_MAX_CHARS, scanFrame } from "./plate_read.ts";
 
 const PR = {
   results: [
@@ -38,4 +38,33 @@ Deno.test("readPlate: asks for make/model/color, and reads the plate alone when 
 Deno.test("readPlate: a reader error is thrown, for the route to answer 'type it'", async () => {
   const fetchFn = (async () => new Response("no", { status: 500 })) as unknown as typeof fetch;
   await assertRejects(() => readPlate(new Blob([]), { token: "t", fetchFn }));
+});
+
+Deno.test("parsePlateBox: the best plate's box, or null", () => {
+  const body = { results: [
+    { plate: "zz1", score: 0.4, box: { xmin: 1, ymin: 2, xmax: 3, ymax: 4 } },
+    { plate: "kmd4821", score: 0.91, box: { xmin: 310, ymin: 220, xmax: 520, ymax: 300 } },
+  ] };
+  assertEquals(parsePlateBox(body), { xmin: 310, ymin: 220, xmax: 520, ymax: 300 });
+  assertEquals(parsePlateBox({ results: [{ plate: "kmd4821", score: 0.9 }] }), null);
+  assertEquals(parsePlateBox({ results: [{ plate: "kmd4821", box: { xmin: 5, ymin: 5, xmax: 5, ymax: 9 } }] }), null);
+  assertEquals(parsePlateBox(null), null);
+});
+
+Deno.test("readPlateAndBox: the read and the box from one call", async () => {
+  const fetchFn = (async () => Response.json({ results: [{ plate: "kmd4821", score: 0.9, region: { code: "us-nc" },
+    box: { xmin: 10, ymin: 20, xmax: 110, ymax: 60 } }] })) as unknown as typeof fetch;
+  const r = await readPlateAndBox(new Blob([new Uint8Array([1])]), { token: "t", fetchFn });
+  assertEquals(r.read.plate, "KMD4821");
+  assertEquals(r.box, { xmin: 10, ymin: 20, xmax: 110, ymax: 60 });
+});
+
+Deno.test("scanFrame: a base64 JPEG within the size limit, nothing else", () => {
+  const b64 = btoa(String.fromCharCode(...new Uint8Array(120).fill(7)));
+  assertEquals(scanFrame(b64)?.length, 120);
+  assertEquals(scanFrame(`data:image/jpeg;base64,${b64}`)?.length, 120);
+  assertEquals(scanFrame("short"), null);
+  assertEquals(scanFrame(b64.replace("B", "!")), null);
+  assertEquals(scanFrame("A".repeat(SCAN_FRAME_MAX_CHARS + 4)), null);
+  assertEquals(scanFrame(undefined), null);
 });

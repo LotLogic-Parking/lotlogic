@@ -68,6 +68,7 @@ function world() {
   const w = {
     placements, calls: [] as Array<{ route: string; body: any }>, admin: false, bootman: false, smsFails: false,
     read: null as null | Record<string, unknown>,   // what read-plate reads off the plate photo; null: nothing
+    scans: [] as Array<Record<string, unknown>>,     // what scan-plate answers, a frame at a time; empty: nothing read
     properties: [{ id: 'p1', name: MAYFIELD, address: '4912 Daybreak Dr, Charlotte, NC 28269' }] as Array<Record<string, string>>,
   };
   const byId = (id: string) => placements.find((p) => p.id === id);
@@ -101,6 +102,9 @@ function world() {
       const ext = prefix === 'sig' || prefix === 'msig' ? 'png' : 'jpg';
       const dir = body.deployment_id ?? 'new';
       return ok({ upload_url: `https://storage.test/put/${dir}/${body.kind}`, photo_path: `boot-photos/ll/${dir}/${prefix}-1.${ext}` });
+    }
+    if (route === 'scan-plate') {
+      return ok(w.scans.shift() ?? { read: { plate: null, state: null, score: null, make: null, model: null, color: null }, box: null });
     }
     if (route === 'read-plate') {
       return ok({ read: w.read ?? { plate: null, state: null, score: null, make: null, model: null, color: null } });
@@ -284,6 +288,77 @@ test.describe('Enforcement tab for a LotLogic agent @desktop-only', () => {
     await shot(page, '01-agent-boots');
     await props.scrollIntoViewIfNeeded();
     await shot(page, '02-agent-properties');
+  });
+
+  // Check a plate: scan it with the phone, and the backend says whether the car is registered at the property
+  // (GET /boot-approvals/plate-check). A covered car never offers the boot; an uncovered one opens Boot a car with
+  // the property, the photo and the read carried over.
+  // This browser has no camera, so the live scanner gives way to a photo (the fallback on a phone that blocks it).
+  test('check a plate with a photo (no live camera): a covered car is DO NOT BOOT, an uncovered one goes on to Boot a car', async ({ page }) => {
+    const { w, install } = world(); await install(page); await signIn(page);
+    const checks: string[] = [];
+    const answers: Record<string, object> = {
+      PNX4821: { verdict: 'resident', detail: { unit: '4B', plate: 'PNX4821', vehicle: 'white Honda Civic', pass_kind: 'long-term' } },
+      HJK2207: { verdict: 'not_registered', detail: { plate: 'HJK2207' }, suggestions: [{ plate: 'HJK2287', status: 'active', active_now: true, unit: '2C', valid_until: null }] },
+      HJK2287: { verdict: 'guest', detail: { unit: '2C', plate: 'HJK2287', vehicle: '', hours_left: 6 } },
+    };
+    await page.route((u) => u.href.startsWith(`${API}/boot-approvals/plate-check`), (r: Route) => {
+      const q = new URL(r.request().url()).searchParams;
+      checks.push(`${q.get('property_id')}:${q.get('plate')}`);
+      const a = answers[String(q.get('plate'))] ?? { verdict: 'not_registered', detail: { plate: q.get('plate') } };
+      return r.fulfill({ status: 200, contentType: 'application/json',
+        body: JSON.stringify({ plate: q.get('plate'), property_id: 'p1', property_name: MAYFIELD, strip_mall: false, ...a }) });
+    });
+    await page.getByTestId('check-a-plate').click();
+    const flow = page.getByTestId('plate-check');
+    await expect(flow.getByLabel('Property')).toHaveValue('p1');               // the agent's only property
+    await expect(flow.getByTestId('scan-camera-note')).toContainText(/Scan with a photo|scan with a photo/);
+    await expect(flow.getByTestId('live-scanner')).toHaveCount(0);
+    await expect(flow.getByTestId('check-scan')).toHaveAttribute('capture', 'environment');
+    await expect(flow.getByTestId('check-run')).toBeDisabled();
+    await shot(page, '33-check-a-plate');
+
+    // a car with a parking pass
+    w.read = { plate: 'PNX4821', state: 'NC', score: 0.93, make: 'Honda', model: 'Civic', color: 'White' };
+    await flow.getByTestId('check-scan').setInputFiles({ name: 'plate.jpg', ...jpg });
+    const verdict = flow.getByTestId('check-verdict');
+    await expect(verdict).toHaveAttribute('data-verdict', 'resident');
+    await expect(verdict).toContainText('DO NOT BOOT');
+    await expect(verdict).toContainText('Parking pass · Unit 4B');
+    await expect(verdict).toContainText('Car on the parking pass: white Honda Civic');
+    await expect(flow.getByTestId('check-plate')).toHaveValue('PNX4821');
+    await expect(flow.getByTestId('check-scan-note')).toContainText('Read from the photo: White Honda Civic.');
+    await expect(flow.getByTestId('check-boot')).toHaveCount(0);
+    await shot(page, '34-check-do-not-boot');
+
+    // the next car: no parking pass, and a near miss on file is one tap away
+    w.read = { plate: 'HJK2207', state: 'SC', score: 0.9, make: 'Kia', model: 'Soul', color: 'Blue' };
+    await flow.getByTestId('check-scan').setInputFiles({ name: 'plate.jpg', ...jpg });
+    await expect(verdict).toHaveAttribute('data-verdict', 'not_registered');
+    await expect(verdict).toContainText('NO PARKING PASS');
+    await expect(verdict).toContainText(`No parking pass or hold at ${MAYFIELD}`);
+    await expect(flow.getByTestId('check-suggestions')).toContainText('HJK2287 · Parking pass · Unit 2C');
+    await shot(page, '35-check-no-parking-pass');
+    await flow.getByRole('button', { name: 'Check plate HJK2287' }).click();
+    await expect(verdict).toHaveAttribute('data-verdict', 'guest');
+    await expect(flow.getByTestId('check-boot')).toHaveCount(0);
+
+    // editing the plate clears the answer; checking the plate as read offers the boot
+    await flow.getByTestId('check-plate').fill('hjk-2207');
+    await expect(verdict).toHaveCount(0);
+    await flow.getByTestId('check-run').click();
+    await expect(verdict).toContainText('NO PARKING PASS');
+    expect(checks).toEqual(['p1:PNX4821', 'p1:HJK2207', 'p1:HJK2287', 'p1:HJK2207']);
+    await flow.getByTestId('check-boot').click();
+
+    // Boot a car opens with the property, the plate photo and the read already in: only the boot photo is left
+    const form = page.getByTestId('place-form');
+    await expect(form.getByLabel('Property', { exact: true })).toHaveValue('p1');
+    await expect(form.getByLabel('Plate', { exact: true })).toHaveValue('HJK2207');
+    await expect(form.getByLabel('State')).toHaveValue('SC');
+    await expect(form.getByTestId('place-plate-read')).toContainText('Read from the photo: Blue Kia Soul');
+    await expect(form.getByTestId('place-missing')).toHaveText('Still needed: photo of the boot on the car');
+    await shot(page, '36-check-to-boot-a-car');
   });
 
   test('no live property at all: the agent is told so', async ({ page }) => {
@@ -607,6 +682,90 @@ test.describe('Enforcement tab for a LotLogic agent @desktop-only', () => {
     await expect(d.getByTestId('toast')).toHaveText('Emergency release recorded. Open the boot with its key, then mark it removed.');
     await expect(d.getByTestId('placement-actions').getByRole('button')).toHaveText(['Mark removed']);
     expect(w.calls.find((c) => c.route === 'emergency')?.body).toMatchObject({ deployment_id: 'd2', reason: 'medical' });
+  });
+});
+
+// The live scanner: the phone's camera in the page (a canvas stream here), a frame at a time to boot-portal
+// scan-plate until a plate is read; then the picture freezes with the plate boxed and the plate is checked.
+test.describe('Check a plate with the live scanner @desktop-only', () => {
+  // A camera for the page: a moving canvas as the video stream, so no browser flag or device is needed.
+  test.beforeEach(async ({ page }) => {
+    await page.addInitScript(() => {
+      const md: any = navigator.mediaDevices ?? {};
+      if (!navigator.mediaDevices) Object.defineProperty(navigator, 'mediaDevices', { value: md });
+      md.getUserMedia = async () => {
+        const c = document.createElement('canvas'); c.width = 640; c.height = 480;
+        const g = c.getContext('2d')!;
+        let n = 0;
+        setInterval(() => { g.fillStyle = n++ % 2 ? '#445566' : '#556677'; g.fillRect(0, 0, 640, 480); g.fillStyle = '#eee'; g.fillRect(200, 180, 220, 80); }, 100);
+        return (c as any).captureStream(10);
+      };
+    });
+  });
+
+  test('the camera reads the plate, locks on it and answers; Scan next car goes again; the frame becomes the plate photo', async ({ page }) => {
+    const { w, install } = world(); await install(page); await signIn(page);
+    const none = { plate: null, state: null, score: null, make: null, model: null, color: null };
+    const answers: Record<string, object> = {
+      PNX4821: { verdict: 'resident', detail: { unit: '4B', plate: 'PNX4821', vehicle: 'white Honda Civic' } },
+      HJK2207: { verdict: 'not_registered', detail: { plate: 'HJK2207' } },
+    };
+    await page.route((u) => u.href.startsWith(`${API}/boot-approvals/plate-check`), (r: Route) => {
+      const plate = String(new URL(r.request().url()).searchParams.get('plate'));
+      return r.fulfill({ status: 200, contentType: 'application/json',
+        body: JSON.stringify({ plate, property_id: 'p1', property_name: MAYFIELD, strip_mall: false, ...answers[plate] }) });
+    });
+    // two frames with nothing, a weak read the next frame confirms
+    w.scans = [
+      { read: none, box: null }, { read: none, box: null },
+      { read: { ...none, plate: 'PNX4821', state: 'NC', score: 0.62 }, box: null },
+      { read: { ...none, plate: 'PNX4821', state: 'NC', score: 0.64, make: 'Honda', model: 'Civic', color: 'White' }, box: { xmin: 200, ymin: 180, xmax: 420, ymax: 260 } },
+    ];
+    await page.getByTestId('check-a-plate').click();
+    const flow = page.getByTestId('plate-check');
+    const scanner = flow.getByTestId('live-scanner');
+    await expect(scanner).toHaveAttribute('data-state', 'locked', { timeout: 20_000 });
+    await expect(scanner.getByTestId('scan-box')).toBeVisible();
+    await expect(flow.getByTestId('check-plate')).toHaveValue('PNX4821');
+    const verdict = flow.getByTestId('check-verdict');
+    await expect(verdict).toHaveAttribute('data-verdict', 'resident');
+    await expect(verdict).toContainText('DO NOT BOOT');
+    await expect(flow.getByTestId('check-boot')).toHaveCount(0);
+    const frames = w.calls.filter((c) => c.route === 'scan-plate');
+    expect(frames).toHaveLength(4);                                  // it stopped asking once it locked
+    expect(frames[0].body.image).toMatch(/^\/9j\//);                 // a base64 JPEG
+    await shot(page, '37-live-scan-do-not-boot');
+
+    // the next car: a sure read locks on the first frame, and offers the boot with the frame as the plate photo
+    w.scans = [{ read: { ...none, plate: 'HJK2207', state: 'SC', score: 0.93, make: 'Kia', model: 'Soul', color: 'Blue' }, box: { xmin: 100, ymin: 100, xmax: 300, ymax: 170 } }];
+    await flow.getByTestId('scan-next').click();
+    await expect(verdict).toHaveAttribute('data-verdict', 'not_registered', { timeout: 20_000 });
+    await expect(scanner).toHaveAttribute('data-state', 'locked');
+    expect(w.calls.filter((c) => c.route === 'scan-plate')).toHaveLength(5);
+    await shot(page, '38-live-scan-no-parking-pass');
+    await expect(flow.getByTestId('check-boot')).toHaveText('Boot this car');
+    expect(w.calls.filter((c) => c.route === 'photo-url' && c.body.kind === 'plate')).toHaveLength(2);
+    await flow.getByTestId('check-boot').click();
+    const form = page.getByTestId('place-form');
+    await expect(form.getByLabel('Plate', { exact: true })).toHaveValue('HJK2207');
+    await expect(form.getByLabel('State')).toHaveValue('SC');
+    await expect(form.getByTestId('place-missing')).toHaveText('Still needed: photo of the boot on the car');
+  });
+
+  test('the scanner pauses after its frame budget and goes on with a tap; a photo is one tap away', async ({ page }) => {
+    const { w, install } = world(); await install(page); await signIn(page);
+    await page.getByTestId('check-a-plate').click();
+    const flow = page.getByTestId('plate-check');
+    const scanner = flow.getByTestId('live-scanner');
+    await expect(scanner).toHaveAttribute('data-state', 'paused', { timeout: 45_000 });
+    expect(w.calls.filter((c) => c.route === 'scan-plate')).toHaveLength(20);
+    await scanner.getByTestId('scan-resume').click();
+    await expect(scanner).toHaveAttribute('data-state', 'scanning');
+    await flow.getByTestId('scan-use-photo').click();
+    await expect(flow.getByTestId('live-scanner')).toHaveCount(0);
+    await expect(flow.getByTestId('check-scan')).toBeVisible();
+    await flow.getByTestId('scan-use-live').click();
+    await expect(flow.getByTestId('live-scanner')).toBeVisible();
   });
 });
 

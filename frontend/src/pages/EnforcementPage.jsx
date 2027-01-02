@@ -9,13 +9,14 @@ import {
   cashReleaseText, cleanBootNumber, readSquareReturn, SQUARE_PENDING_KEY, SQUARE_PENDING_MAX_MS, SQUARE_RETURN_KEY, squareChargeUrl,
   dollarsToCents, editPlacement, lockBody, newPlacement, normPlate, onCar, payPageFor, PLACEMENT_PHOTO, PLATE_PHOTO,
   placementActions, placementCounts, placementMissing, placementNotices, placementStatus, signMissing, signPlacement,
-  sortPlacements, vehicleLine, hhmmNow, removalBody, removalMissing,
+  sortPlacements, vehicleLine, hhmmNow, removalBody, removalMissing, placementFromCheck,
 } from '../agent/logic.js';
 import { fmtETStamp } from '../lib/holdTime.js';
 import { memberPhone } from '../lib/partnerTeam.js';
 import { telHref } from '../lib/permitsQueue.js';
 import { PauseIcon } from './office/PauseBanners.jsx';
 import BootRequestsSection from './enforcement/BootRequestsSection.jsx';
+import PlateCheckFlow from './enforcement/PlateCheckFlow.jsx';
 import { lazyPage } from '../lib/lazyPage.js';
 import { loadCameras } from '../lib/cameras.js';
 
@@ -135,12 +136,13 @@ function PhotoField({ testid, photo, preview, uploading, onFile }) {
   );
 }
 
-function PlaceFlow({ properties, pausesUnknown = false, me, onExit, onChanged }) {
-  const [f, setF] = React.useState(() => ({ ...newPlacement(), signed_name: me?.name || '' }));
+// `start` is a plate check's hand-off (enforcement/PlateCheckFlow.jsx): the property, the plate photo and its read.
+function PlaceFlow({ properties, pausesUnknown = false, me, start = null, onExit, onChanged }) {
+  const [f, setF] = React.useState(() => ({ ...(start ? placementFromCheck(start) : newPlacement()), signed_name: me?.name || '' }));
   const [error, setError] = React.useState('');
   const [busy, setBusy] = React.useState(false);
   const [uploading, setUploading] = React.useState({ plate: false, lock: false });
-  const [reading, setReading] = React.useState('');   // '' | 'reading' | 'read' | 'unread'
+  const [reading, setReading] = React.useState(start?.plate_photo_path ? 'read' : '');   // '' | 'reading' | 'read' | 'unread'
 
   // Start on the agent's only property, else the one they last booted at.
   React.useEffect(() => {
@@ -1206,6 +1208,8 @@ export default function EnforcementPage({ agent = false, bootsOnly = false, onLo
   const [err, setErr] = React.useState('');
   const [open, setOpen] = React.useState(null);
   const [placing, setPlacing] = React.useState(false);
+  const [checking, setChecking] = React.useState(false);
+  const [placeStart, setPlaceStart] = React.useState(null); // a plate check handed to Boot a car
   const [asOf, setAsOf] = React.useState(null);
   const tabs = bootsOnly ? [{ id: 'boots', label: 'Boots' }] : agent ? AGENT_TABS : ADMIN_TABS;
   const [tab, setTabState] = React.useState(() => {
@@ -1238,11 +1242,20 @@ export default function EnforcementPage({ agent = false, bootsOnly = false, onLo
   }, [load, loadProperties]);
   React.useEffect(() => { if (placing) loadProperties(); }, [placing, loadProperties]);
 
+  const bootLots = bootsOnly ? myLots(properties) : (properties || []);
   if (placing) {
     return (
       <section className="ls ls--blue enf" aria-label="Enforcement" data-testid="enforcement-page">
-        <PlaceFlow properties={bootsOnly ? myLots(properties) : (properties || [])} pausesUnknown={pausesUnknown} me={me}
-          onChanged={load} onExit={(id) => { setPlacing(false); setOpen(id); load(); window.scrollTo(0, 0); }} />
+        <PlaceFlow properties={bootLots} pausesUnknown={pausesUnknown} me={me} start={placeStart}
+          onChanged={load} onExit={(id) => { setPlacing(false); setPlaceStart(null); setOpen(id); load(); window.scrollTo(0, 0); }} />
+      </section>
+    );
+  }
+  if (checking) {
+    return (
+      <section className="ls ls--blue enf" aria-label="Enforcement" data-testid="enforcement-page">
+        <PlateCheckFlow properties={bootLots} onExit={() => { setChecking(false); window.scrollTo(0, 0); }}
+          onBoot={(start) => { setPlaceStart(start); setChecking(false); setPlacing(true); window.scrollTo(0, 0); }} />
       </section>
     );
   }
@@ -1276,6 +1289,7 @@ export default function EnforcementPage({ agent = false, bootsOnly = false, onLo
               <>
                 <div className="enf-actions">
                   <button type="button" className="pq-btn pq-btn--primary" data-testid="boot-a-car" onClick={() => { setPlacing(true); window.scrollTo(0, 0); }}>Boot a car</button>
+                  <button type="button" className="pq-btn" data-testid="check-a-plate" onClick={() => { setChecking(true); window.scrollTo(0, 0); }}>Check a plate</button>
                 </div>
                 <dl className="ls-tiles ls-tiles--wrap" aria-label="Boots on cars">
                   <div className="ls-tile"><dt className="ls-tile-l">On cars</dt><dd className="ls-tile-n">{counts.onCars}</dd></div>

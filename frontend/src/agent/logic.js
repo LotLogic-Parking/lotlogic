@@ -231,6 +231,20 @@ export function applyPlateRead(f, read) {
   return next;
 }
 
+/**
+ * A new placement started from a plate check (lib/plateCheck.js): the property, the plate photo already taken and its
+ * read, and the plate as it was checked (the agent may have corrected the read), so nothing is photographed twice.
+ */
+export function placementFromCheck(start) {
+  const s = start || {};
+  let f = { ...newPlacement(), property_id: s.property_id || '' };
+  if (s.plate_photo_path) {
+    f = applyPlateRead({ ...f, plate_photo_path: s.plate_photo_path, plate_photo_preview: s.plate_photo_preview || '' }, s.read);
+  }
+  const plate = normPlate(s.plate);
+  return plate ? { ...f, plate } : f;
+}
+
 /** "White Toyota Camry", or "" when nothing is known about the car. */
 export function vehicleLine(f) {
   return [f?.color, f?.make, f?.model].map((x) => String(x || '').trim()).filter(Boolean).join(' ');

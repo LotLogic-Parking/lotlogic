@@ -38,11 +38,44 @@ export function parsePlateRead(body: unknown): PlateRead {
   };
 }
 
+/** Where the best plate is in the picture, in the picture's own pixels; null when none was found. */
+export type PlateBox = { xmin: number; ymin: number; xmax: number; ymax: number };
+export function parsePlateBox(body: unknown): PlateBox | null {
+  const results: Any[] = Array.isArray((body as Any)?.results) ? (body as Any).results : [];
+  const best = results.filter((r) => typeof r?.plate === "string" && r.plate.trim())
+    .sort((a, b) => (Number(b.score) || 0) - (Number(a.score) || 0))[0];
+  const b = best?.box;
+  const n = [b?.xmin, b?.ymin, b?.xmax, b?.ymax].map(Number);
+  return n.every(Number.isFinite) && n[2] > n[0] && n[3] > n[1] ? { xmin: n[0], ymin: n[1], xmax: n[2], ymax: n[3] } : null;
+}
+
+/** A live-scan frame (boot-portal scan-plate): a base64 JPEG of at most this many characters (about 450 KB). */
+export const SCAN_FRAME_MAX_CHARS = 600_000;
+/** The frame's bytes, or null when it is missing, too big or not base64 (a `data:` prefix is fine). */
+export function scanFrame(raw: unknown): Uint8Array | null {
+  if (typeof raw !== "string") return null;
+  const b64 = raw.replace(/^data:image\/jpeg;base64,/, "");
+  if (b64.length < 100 || b64.length > SCAN_FRAME_MAX_CHARS || !/^[A-Za-z0-9+/]+={0,2}$/.test(b64)) return null;
+  try {
+    return Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+  } catch {
+    return null;
+  }
+}
+
 /** Send the photo to Plate Recognizer (US plates, make/model/color when the plan has it) and read the answer. */
 export async function readPlate(
   image: Blob,
   opts: { token: string; url?: string; fetchFn?: typeof fetch; timeoutMs?: number },
 ): Promise<PlateRead> {
+  return (await readPlateAndBox(image, opts)).read;
+}
+
+/** The same read, with where the plate is in the picture (the live scanner draws it). */
+export async function readPlateAndBox(
+  image: Blob,
+  opts: { token: string; url?: string; fetchFn?: typeof fetch; timeoutMs?: number },
+): Promise<{ read: PlateRead; box: PlateBox | null }> {
   const call = (mmc: boolean) => {
     const fd = new FormData();
     fd.append("upload", image, "plate.jpg");
@@ -56,5 +89,6 @@ export async function readPlate(
   let res = await call(true);
   if (res.status === 402 || res.status === 403) res = await call(false);
   if (!res.ok) throw new Error(`plate reader answered ${res.status}`);
-  return parsePlateRead(await res.json());
+  const body = await res.json();
+  return { read: parsePlateRead(body), box: parsePlateBox(body) };
 }
