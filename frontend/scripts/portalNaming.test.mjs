@@ -112,6 +112,8 @@ export const OFFICE_DASHBOARD_FILES = [
   'src/lib/officePasses.js',
   // A boot driver's Check a plate (owner, 2027-01-02: "quickly see who's a resident and who a visitor is").
   'src/pages/enforcement/PlateCheck.jsx',
+  // A boot driver's Apartments tab, view only (owner, 2027-01-02).
+  'src/pages/enforcement/Apartments.jsx',
 ];
 export const OFFICE_DASHBOARD_DIRS = ['src/pages/office/day', 'src/pages/office/passes'];
 const OFFICE_WORDS = /\b(permanent|temporary|driver)s?\b/i;

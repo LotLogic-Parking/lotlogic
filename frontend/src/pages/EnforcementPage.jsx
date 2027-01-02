@@ -17,6 +17,7 @@ import { telHref } from '../lib/permitsQueue.js';
 import { PauseIcon } from './office/PauseBanners.jsx';
 import BootRequestsSection from './enforcement/BootRequestsSection.jsx';
 import PlateCheck from './enforcement/PlateCheck.jsx';
+import Apartments from './enforcement/Apartments.jsx';
 import { lazyPage } from '../lib/lazyPage.js';
 import { loadCameras } from '../lib/cameras.js';
 
@@ -1215,7 +1216,8 @@ export default function EnforcementPage({ agent = false, bootsOnly = false, onLo
   const [open, setOpen] = React.useState(null);
   const [placing, setPlacing] = React.useState(false);
   const [asOf, setAsOf] = React.useState(null);
-  const tabs = bootsOnly ? [{ id: 'boots', label: 'Boots' }] : agent ? AGENT_TABS : ADMIN_TABS;
+  // A driver's Apartments tab (owner, 2027-01-02): his lots' passes, view only.
+  const tabs = bootsOnly ? [{ id: 'boots', label: 'Boots' }, { id: 'apartments', label: 'Apartments' }] : agent ? AGENT_TABS : ADMIN_TABS;
   const [tab, setTabState] = React.useState(() => {
     let t = null;
     try { t = localStorage.getItem(ENF_TAB_KEY); } catch { /* none kept */ }
@@ -1267,7 +1269,7 @@ export default function EnforcementPage({ agent = false, bootsOnly = false, onLo
           <button type="button" className="ls-refresh" onClick={load}>Refresh</button>
         </div>
       </div>
-      {!bootsOnly && <EnfTabs tabs={tabs.map(t => (t.id === 'boots' && counts.onCars ? { ...t, count: counts.onCars } : t))} value={tab} onChange={setTab} />}
+      {<EnfTabs tabs={tabs.map(t => (t.id === 'boots' && counts.onCars ? { ...t, count: counts.onCars } : t))} value={tab} onChange={setTab} />}
 
       {err && <div className="pq-banner" role="status">{err}</div>}
       {square.note && (
@@ -1319,6 +1321,7 @@ export default function EnforcementPage({ agent = false, bootsOnly = false, onLo
           // a driver sends boot requests only for his lots (`assigned`, boot-portal listProperties)
           ? <BootRequestsSection properties={properties.filter(p => p.assigned !== false)} />
           : <p className="ls-note">Loading…</p>)}
+        {tab === 'apartments' && bootsOnly && <Apartments properties={properties === null ? null : myLots(properties)} error={propsErr} />}
         {tab === 'properties' && agent && (
           <>
             <PropertiesCard properties={properties} error={propsErr} />
